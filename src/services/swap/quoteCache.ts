@@ -257,15 +257,16 @@ async function markHandedOver(quote: CachedQuote, how: HandedOver): Promise<void
 }
 
 /**
- * Takes the relay for refund of the quote's deposit until `until` (epoch ms), so track and cancel, or two servers,
- * don't both relay it: `go`, how it was handed over since the caller read it, or when another call's relay ends.
+ * Takes the relay for refund of the quote's deposit until `until` (epoch ms) under `token`, unique per call, so track
+ * and cancel, or two servers, don't both relay it: `go`, how it was handed over since the caller read it, or when
+ * another call's relay ends.
  */
-export async function claimRefundRelay(quote: CachedQuote, until: number): Promise<RelayClaim> {
+export async function claimRefundRelay(quote: CachedQuote, until: number, token: string): Promise<RelayClaim> {
   await flush(quote.quoteId);
-  const claim = await store.claimRelay(quote.quoteId, Date.now(), until).catch(error => {
+  const claim = await store.claimRelay(quote.quoteId, Date.now(), until, token).catch(error => {
     // A claim that timed out may still be taken: taken back, it doesn't hold the refund for its whole term. Redis runs
     // one connection's calls in order, so the release comes after it.
-    store.releaseRelay(quote.quoteId, until).catch(() => {});
+    store.releaseRelay(quote.quoteId, token).catch(() => {});
     throw error;
   });
   if (typeof claim === "string" && claim !== "go") quote.handedOver = claim;
@@ -273,11 +274,11 @@ export async function claimRefundRelay(quote: CachedQuote, until: number): Promi
 }
 
 /**
- * A relay that failed: the next call tries again. `until` is the claim's, so only that claim ends. Best-effort, as
+ * A relay that failed: the next call tries again. `token` is the claim's, so only that claim ends. Best-effort, as
  * the claim lapses by itself.
  */
-export async function releaseRefundRelay(quote: CachedQuote, until: number): Promise<void> {
-  await store.releaseRelay(quote.quoteId, until).catch(() => {});
+export async function releaseRefundRelay(quote: CachedQuote, token: string): Promise<void> {
+  await store.releaseRelay(quote.quoteId, token).catch(() => {});
 }
 
 /** Since when track has been called for this quote with `txHash`: now, the first time. */

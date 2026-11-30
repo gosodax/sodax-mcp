@@ -203,7 +203,7 @@ setRank(id, how)
 return 1
 `;
 
-// ARGV[5..6]: quoteId, until. Returns "go", how it was handed over, or until when another call's relay runs.
+// ARGV[5..7]: quoteId, until, token. Returns "go", how it was handed over, or until when another call's relay runs.
 const CLAIM_RELAY = `${LUA_COMMON}
 local q = k('q:' .. ARGV[5])
 if redis.call('EXISTS', q) == 0 then return 'go' end
@@ -211,15 +211,15 @@ local how = redis.call('HGET', q, 'handedOver')
 if how then return how end
 local busyUntil = redis.call('HGET', q, 'relayingUntil')
 if busyUntil and tonumber(busyUntil) > now then return {busyUntil} end
-redis.call('HSET', q, 'relayingUntil', ARGV[6])
+redis.call('HSET', q, 'relayingUntil', ARGV[6], 'relayToken', ARGV[7])
 return 'go'
 `;
 
-// ARGV[5..6]: quoteId, until. Deletes only the claim taken until then: a release Redis runs late (its call timed
-// out) can't drop a newer claim.
+// ARGV[5..6]: quoteId, token. Deletes only the claim that token took: a release Redis runs late (its call timed out),
+// or one from a call told it's busy, can't drop another call's claim, even one with the same deadline.
 const RELEASE_RELAY = `${LUA_COMMON}
 local q = k('q:' .. ARGV[5])
-if redis.call('HGET', q, 'relayingUntil') == ARGV[6] then redis.call('HDEL', q, 'relayingUntil') end
+if redis.call('HGET', q, 'relayToken') == ARGV[6] then redis.call('HDEL', q, 'relayingUntil', 'relayToken') end
 return 1
 `;
 
@@ -453,13 +453,13 @@ export class RedisQuoteStore implements QuoteStore {
     await this.run(HAND_OVER, now, [quote.quoteId, quote.handedOver, quote.expiresAt, ...toFields(quote)]);
   }
 
-  async claimRelay(quoteId: string, now: number, until: number): Promise<RelayClaim> {
-    const reply = (await this.run(CLAIM_RELAY, now, [quoteId, until])) as string | string[];
+  async claimRelay(quoteId: string, now: number, until: number, token: string): Promise<RelayClaim> {
+    const reply = (await this.run(CLAIM_RELAY, now, [quoteId, until, token])) as string | string[];
     return Array.isArray(reply) ? { busyUntil: Number(reply[0]) } : (reply as RelayClaim);
   }
 
-  async releaseRelay(quoteId: string, until: number): Promise<void> {
-    await this.run(RELEASE_RELAY, Date.now(), [quoteId, until]);
+  async releaseRelay(quoteId: string, token: string): Promise<void> {
+    await this.run(RELEASE_RELAY, Date.now(), [quoteId, token]);
   }
 
   async trackedSince(quoteId: string, txHash: string, now: number): Promise<number | undefined> {

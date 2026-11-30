@@ -304,15 +304,15 @@ describe.each(STORES)("quoteCache in $kind", ({ open }) => {
   it("lets one call at a time relay a deposit for refund, until its relay ends or its claim lapses", async () => {
     const quote = await quoteDue(15);
     await claimDeposit(quote, "0x01");
-    const claim = (now: number) => store.claimRelay(quote.quoteId, now, now + 30_000);
-    expect(await claim(NOW)).toBe("go");
+    const claim = (now: number, token = randomUUID()) => store.claimRelay(quote.quoteId, now, now + 30_000, token);
+    expect(await claim(NOW, "first")).toBe("go");
     expect(await claim(NOW + 1_000)).toEqual({ busyUntil: NOW + 30_000 });
-    await store.releaseRelay(quote.quoteId, NOW + 30_000);
+    await store.releaseRelay(quote.quoteId, "first");
     expect(await claim(NOW + 2_000)).toBe("go");
     expect(await claim(NOW + 32_001)).toBe("go");
     await markRelayedForRefund(quote);
     expect(await claim(NOW + 70_000)).toBe("relayed_for_refund");
-    expect(await store.claimRelay(randomUUID(), NOW, NOW + 30_000)).toBe("go");
+    expect(await store.claimRelay(randomUUID(), NOW, NOW + 30_000, "any")).toBe("go");
   });
 
   it("keeps a newer relay claim when an older call's release lands after it, as one Redis runs after a timeout does", async () => {
@@ -320,10 +320,24 @@ describe.each(STORES)("quoteCache in $kind", ({ open }) => {
     await claimDeposit(quote, "0x01");
     const lapsed = NOW + 30_000;
     const newer = lapsed + 30_000;
-    expect(await store.claimRelay(quote.quoteId, NOW, lapsed)).toBe("go");
-    expect(await store.claimRelay(quote.quoteId, lapsed, newer)).toBe("go");
-    await store.releaseRelay(quote.quoteId, lapsed);
-    expect(await store.claimRelay(quote.quoteId, lapsed + 1_000, lapsed + 31_000)).toEqual({ busyUntil: newer });
+    expect(await store.claimRelay(quote.quoteId, NOW, lapsed, "older")).toBe("go");
+    expect(await store.claimRelay(quote.quoteId, lapsed, newer, "newer")).toBe("go");
+    await store.releaseRelay(quote.quoteId, "older");
+    expect(await store.claimRelay(quote.quoteId, lapsed + 1_000, lapsed + 31_000, "next")).toEqual({
+      busyUntil: newer,
+    });
+  });
+
+  it("keeps a relay claim when a call in the same millisecond, told it's busy, releases with the same deadline", async () => {
+    const quote = await quoteDue(15);
+    await claimDeposit(quote, "0x01");
+    const until = NOW + 30_000;
+    expect(await store.claimRelay(quote.quoteId, NOW, until, "relaying")).toBe("go");
+    expect(await store.claimRelay(quote.quoteId, NOW, until, "busy")).toEqual({ busyUntil: until });
+    await store.releaseRelay(quote.quoteId, "busy");
+    expect(await store.claimRelay(quote.quoteId, NOW + 1_000, until + 1_000, "next")).toEqual({ busyUntil: until });
+    await store.releaseRelay(quote.quoteId, "relaying");
+    expect(await store.claimRelay(quote.quoteId, NOW + 2_000, until + 2_000, "next")).toBe("go");
   });
 
   it("takes back a relay claim whose call failed after the store took it, so it doesn't hold the refund", async () => {
@@ -334,8 +348,10 @@ describe.each(STORES)("quoteCache in $kind", ({ open }) => {
       await claim(...args);
       throw new ActionError("UPSTREAM_UNAVAILABLE", "No reply within 2000 ms");
     });
-    await expect(claimRefundRelay(quote, NOW + 120_000)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
-    await vi.waitFor(async () => expect(await claimRefundRelay(quote, NOW + 120_001)).toBe("go"));
+    await expect(claimRefundRelay(quote, NOW + 120_000, "timed out")).rejects.toMatchObject({
+      code: "UPSTREAM_UNAVAILABLE",
+    });
+    await vi.waitFor(async () => expect(await claimRefundRelay(quote, NOW + 120_000, randomUUID())).toBe("go"));
   });
 
   it("keeps a submit's retry time and refusal for the next server that reads the quote", async () => {

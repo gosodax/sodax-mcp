@@ -6,6 +6,7 @@
  * payload submitted are the ones quoted, and the receipt must hold that quote's deposit.
  */
 
+import { randomUUID } from "node:crypto";
 import { SODAX_HELP_DESK, sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import { callerKeyHash } from "../requestContext.js";
@@ -450,8 +451,9 @@ export async function refundExpired(base: SwapRef, quote: CachedQuote, source: S
   const { txHash, chain } = base;
   if (isHubSource(source)) return hubExpired(base, quote);
   // Track or cancel, here or on another server, may be relaying it, or have handed it over since this call read it.
-  const claimedUntil = Date.now() + RELAY_CLAIM_MS;
-  const claim = await claimRefundRelay(quote, claimedUntil);
+  // Two calls in one millisecond share a deadline: the token tells their claims apart.
+  const claimToken = randomUUID();
+  const claim = await claimRefundRelay(quote, Date.now() + RELAY_CLAIM_MS, claimToken);
   if (claim === "relayed_for_refund") return { ...base, status: "expired_refunding" };
   if (claim !== "go") {
     const waitMs = typeof claim === "string" ? RETRY_AFTER_SEC * 1000 : claim.busyUntil - Date.now();
@@ -466,7 +468,7 @@ export async function refundExpired(base: SwapRef, quote: CachedQuote, source: S
   } catch (error) {
     // Refused is a relay failure; anything that may pass (a rate limit, an outage, a WAF) is retried.
     if (!isRefusal(error)) {
-      await releaseRefundRelay(quote, claimedUntil);
+      await releaseRefundRelay(quote, claimToken);
       throw retryable(error);
     }
     relayed = false;
@@ -477,7 +479,7 @@ export async function refundExpired(base: SwapRef, quote: CachedQuote, source: S
     return { ...base, status: "expired_refunding" };
   }
   // The deposit's claim stays, so the next call tries the relay again.
-  await releaseRefundRelay(quote, claimedUntil);
+  await releaseRefundRelay(quote, claimToken);
   const alerted = alertOperator("refund_relay_failed", {
     chainKey: chain.key,
     txHash,

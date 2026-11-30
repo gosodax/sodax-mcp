@@ -38,8 +38,8 @@ export class MemoryQuoteStore implements QuoteStore {
   private readonly quotes = new Map<string, CachedQuote>();
   // Per key, its unclaimed quotes' expiry in epoch ms, by quoteId.
   private readonly openByKey = new Map<string, Map<string, number>>();
-  // Until when a call's relay for refund runs, in epoch ms, by quoteId.
-  private readonly relaying = new Map<string, number>();
+  // Until when a call's relay for refund runs, in epoch ms, and that call's token, by quoteId.
+  private readonly relaying = new Map<string, { until: number; token: string }>();
 
   async reserve(keyHash: string, now: number, quote?: CachedQuote): Promise<Room> {
     const open = this.openByKey.get(keyHash);
@@ -137,18 +137,18 @@ export class MemoryQuoteStore implements QuoteStore {
     stored.expiresAt = Math.max(stored.expiresAt, quote.expiresAt);
   }
 
-  async claimRelay(quoteId: string, now: number, until: number): Promise<RelayClaim> {
+  async claimRelay(quoteId: string, now: number, until: number, token: string): Promise<RelayClaim> {
     const quote = this.quotes.get(quoteId);
     if (!quote) return "go";
     if (quote.handedOver) return quote.handedOver;
-    const busyUntil = this.relaying.get(quoteId) ?? 0;
+    const busyUntil = this.relaying.get(quoteId)?.until ?? 0;
     if (busyUntil > now) return { busyUntil };
-    this.relaying.set(quoteId, until);
+    this.relaying.set(quoteId, { until, token });
     return "go";
   }
 
-  async releaseRelay(quoteId: string, until: number): Promise<void> {
-    if (this.relaying.get(quoteId) === until) this.relaying.delete(quoteId);
+  async releaseRelay(quoteId: string, token: string): Promise<void> {
+    if (this.relaying.get(quoteId)?.token === token) this.relaying.delete(quoteId);
   }
 
   async trackedSince(quoteId: string, txHash: string, now: number): Promise<number | undefined> {

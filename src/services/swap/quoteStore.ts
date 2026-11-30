@@ -98,16 +98,16 @@ export interface QuoteStore {
    */
   handOver(quote: CachedQuote & { handedOver: HandedOver }, now: number): Promise<void>;
   /**
-   * Atomic: takes the relay for refund of the quote's deposit until `until` (epoch ms), so two calls at once don't both
-   * relay it. `go` (also for a quote that's gone), how it was handed over meanwhile, or when another call's relay
-   * ends.
+   * Atomic: takes the relay for refund of the quote's deposit until `until` (epoch ms) under `token`, unique per call,
+   * so two calls at once don't both relay it. `go` (also for a quote that's gone), how it was handed over meanwhile,
+   * or when another call's relay ends.
    */
-  claimRelay(quoteId: string, now: number, until: number): Promise<RelayClaim>;
+  claimRelay(quoteId: string, now: number, until: number, token: string): Promise<RelayClaim>;
   /**
-   * Ends the claim taken until `until` after its relay failed, so the next call tries again. A newer claim stays: a
-   * release that lands late, after the claim lapsed and another call took it, leaves that call's claim alone.
+   * Ends the claim `token` took, after its relay failed, so the next call tries again. Another call's claim stays,
+   * even one with the same deadline: a release that lands late, or one from a call that was told it's busy.
    */
-  releaseRelay(quoteId: string, until: number): Promise<void>;
+  releaseRelay(quoteId: string, token: string): Promise<void>;
   /** When `txHash` was first tracked for the quote: `now` the first time, `undefined` if the quote is gone. */
   trackedSince(quoteId: string, txHash: string, now: number): Promise<number | undefined>;
   open(now: number): Promise<OpenQuotes>;

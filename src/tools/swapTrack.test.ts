@@ -7,6 +7,7 @@ import { clearCache } from "../services/sodaxApi.js";
 import { fixtureText } from "../services/swap/__fixtures__/catalog.js";
 import { REDIS_URLS, redisServers } from "../services/swap/__fixtures__/redis.js";
 import { clearAlerts } from "../services/swap/alerts.js";
+import { ActionError } from "../services/swap/errors.js";
 import { MemoryQuoteStore } from "../services/swap/memoryQuoteStore.js";
 import { clearQuoteCache, useQuoteStore } from "../services/swap/quoteCache.js";
 import type { QuoteStore } from "../services/swap/quoteStore.js";
@@ -40,6 +41,21 @@ const track = (args: Record<string, unknown>) => callTool("sodax_swap_submit_and
 const cancel = (args: Record<string, unknown>) => callTool("sodax_swap_cancel", args);
 const submits = (calls: { path: string }[]) => calls.filter(call => call.path === "/submit-tx");
 const realSleep = trackWait.sleep;
+
+/** A backend whose relay answers only when `answer` is called, so a test can call again while a relay runs. */
+function stubHeldRelay() {
+  let answer = () => {};
+  const answered = new Promise<void>(resolve => {
+    answer = resolve;
+  });
+  const calls = stubBackend({
+    relay: async () => {
+      await answered;
+      return Response.json({ result: { success: true, message: "" } });
+    },
+  });
+  return { answer, relays: () => calls.filter(call => call.path === "/intents/submit") };
+}
 
 beforeEach(async () => {
   // A call returns at once here; the waiting has its own tests.
@@ -356,6 +372,31 @@ describe("sodax_swap_submit_and_track", () => {
       expect((await cancel({ txHash: TX, quoteId })).out).toMatchObject({ reason: "refunding" });
       expect(calls.filter(call => call.path === "/intents/submit")).toHaveLength(1);
     });
+
+    it("keeps a relay's claim when a call with the same deadline hears too late that it's busy", async () => {
+      const { answer, relays } = stubHeldRelay();
+      const { quoteId } = await cacheQuote();
+      vi.setSystemTime(Number(DEADLINE) * 1000 + 1000);
+      const claimRelay = store.claimRelay.bind(store);
+      const claims = vi.spyOn(store, "claimRelay");
+      const tracked = track({ txHash: TX, quoteId });
+      await vi.waitFor(() => expect(relays()).toHaveLength(1));
+      // waitFor moves the fake clock: back to track's claim, so cancel's gets the same deadline, and is told busy only
+      // after its call timed out.
+      vi.setSystemTime(claims.mock.calls[0][1]);
+      claims.mockImplementationOnce(async (...args) => {
+        await claimRelay(...args);
+        throw new ActionError("UPSTREAM_UNAVAILABLE", "No reply within 2000 ms");
+      });
+      expect((await cancel({ txHash: TX, quoteId })).out).toMatchObject({ error: { code: "UPSTREAM_UNAVAILABLE" } });
+      expect(claims.mock.calls[1][2]).toBe(claims.mock.calls[0][2]);
+      const again = cancel({ txHash: TX, quoteId });
+      await vi.waitFor(() => expect(claims).toHaveBeenCalledTimes(3));
+      answer();
+      expect((await again).out).toMatchObject({ error: { code: "UPSTREAM_UNAVAILABLE" } });
+      expect((await tracked).out).toMatchObject({ status: "expired_refunding" });
+      expect(relays()).toHaveLength(1);
+    });
   });
 
   it("relays an expired deposit for refund once, then reports it without calling again", async () => {
@@ -375,17 +416,7 @@ describe("sodax_swap_submit_and_track", () => {
   });
 
   it("relays an expired deposit once when track and cancel reach it at once", async () => {
-    let answer = () => {};
-    const answered = new Promise<void>(resolve => {
-      answer = resolve;
-    });
-    const calls = stubBackend({
-      relay: async () => {
-        await answered;
-        return Response.json({ result: { success: true, message: "" } });
-      },
-    });
-    const relays = () => calls.filter(call => call.path === "/intents/submit");
+    const { answer, relays } = stubHeldRelay();
     const { quoteId } = await cacheQuote();
     vi.setSystemTime(Number(DEADLINE) * 1000 + 1000);
     const tracked = track({ txHash: TX, quoteId });
