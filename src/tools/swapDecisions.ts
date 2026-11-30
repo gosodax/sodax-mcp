@@ -885,10 +885,10 @@ export function errorDecision(failure: ActionError, { tool, args }: FailureConte
   // After a send, a user who can't answer is sent to whoever can recover the swap.
   const declined = sent ? HELP_DESK : undefined;
   const askFor = (fields: string[]) => ongoing(advice, provide(fields, answer(), declined));
-  const pick = () => {
+  const pick = (onDecline = declined) => {
     if (!field) return stuck();
     const options = failure.hint?.options ?? [];
-    return options.length > 0 ? ongoing(advice, choose(field, options, answer())) : askFor([field]);
+    return options.length > 0 ? ongoing(advice, choose(field, options, answer(), onDecline)) : askFor([field]);
   };
   // This call's own failures, whatever their codes: a flaky upstream alternating 503 and 429 still runs out.
   const key = retryKey(tool, argsDigest(args));
@@ -928,8 +928,9 @@ export function errorDecision(failure: ActionError, { tool, args }: FailureConte
       return field ? askFor([field]) : stuck();
     }
     case "QUOTE_MISMATCH":
-      // A cancel offers the tx its quote was used for.
-      return failure.hint?.options ? pick() : field ? askFor([field]) : stuck();
+      // A cancel offers the tx its quote was used for; a user whose swap it isn't gives that swap's own quoteId.
+      if (failure.hint?.options) return pick(exhausted(provide(["quoteId"], answer(), declined), false));
+      return field ? askFor([field]) : stuck();
     case "INVALID_AMOUNT":
     case "QUOTE_NOT_FOUND":
     case "PRICE_OFF_MARKET":

@@ -322,8 +322,7 @@ const minedAfter = (later: Mined, earlier: Mined) =>
 const usedByAnotherTx = (depositTxHash?: string) =>
   depositTxHash
     ? new ActionError("QUOTE_MISMATCH", "That quote was used by another transaction.", {
-        nextStep:
-          "That quote's swap is another transaction (error.depositTxHash): ask the user whether it's the swap to cancel, and call again with it as txHash.",
+        nextStep: `That quote's swap is another transaction (error.depositTxHash): ask the user whether it's the swap to cancel, and if so call again with it as txHash. If it isn't, ask for the quoteId of the swap they want cancelled and call again with it; if they don't have it, tell them to give the swap's transaction hash to ${SODAX_HELP_DESK}.`,
         details: { field: "txHash", depositTxHash },
         hint: { options: [{ label: "The swap this quote was used for", args: { txHash: depositTxHash } }] },
       })

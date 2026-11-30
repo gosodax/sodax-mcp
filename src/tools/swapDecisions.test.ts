@@ -143,11 +143,21 @@ const AFTER_SEND: SwapToolName[] = ["sodax_swap_submit_and_track", "sodax_swap_c
 const failed = (code: ActionErrorCode, tool: SwapToolName, details?: Record<string, unknown>, retryable?: boolean) =>
   decided(failure(code, tool, { amount: "5", deadlineMinutes: 15 }, details, retryable));
 const REJECTIONS = ["no_route", "no_liquidity", "amount_too_large", "wallet_cannot_build", "trustline_room"];
-// Every code from every tool, naming a field as its throw sites do, and naming none; each that usually passes, with
-// the code's own advice, from a throw site that says it won't; and each of SWAP_REJECTED's refusals.
+const offering = (code: ActionErrorCode, tool: SwapToolName) =>
+  errorDecision(
+    new ActionError(code, "No.", {
+      details: { field: "txHash" },
+      hint: { options: [{ label: "The other swap", args: { txHash: TX } }] },
+    }),
+    { tool, args: ARGS },
+  );
+// Every code from every tool, naming a field as its throw sites do, naming none, and offering options for it; each
+// that usually passes, with the code's own advice, from a throw site that says it won't; and each of SWAP_REJECTED's
+// refusals.
 const ERRORS: [string, Decision][] = [...PRE_SEND, ...AFTER_SEND].flatMap(tool => [
   ...ACTION_ERROR_CODES.map((code): [string, Decision] => [`${tool} ${code}`, failed(code, tool, { field: "amount" })]),
   ...ACTION_ERROR_CODES.map((code): [string, Decision] => [`${tool} ${code}, no field`, failed(code, tool)]),
+  ...ACTION_ERROR_CODES.map((code): [string, Decision] => [`${tool} ${code}, with options`, offering(code, tool)]),
   ...RETRYABLE_CODES.map((code): [string, Decision] => [
     `${tool} ${code}, won't pass`,
     failed(code, tool, { field: "amount" }, false),
@@ -245,13 +255,18 @@ describe("every decision", () => {
     },
   );
 
-  // After a send, a user who can't answer is sent to whoever can recover the swap, never just dropped.
+  // After a send, a user who can't answer is sent to whoever can recover the swap, never just dropped: at once, or
+  // once they can't give what a declined choice leads to either.
   it.each(
     ERRORS.filter(
-      ([name, decision]) => AFTER_SEND.some(tool => name.startsWith(tool)) && decision.nextAction.type === "provide",
+      ([name, { nextAction }]) =>
+        AFTER_SEND.some(tool => name.startsWith(tool)) &&
+        (nextAction.type === "provide" || nextAction.type === "choose"),
     ),
   )("%s sends a user who can't answer to the help desk", (_, decision) => {
-    expect(decision.nextAction).toMatchObject({ onDecline: { nextAction: { type: "external", reason: "help_desk" } } });
+    let action: NextAction | undefined = decision.nextAction;
+    while (action?.type === "choose" || action?.type === "provide") action = action.onDecline?.nextAction;
+    expect(action).toEqual({ type: "external", reason: "help_desk" });
   });
 
   // A hand-off ends the calls: its sentence can't ask for another, and says who takes over.

@@ -55,12 +55,13 @@ export interface CallTool {
 /** What follows when a bounded call runs out, or a person declines: a decision without its sentence. */
 export type Exhausted = Omit<Decision, "nextStep">;
 
-/** The user picks one option; its `args` go into `next`'s call. */
+/** The user picks one option; its `args` go into `next`'s call. If they pick none, `onDecline`. */
 export interface Choose {
   type: "choose";
   field: string;
   options: ErrorOption[];
   next?: NextAction;
+  onDecline?: Exhausted;
 }
 
 /** The user gives these values, keyed by field name, for `next`'s call. */
@@ -188,8 +189,15 @@ export const provide = (
 });
 
 /** A pick among options; with none to offer, the user names the value instead. */
-export const choose = (field: string, options: Choose["options"], next?: NextAction): Choose | Provide =>
-  options.length > 0 ? { type: "choose", field, options, ...(next && { next }) } : provide([field], next);
+export const choose = (
+  field: string,
+  options: Choose["options"],
+  next?: NextAction,
+  onDecline?: Exhausted,
+): Choose | Provide =>
+  options.length > 0
+    ? { type: "choose", field, options, ...(next && { next }), ...(onDecline && { onDecline }) }
+    : provide([field], next, onDecline);
 
 export const external = (reason: ExternalReason, next?: NextAction, onDecline?: Exhausted): External => ({
   type: "external",

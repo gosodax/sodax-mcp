@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SODAX_HELP_DESK } from "../constants.js";
 import { logger } from "../services/logger.js";
 import { callerKeyHash } from "../services/requestContext.js";
 import {
@@ -338,7 +339,7 @@ describe("sodax_swap_cancel", () => {
     expect(calls.some(call => call.path === "/intents/cancel")).toBe(false);
   });
 
-  it("calls a quote whose deposit is another tx a mismatch, offering that tx, before reading anything", async () => {
+  it("calls a quote whose deposit is another tx a mismatch, offering that tx or the quoteId, before reading anything", async () => {
     const calls = stubBackend({ row: OPEN, cancelTx: CANCEL_TX_BUILT });
     const { quoteId } = cacheQuote();
     claimDeposit(quoteId, `0x${"e".repeat(64)}`);
@@ -346,11 +347,25 @@ describe("sodax_swap_cancel", () => {
     const { out } = await cancel({ txHash: TX, quoteId });
     expect(out.error.code).toBe("QUOTE_MISMATCH");
     expect(out.nextStep).toBe(
-      `That quote's swap is another transaction (error.depositTxHash): ask the user whether it's the swap to cancel, and call again with it as txHash.${NEVER}`,
+      `That quote's swap is another transaction (error.depositTxHash): ask the user whether it's the swap to cancel, and if so call again with it as txHash. If it isn't, ask for the quoteId of the swap they want cancelled and call again with it; if they don't have it, tell them to give the swap's transaction hash to ${SODAX_HELP_DESK}.${NEVER}`,
     );
+    // A user whose swap it isn't gives that swap's quoteId; one who can't goes to the help desk.
     expect(out).toMatchObject({
       error: { depositTxHash: deposit },
-      nextAction: { type: "choose", field: "txHash", options: [{ args: { txHash: deposit } }] },
+      nextAction: {
+        type: "choose",
+        field: "txHash",
+        options: [{ args: { txHash: deposit } }],
+        onDecline: {
+          nextAction: {
+            type: "provide",
+            fields: [{ name: "quoteId" }],
+            next: { tool: "sodax_swap_cancel", sameArgs: true },
+            onDecline: { nextAction: { type: "external", reason: "help_desk" } },
+          },
+          terminal: false,
+        },
+      },
     });
     expect(calls).toEqual([]);
     expect(logger.error).not.toHaveBeenCalled();

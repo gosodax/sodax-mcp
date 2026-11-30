@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { ActionError } from "../services/swap/errors.js";
 import { type Host, type Saved, type ToolResult, run } from "./__fixtures__/nextActionRuntime.js";
 import { callTool } from "./__fixtures__/swapClient.js";
 import {
@@ -18,18 +19,14 @@ import {
   tracked,
 } from "./__fixtures__/swapResults.js";
 import type { NextAction } from "./nextAction.js";
+import { errorDecision } from "./swapDecisions.js";
 
 type Args = Record<string, unknown>;
 type Asked = Extract<NextAction, { type: "choose" | "provide" | "confirm" | "external" }>;
 
 interface Script {
-  /** A result, or undefined for an SDK refusal of the arguments (no structuredContent). */
-  respond: (
-    tool: string,
-    args: Args,
-    nth: number,
-    now: number,
-  ) => ToolResult | undefined | Promise<ToolResult | undefined>;
+  /** A result, or for an SDK refusal of the arguments (no structuredContent) its text error. */
+  respond: (tool: string, args: Args, nth: number, now: number) => ToolResult | string | Promise<ToolResult | string>;
   answers?: { [Type in Asked["type"]]?: (action: Extract<Asked, { type: Type }>) => Args | boolean | undefined };
   wallet?: () => { hash: string } | { batchId: string };
   batch?: (batchId: string) => string | undefined;
@@ -68,7 +65,7 @@ function harness(script: Script) {
       calls.push({ tool, args });
       if (calls.length > RUNAWAY) throw new Error("the runtime never stopped");
       const result = await script.respond(tool, args, calls.filter(made => made.tool === tool).length, now);
-      return result && actionOnly(result);
+      return typeof result === "string" ? result : actionOnly(result);
     },
     async sleep(seconds) {
       now += seconds * 1000;
@@ -101,7 +98,10 @@ const CANCEL = "sodax_swap_cancel";
 const READY_CANCEL = () => cancelled({ status: "ready", steps: [{ kind: "cancel", chainId: 42161, tx: {} }] });
 
 /** The server's own answer: an argument it refuses comes back as the SDK's text error, with no structuredContent. */
-const server = async (tool: string, args: Args) => (await callTool(tool, args)).out as ToolResult | undefined;
+const server = async (tool: string, args: Args) => {
+  const { out, text } = await callTool<ToolResult>(tool, args);
+  return out ?? text;
+};
 
 describe("the reference runtime", () => {
   it("prices, asks for the wallet, prepares, confirms, signs and tracks a swap to its end", async () => {
@@ -665,12 +665,90 @@ describe("the reference runtime", () => {
     const first = harness({ saved, respond, wallet: () => ({ batchId: "cancel-batch" }) });
     expect(await run(first.host, { tool: CANCEL, args: TRACK_ARGS })).toMatchObject({ stop: "handoff" });
     expect(saved.cancel).toMatchObject({ batchId: "cancel-batch" });
-    // The wallet still has no hash: a yes at track's confirm doesn't build another.
+    // The wallet still has no hash: the swap is tracked with the cancel's arguments, and a yes at track's confirm
+    // doesn't build another.
     const waiting = harness({ saved, respond, answers: { confirm: () => true } });
     expect(await run(waiting.host, { tool: TRACK, args: TRACK_ARGS })).toMatchObject({ stop: "handoff" });
+    expect(waiting.calls).toEqual([{ tool: TRACK, args: TRACK_ARGS }]);
     const second = harness({ saved, respond, batch: id => (id === "cancel-batch" ? CANCEL_TX : undefined) });
     expect(await run(second.host, { tool: CANCEL, args: TRACK_ARGS })).toMatchObject({ outcome: "cancelled" });
     expect(second.calls).toEqual([{ tool: CANCEL, args: { ...TRACK_ARGS, cancelTxHash: CANCEL_TX } }]);
     expect(first.sends() + waiting.sends() + second.sends()).toBe(1);
+  });
+  it("tracks a saved swap while its cancel sent as a batch never gets a hash, never building another", async () => {
+    const { txHash, ...rest } = TRACK_ARGS;
+    const saved: Saved = {
+      swap: { tool: TRACK, args: rest, needs: "txHash", hash: txHash },
+      cancel: { args: TRACK_ARGS, batchId: "cancel-batch" },
+    };
+    const cancellable = harness({
+      saved,
+      respond: () => tracked({ status: "failed", failure: "cancel_to_recover", canCancel: true }),
+      answers: { confirm: () => true },
+    });
+    expect(await run(cancellable.host, { tool: TRACK, args: TRACK_ARGS })).toMatchObject({ stop: "handoff" });
+    expect(cancellable.calls).toEqual([{ tool: TRACK, args: TRACK_ARGS }]);
+    // The fill beat the cancel that never landed: the workflow ends there.
+    const filled = harness({ saved, respond: () => tracked(SOLVED) });
+    expect(await run(filled.host, { tool: TRACK, args: TRACK_ARGS })).toMatchObject({ outcome: "succeeded" });
+    expect(filled.calls).toEqual([{ tool: TRACK, args: TRACK_ARGS }]);
+    expect(cancellable.sends() + filled.sends()).toBe(0);
+    expect(saved.cancel).toMatchObject({ batchId: "cancel-batch" });
+  });
+
+  it("keeps a sent cancel pending when the SDK refuses its other arguments, until a start corrects them", async () => {
+    const saved: Saved = {};
+    const sent = { ...TRACK_ARGS, cancelTxHash: CANCEL_TX };
+    const typo = { ...sent, quoteId: "not-a-uuid" };
+    const respond = (tool: string, args: Args) => {
+      if (args.quoteId === typo.quoteId) return server(tool, args);
+      if (tool === TRACK) return tracked({ status: "failed", failure: "cancel_to_recover", canCancel: true });
+      return args.cancelTxHash ? cancelled({ status: "cancel_confirmed" }) : READY_CANCEL();
+    };
+    const refused = harness({ saved, respond });
+    expect(await run(refused.host, { tool: CANCEL, args: typo })).toMatchObject({ stop: "no_contract" });
+    expect(saved.cancel?.cancelTxHash).toBe(CANCEL_TX);
+    // Tracking with the right arguments and agreeing to a cancel never signs a second while that one is pending.
+    const resumed = harness({ saved, respond, answers: { confirm: () => true } });
+    expect(await run(resumed.host, { tool: TRACK, args: TRACK_ARGS })).toMatchObject({ stop: "no_contract" });
+    expect(resumed.sends()).toBe(0);
+    const corrected = harness({ saved, respond });
+    expect(await run(corrected.host, { tool: CANCEL, args: sent })).toMatchObject({ outcome: "cancelled" });
+    expect(corrected.calls).toEqual([{ tool: CANCEL, args: sent }]);
+  });
+
+  it("keeps no cancel pending by a hash the SDK refuses: no wallet broadcast it", async () => {
+    const swap = harness({ respond: server });
+    const typo = { ...TRACK_ARGS, cancelTxHash: "nope" };
+    expect(await run(swap.host, { tool: CANCEL, args: typo })).toMatchObject({ stop: "no_contract" });
+    expect(swap.host.saved.cancel).toBeUndefined();
+  });
+
+  it("asks for the swap's own quoteId when the user declines the tx its quote was used for, then the help desk", async () => {
+    const used = `0x${"e".repeat(64)}`;
+    const own = "0b7c3f4e-8a1d-4c2e-9f60-5d3b2a1c0e9f";
+    const offered = { label: "The swap this quote was used for", args: { txHash: used } };
+    const mismatch = (args: Args): ToolResult => ({
+      status: "error",
+      ...errorDecision(
+        new ActionError("QUOTE_MISMATCH", "No.", { details: { field: "txHash" }, hint: { options: [offered] } }),
+        { tool: CANCEL, args },
+      ),
+    });
+    const respond = (_: string, args: Args) => {
+      if (args.quoteId === QUOTE_ID) return mismatch(args);
+      const swap = { ...ref(), quoteId: own };
+      return args.cancelTxHash
+        ? cancelled({ status: "cancel_confirmed" }, swap)
+        : cancelled({ status: "ready", steps: [{ kind: "cancel", chainId: 42161, tx: {} }] }, swap);
+    };
+    const swap = harness({ respond, answers: { choose: () => undefined, provide: () => ({ quoteId: own }) } });
+    expect(await run(swap.host, { tool: CANCEL, args: TRACK_ARGS })).toMatchObject({ outcome: "cancelled" });
+    expect(swap.asked).toEqual(["choose", "provide"]);
+    expect(swap.calls[1]).toEqual({ tool: CANCEL, args: { ...TRACK_ARGS, quoteId: own } });
+    const lost = harness({ respond, answers: { choose: () => undefined, provide: () => undefined } });
+    expect(await run(lost.host, { tool: CANCEL, args: TRACK_ARGS })).toMatchObject({ stop: "handoff" });
+    expect(lost.asked).toEqual(["choose", "provide", "external:help_desk"]);
+    expect(lost.sends()).toBe(0);
   });
 });

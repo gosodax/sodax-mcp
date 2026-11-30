@@ -12,10 +12,10 @@ type Confirm = Extract<NextAction, { type: "confirm" }>;
 
 export interface Host {
   /**
-   * Calls a swap tool; returns its `structuredContent`, which an SDK refusal of the arguments doesn't have: a text
-   * error, before the tool ran.
+   * Calls a swap tool; returns its `structuredContent`, or for an SDK refusal of the arguments, which has none, its
+   * text error ("… at <argument>" for each one refused): the tool never ran.
    */
-  call(tool: string, args: Args): Promise<ToolResult | undefined>;
+  call(tool: string, args: Args): Promise<ToolResult | string>;
   sleep(seconds: number): Promise<void>;
   now(): number;
   /**
@@ -41,9 +41,9 @@ export interface Saved {
   swap?: { tool: string; args: Args; needs: string; hash?: string; batchId?: string };
   /**
    * A cancel sent and not yet failed, by its hash (or its batch id, until the wallet has the hash); once relayed, the
-   * bounded track that follows it.
+   * bounded track that follows it. `refused`: the SDK refused the arguments it came with, which a start corrects.
    */
-  cancel?: { args: Args; cancelTxHash?: string; batchId?: string; follow?: CallTool };
+  cancel?: { args: Args; cancelTxHash?: string; batchId?: string; follow?: CallTool; refused?: true };
   /** Calls made per `retryKey`: a bound holds across sessions, so a restart never grants a fresh budget. */
   attempts?: Record<string, number>;
   /** The `retryKey` of the last call made, for a `consecutive` bound. */
@@ -64,13 +64,16 @@ const BATCH_POLLS = 60;
 // #region loop
 export async function run(host: Host, start: { tool: string; args: Args }): Promise<Ending> {
   // What was sent resumes from what was saved: a cancel with its hash (or its track, once relayed), a swap with its
-  // hash. Nothing is priced, signed or sent again; a batch with no hash yet is handed back until the wallet has one.
-  // A cancel the user says they sent goes before a saved swap's track: it's pending before anything offers another.
+  // hash. Nothing is priced, signed or sent again; a swap batch with no hash yet is handed back until the wallet has
+  // one, and while a cancel batch has none the swap is tracked, the cancel still pending. A cancel the user says they
+  // sent goes before a saved swap's track; one with refused arguments is called with the start's, given its hash.
   const pending = host.saved.cancel;
+  const cancelHash = start.tool === "sodax_swap_cancel" ? start.args.cancelTxHash : undefined;
+  const corrects = pending?.refused && cancelHash === pending.cancelTxHash;
   let call: Next | undefined;
   if (pending?.follow) call = await follow(host, {}, pending.follow, {});
-  else if (pending) call = await resumeCancel(host);
-  else if (start.tool === "sodax_swap_cancel" && typeof start.args.cancelTxHash === "string") call = start;
+  else if (typeof cancelHash === "string" && (!pending || corrects)) call = start;
+  else if (pending) call = (await resumeCancel(host)) ?? (await resume(host, pending.args));
   else call = host.saved.swap ? await resume(host) : start;
   if (!call) return { stop: "handoff", result: {} };
   if ("stop" in call) return call;
@@ -79,9 +82,13 @@ export async function run(host: Host, start: { tool: string; args: Args }): Prom
     const before = { swap: host.saved.swap, cancel: host.saved.cancel };
     keepSent(host.saved, call);
     const result = await host.call(call.tool, call.args);
-    // The SDK refused the arguments: the tool never saw them, so they aren't what was sent.
-    if (!result) {
+    // The SDK refused the arguments: the tool never saw them, so a resume doesn't use them. A cancel hash it didn't
+    // refuse was broadcast all the same: it stays pending, so nothing offers another cancel until they're corrected.
+    if (typeof result === "string") {
+      const sent = host.saved.cancel;
       Object.assign(host.saved, before);
+      const kept = sent?.cancelTxHash !== before.cancel?.cancelTxHash && !/ at cancelTxHash$/m.test(result);
+      if (sent && kept) host.saved.cancel = { ...sent, refused: true };
       return { stop: "no_contract", result: {} };
     }
     keepCancel(host.saved, result);
@@ -145,9 +152,7 @@ async function follow(
     case "choose":
     case "provide": {
       const given = await host.ask(action, result);
-      if (typeof given !== "object") {
-        return action.type === "provide" && action.onDecline ? exhaust(action.onDecline) : { stop: "declined", result };
-      }
+      if (typeof given !== "object") return action.onDecline ? exhaust(action.onDecline) : { stop: "declined", result };
       return action.next ? go(action.next, { ...answer, ...given }) : { stop: "handoff", result };
     }
     case "external": {
@@ -194,10 +199,13 @@ async function send(host: Host, result: ToolResult, action: Extract<NextAction, 
   return { tool, args: { ...args, [needs[0]]: hash } };
 }
 
-/** A sent swap's track call from what was saved; a batch interrupted before its hash reads the wallet again. */
-async function resume(host: Host): Promise<{ tool: string; args: Args } | undefined> {
+/**
+ * A sent swap's track call from what was saved; a batch interrupted before its hash reads the wallet again. With no
+ * swap saved, a pending cancel's arguments find it: they're the swap's.
+ */
+async function resume(host: Host, cancelArgs?: Args): Promise<{ tool: string; args: Args } | undefined> {
   const swap = host.saved.swap;
-  if (!swap) return undefined;
+  if (!swap) return cancelArgs && { tool: "sodax_swap_submit_and_track", args: cancelArgs };
   const hash = swap.hash ?? (swap.batchId ? await batchHash(host, swap.batchId) : undefined);
   if (!hash) return undefined;
   swap.hash = hash;

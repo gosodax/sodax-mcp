@@ -194,7 +194,7 @@ says the same in a sentence: both come from one decision, so they don't disagree
 | `type` | Who acts | What the runtime does |
 |---|---|---|
 | `call_tool` | the agent | calls `tool` after `afterSec`, with `args` (on top of the last call's arguments when `sameArgs`); with `until` or `maxAttempts` it repeats while the result asks again, counting per `retryKey` across the workflow (only calls in a row when `consecutive`), then follows `onExhausted` |
-| `choose` | the user | picks one of `options`, whose `args` go into `next` |
+| `choose` | the user | picks one of `options`, whose `args` go into `next`; picking none follows `onDecline` where there is one |
 | `provide` | the user | gives `fields`, by name, for `next`; declining follows `onDecline` where there is one |
 | `confirm` | the user, or the wallet when `by: "wallet"` | agrees to `summary` (`kind`: `swap`, `cancel`, `amount`, or `unsent_cancel`: that cancel can never land), then `next` |
 | `execute` | the wallet | sends the result's `steps` (or its `batch`) in order, each receipt a success before the next; once the last is broadcast, makes the `afterSend` call with its hash. A bounded `afterSend` is counted before anything is signed, and past its bound nothing is |
@@ -210,7 +210,9 @@ What a runtime keeps to:
   then fails (a NEAR tx can fail after its deposit ran). From a batch, save the batch id at once and track the hash
   `wallet_getCallsStatus` reports: a resumed session reads it again and never resends the batch. Save every track
   call's arguments before making it, so a session resumed after the user corrected a hash or a chain uses theirs, and
-  drop them again if the MCP SDK refuses them: the tool never saw them.
+  drop them again if the MCP SDK refuses them: the tool never saw them. A cancel's hash stays pending though, unless
+  the refusal names it: the wallet may have broadcast it, so nothing offers another cancel until a call with that hash
+  and corrected arguments.
 - **Bounds.** A call goes unbounded only when the server's clock forces a new answer (past a deadline) or it hands
   over to another tool's bounded actions. A call a person's answer leads back to is bounded too, under a key the
   answers don't change, so an agent answering for the user still stops: before a send the workflow then ends, after
@@ -218,9 +220,9 @@ What a runtime keeps to:
 - **Cancels.** A cancel already sent is followed, never sent again. Any cancel call carrying a `cancelTxHash` (from
   the wallet, the user or the start, even with the swap already saved) makes it pending, and so does a cancel the
   wallet sent as a batch, by its batch id until `wallet_getCallsStatus` has the hash: a resumed session reads it with
-  that hash first, a `confirm` of a cancel re-reads it (or waits for the batch's hash), and once it's relayed
-  (`cancel_relayed`) its own bounded track takes over. A cancel's
-  retries carry its hash. A new cancel replaces a pending one only once the wallet's own record shows it can never
+  that hash first (while the batch has none, it tracks the swap, which sends nothing), a `confirm` of a cancel re-reads
+  it (or waits for the batch's hash), and once it's relayed (`cancel_relayed`) its own bounded track takes over.
+  A cancel's retries carry its hash. A new cancel replaces a pending one only once the wallet's own record shows it can never
   land (`confirm` of `unsent_cancel`, `by: "wallet"`): its nonce went to another transaction, or its blockhash
   expired. An agent's yes isn't that record. One swap gets at most three cancels, however they failed. A cancel the swap
   service has no record of is retried, then handed to track with the same arguments, which submits nothing in that
@@ -236,13 +238,16 @@ The loop of the reference runtime the tests drive whole swaps with, `src/tools/_
 ```ts
 export async function run(host: Host, start: { tool: string; args: Args }): Promise<Ending> {
   // What was sent resumes from what was saved: a cancel with its hash (or its track, once relayed), a swap with its
-  // hash. Nothing is priced, signed or sent again; a batch with no hash yet is handed back until the wallet has one.
-  // A cancel the user says they sent goes before a saved swap's track: it's pending before anything offers another.
+  // hash. Nothing is priced, signed or sent again; a swap batch with no hash yet is handed back until the wallet has
+  // one, and while a cancel batch has none the swap is tracked, the cancel still pending. A cancel the user says they
+  // sent goes before a saved swap's track; one with refused arguments is called with the start's, given its hash.
   const pending = host.saved.cancel;
+  const cancelHash = start.tool === "sodax_swap_cancel" ? start.args.cancelTxHash : undefined;
+  const corrects = pending?.refused && cancelHash === pending.cancelTxHash;
   let call: Next | undefined;
   if (pending?.follow) call = await follow(host, {}, pending.follow, {});
-  else if (pending) call = await resumeCancel(host);
-  else if (start.tool === "sodax_swap_cancel" && typeof start.args.cancelTxHash === "string") call = start;
+  else if (typeof cancelHash === "string" && (!pending || corrects)) call = start;
+  else if (pending) call = (await resumeCancel(host)) ?? (await resume(host, pending.args));
   else call = host.saved.swap ? await resume(host) : start;
   if (!call) return { stop: "handoff", result: {} };
   if ("stop" in call) return call;
@@ -251,9 +256,13 @@ export async function run(host: Host, start: { tool: string; args: Args }): Prom
     const before = { swap: host.saved.swap, cancel: host.saved.cancel };
     keepSent(host.saved, call);
     const result = await host.call(call.tool, call.args);
-    // The SDK refused the arguments: the tool never saw them, so they aren't what was sent.
-    if (!result) {
+    // The SDK refused the arguments: the tool never saw them, so a resume doesn't use them. A cancel hash it didn't
+    // refuse was broadcast all the same: it stays pending, so nothing offers another cancel until they're corrected.
+    if (typeof result === "string") {
+      const sent = host.saved.cancel;
       Object.assign(host.saved, before);
+      const kept = sent?.cancelTxHash !== before.cancel?.cancelTxHash && !/ at cancelTxHash$/m.test(result);
+      if (sent && kept) host.saved.cancel = { ...sent, refused: true };
       return { stop: "no_contract", result: {} };
     }
     keepCancel(host.saved, result);
@@ -317,9 +326,7 @@ async function follow(
     case "choose":
     case "provide": {
       const given = await host.ask(action, result);
-      if (typeof given !== "object") {
-        return action.type === "provide" && action.onDecline ? exhaust(action.onDecline) : { stop: "declined", result };
-      }
+      if (typeof given !== "object") return action.onDecline ? exhaust(action.onDecline) : { stop: "declined", result };
       return action.next ? go(action.next, { ...answer, ...given }) : { stop: "handoff", result };
     }
     case "external": {
