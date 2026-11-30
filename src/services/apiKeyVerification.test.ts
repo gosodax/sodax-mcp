@@ -102,6 +102,43 @@ describe("createKeysetVerifier", () => {
     expect(api.calls[0].init.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it("drops the stored ETag when a keyset comes without one, so the next poll is unconditional", async () => {
+    const noEtag = new Response(JSON.stringify({ version: "v2", keys: [entry(KEY)] }), { status: 200 });
+    const api = fakeApiAuth(keyset("v1", [entry(KEY)]), noEtag, keyset("v2", [entry(KEY)]));
+    const keys = verifier(api);
+    await keys.refresh();
+    await keys.refresh();
+    expect(headersOf(api.calls[1].init)["if-none-match"]).toBe('"v1"');
+
+    await keys.refresh();
+    expect(headersOf(api.calls[2].init)).toEqual({ authorization: `Bearer ${TOKEN}` });
+  });
+
+  it("aborts a poll that outlasts the timeout, and keeps the last keyset", async () => {
+    const api = fakeApiAuth(keyset("v1", [entry(KEY)]));
+    const hang = vi.fn(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        }),
+    );
+    const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) =>
+      fetch.mock.calls.length === 1 ? api.fetch(url, init) : hang(url, init),
+    );
+    const keys = createKeysetVerifier({
+      ...OPTIONS,
+      requestTimeoutMs: 20,
+      fetch: fetch as unknown as typeof globalThis.fetch,
+    });
+    await keys.refresh();
+
+    const result = await keys.refresh();
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.error).toMatch(/timeout|aborted/i);
+    expect(keys.lookup(KEY)).toBeDefined();
+    expect(keys.stats().consecutivePollFailures).toBe(1);
+  });
+
   it("counts a 304 as a failure while it holds no keyset", async () => {
     const api = fakeApiAuth(notModified());
     const keys = verifier(api);
@@ -239,6 +276,11 @@ describe("checkApiKey", () => {
     ["ok", [entry(KEY)], { orgId: "org-1" }],
   ])("%s", (outcome, entries, fields) => {
     expect(checkApiKey(lookupOf(entries), KEY, SWAP)).toEqual({ outcome, ...fields });
+  });
+
+  it.each(["deleted", "Active", ""])("refuses an org status other than active (%j) as suspended", orgStatus => {
+    const keys = lookupOf([entry(KEY, { orgStatus })]);
+    expect(checkApiKey(keys, KEY, SWAP)).toEqual({ outcome: "suspended", orgId: "org-1" });
   });
 
   it("judges a suspended org before a missing scope", () => {

@@ -32,7 +32,7 @@
     "indentWidth": 2,
     "lineWidth": 120,
     "lineEnding": "lf",
-    "ignore": []
+    "ignore": ["server.json"]
   },
   "linter": {
     "enabled": true,

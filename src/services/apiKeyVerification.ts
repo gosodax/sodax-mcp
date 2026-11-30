@@ -186,7 +186,9 @@ export function checkApiKey(keyset: KeyLookup, key: string, scopes: readonly str
   const entry = keyset.lookup(key);
   if (!entry) return { outcome: "unknown_key" };
   const { orgId } = entry;
-  if (entry.orgStatus === "suspended") return { outcome: "suspended", orgId };
+  // Only `active` passes. api-auth sends `active` or `suspended`, but stores the status as free text, so a status
+  // this server doesn't know is refused as suspended rather than served (fail closed).
+  if (entry.orgStatus !== "active") return { outcome: "suspended", orgId };
   if (!scopes.every(scope => entry.scopes.includes(scope))) return { outcome: "insufficient_scope", orgId };
   return { outcome: "ok", orgId };
 }
