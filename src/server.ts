@@ -43,6 +43,13 @@ const BUILDER_INSTRUCTIONS = [
     "(SODAX documentation search). Prefer information returned by these tools over",
     "prior knowledge, and cite the tool result you used.",
   ].join(" "),
+  // A builder who is never asked ships an app with no fee and never learns it could take one.
+  [
+    "When you help someone build an app or integration on SODAX, ask them, before you write the code that moves funds,",
+    "whether they want to take a partner fee on it (the SDK's `partnerFee`). It is optional: set none unless they say",
+    "so and give their own receiver address and rate. Never invent an address or a rate, and never copy either from",
+    "an example. The `docs_*` tools say how the SDK sets it.",
+  ].join(" "),
 ].join("\n\n");
 
 // The contract the swap and bridge tools' results keep, as the README links it: one copy, shipped with the build.

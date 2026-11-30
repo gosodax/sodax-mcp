@@ -179,6 +179,13 @@ describe("instructions", () => {
     );
   });
 
+  it("tell a builder connection to ask about a partner fee and never to set one unasked", async () => {
+    const builder = await instructions({ builder: true, swap: false });
+    expect(builder).toContain("whether they want to take a partner fee");
+    expect(builder).toContain("set none unless they say so");
+    expect(await instructions({ builder: false, swap: true, bridge: true })).not.toContain("whether they want to take");
+  });
+
   it("tell a swap connection where the user gets help, with the requestId to give", async () => {
     const swap = await instructions({ builder: false, swap: true });
     expect(swap).toContain("ask the SODAX team on Discord, https://www.sodax.com/discord, giving the requestId");
