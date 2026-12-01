@@ -203,6 +203,14 @@ export function openBridges(): { open: number; openUntil: string | null } {
   return { open, openUntil: open > 0 ? new Date(until).toISOString() : null };
 }
 
+/** What a restart would lose now, for the stop and crash alerts: the open bridges, in memory. `undefined` if none. */
+export function bridgesLostOnRestart(): string | undefined {
+  const { open } = openBridges();
+  return open > 0
+    ? `${open} open bridge(s) lost. A deposit made from one alerts as "Bridge deposit without its build"`
+    : undefined;
+}
+
 function sweep(): void {
   const now = Date.now();
   for (const kept of [bridges, claimed]) {

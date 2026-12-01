@@ -15,7 +15,7 @@ import {
   userHubWallet,
 } from "../sodax.js";
 import { ActionError } from "./errors.js";
-import { type CachedQuote, claimDeposit, markHubOutcome } from "./quoteCache.js";
+import { type CachedQuote, claimDeposit, deadlineMs, markHubOutcome } from "./quoteCache.js";
 import {
   type NotCancellable,
   RETRY_AFTER_SEC,
@@ -32,7 +32,7 @@ import {
 import { holdsCancel } from "./sourceTx.js";
 import type { CancelStep, SourceTx, SwapSource } from "./sources/types.js";
 import { type Intent, getHubIntent, getSubmitTxStatus, relaySpokeTx } from "./swapsApi.js";
-import { checkQuoteDeposit, deadlineMs, refundExpired, untilRefundSec } from "./track.js";
+import { checkQuoteDeposit, refundExpired, untilRefundSec } from "./track.js";
 
 export type CancelState =
   | {
@@ -74,10 +74,8 @@ export async function cancelSwap(input: {
     ...(input.quoteId && { quoteId: input.quoteId }),
     ...(quote && { intentHash: intentHash(quote.intent) }),
   };
-  // The caller mixed up two swaps: this quote's deposit is another tx.
-  if (quote?.depositTxHash !== undefined && quote.depositTxHash !== txHash) {
-    throw quoteMismatch("That quote was used by another transaction.");
-  }
+  // The caller mixed up two swaps: this quote's deposit is another tx, which the user can pick.
+  if (quote?.depositTxHash !== undefined && quote.depositTxHash !== txHash) throw usedByAnotherTx(quote.depositTxHash);
   // Its cancel was confirmed here already. One found closed is read again: it may be the user's own cancel.
   if (quote?.handedOver === "cancelled") return { ...base, status: "not_cancellable", reason: "cancelled" };
 
@@ -110,7 +108,10 @@ export async function cancelSwap(input: {
   }
   // Only a deposit track checked is the quote's: any other tx's intent says nothing about it.
   if (quote && quote.depositTxHash !== txHash) {
-    throw quoteMismatch("That quote has no checked deposit in this transaction.");
+    throw new ActionError("QUOTE_MISMATCH", "That quote has no checked deposit in this transaction.", {
+      nextStep: `Ask the user for the quoteId this transaction was made from, and call again with it. If they don't have it, tell them to give the swap's transaction hash to ${SODAX_HELP_DESK}.`,
+      details: { field: "quoteId" },
+    });
   }
 
   const receipt = cancelTxHash ? await sentCancel(base, source, cancelTxHash, quote?.srcAddress) : undefined;
@@ -182,7 +183,7 @@ async function unsubmittedDeposit(
   if (Date.now() < deadlineMs(quote)) {
     return { ...base, status: "deposit_unsubmitted", retryAfterSec: untilRefundSec(quote) };
   }
-  if (!claimed && claimDeposit(quote.quoteId, base.txHash) !== "claimed") return undefined;
+  if (!claimed && (await claimDeposit(quote, base.txHash)) !== "claimed") return undefined;
   const refund = await refundExpired(base, quote, source);
   return refund.status === "expired_unsubmitted" ? refund : { ...base, status: "not_cancellable", reason: "refunding" };
 }
@@ -203,8 +204,8 @@ async function hubCancel(
   if (quote.depositTxHash !== base.txHash) {
     const swap = await checkSwapTx(base, source, quote, cancelTxHash);
     if (swap !== "match") return swap;
-    if (claimDeposit(quote.quoteId, base.txHash) === "taken") {
-      throw quoteMismatch("That quote was used by another transaction.");
+    if ((await claimDeposit(quote, base.txHash)) === "taken") {
+      throw usedByAnotherTx();
     }
   }
   // A swap from the hub created its intent itself.
@@ -260,7 +261,7 @@ async function readyCancel(
   const hash = intentHash(intent);
   if (await intentClosed(hash, createdIn)) {
     // Track then reports a quoted hub swap closed, not waiting for a refund.
-    if (quote && isHubSource(source)) markHubOutcome(quote, "closed");
+    if (quote && isHubSource(source)) await markHubOutcome(quote, "closed");
     return { ...base, intentHash: hash, status: "not_cancellable", reason: "closed" };
   }
   return { ...base, status: "ready", steps: [await source.adapter.cancelStep(source, intent)] };
@@ -307,7 +308,7 @@ async function hubCancelled(
     return { ...base, status: "cancel_awaiting_confirmation", retryAfterSec: RETRY_AFTER_SEC, cancelTxHash };
   }
   if (created.kind !== "hub" || !minedAfter(receipt, created)) return { ...base, status: "not_a_cancel_tx" };
-  if (quote) markHubOutcome(quote, "cancelled");
+  if (quote) await markHubOutcome(quote, "cancelled");
   return { ...base, status: "cancel_confirmed" };
 }
 
@@ -316,11 +317,19 @@ const minedAfter = (later: Mined, earlier: Mined) =>
   later.blockNumber > earlier.blockNumber ||
   (later.blockNumber === earlier.blockNumber && later.txIndex > earlier.txIndex);
 
-const quoteMismatch = (message: string) =>
-  new ActionError("QUOTE_MISMATCH", message, {
-    nextStep: "Call again with the quoteId this transaction was made from, or with chain instead of quoteId.",
-    details: { field: "quoteId" },
-  });
+/** The caller mixed up two swaps: the quote's swap is another tx, offered when known (not after a race to claim it). */
+const usedByAnotherTx = (depositTxHash?: string) =>
+  depositTxHash
+    ? new ActionError("QUOTE_MISMATCH", "That quote was used by another transaction.", {
+        nextStep: `That quote's swap is another transaction (error.depositTxHash): ask the user whether it's the swap to cancel, and if so call again with it as txHash. If it isn't, ask for the quoteId of the swap they want cancelled and call again with it; if they don't have it, tell them to give the swap's transaction hash to ${SODAX_HELP_DESK}.`,
+        details: { field: "txHash", depositTxHash },
+        hint: { options: [{ label: "The swap this quote was used for", args: { txHash: depositTxHash } }] },
+      })
+    : new ActionError("QUOTE_MISMATCH", "That quote was used by another transaction.", {
+        nextStep:
+          "That quote's swap is another transaction: ask the user for its hash, and call again with it as txHash.",
+        details: { field: "txHash" },
+      });
 
 /**
  * Without a quote, the hub intent must be the tracked swap's: from this chain, and alone in that tx, either a

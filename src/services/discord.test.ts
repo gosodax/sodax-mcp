@@ -113,7 +113,11 @@ describe("notifyServerStopping", () => {
   it("says how many open swap quotes and bridges the stop loses, and nothing about them when there are none", async () => {
     process.env.DISCORD_WEBHOOK_URL = WEBHOOK;
     const fetchSpy = stubFetch();
-    await notifyServerStopping("SIGTERM", 2, 1);
+    await notifyServerStopping(
+      "SIGTERM",
+      '2 open swap quote(s) lost. A deposit made from one alerts as "Swap deposit without its quote"',
+      '1 open bridge(s) lost. A deposit made from one alerts as "Bridge deposit without its build"',
+    );
     await notifyServerStopping("SIGTERM");
     const [lost, clean] = fetchSpy.mock.calls.map(call => JSON.parse(call[1].body as string).embeds[0].description);
     expect(lost).toBe(

@@ -77,7 +77,7 @@ const SWAP_INSTRUCTIONS = [
   "naming the ones that can.",
   "After the user's wallet sends the swap, call `sodax_swap_submit_and_track` with the quoteId and the swap's tx hash: it submits",
   "the swap, so call it at least once. Every swap tool result, errors included, carries nextAction: follow it until the",
-  "result is terminal (retryAfterSec, where a result has one, is only when its next call is due), or read its nextStep;",
+  "result is terminal (its afterSec says when the next call is due), or read its nextStep;",
   `the \`${NEXT_ACTION_URI}\` resource says how to run it.`,
   "Never resend a swap the tracker hasn't reported as failed at the source. To cancel a submitted swap, use `sodax_swap_cancel`.",
   SWAP_HELP,

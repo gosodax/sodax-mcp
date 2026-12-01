@@ -8,7 +8,8 @@ type Args = Record<string, unknown>;
 type Asked = Extract<NextAction, { type: "choose" | "provide" | "confirm" | "external" }>;
 
 export interface Script {
-  respond: (tool: string, args: Args, nth: number, now: number) => ToolResult | Promise<ToolResult>;
+  /** A result, or for an SDK refusal of the arguments (no structuredContent) its text error. */
+  respond: (tool: string, args: Args, nth: number, now: number) => ToolResult | string | Promise<ToolResult | string>;
   answers?: { [Type in Asked["type"]]?: (action: Extract<Asked, { type: Type }>) => Args | boolean | undefined };
   wallet?: (
     action: Extract<NextAction, { type: "execute" }>,
@@ -42,6 +43,7 @@ export function harness(script: Script, startTime: number, defaultHash: string) 
       calls.push({ tool, args });
       if (calls.length > RUNAWAY) throw new Error("the runtime never stopped");
       const result = await script.respond(tool, args, calls.filter(made => made.tool === tool).length, now);
+      if (typeof result === "string") return result;
       // Every action a flow meets, errors from real throws included, is one the published schema types.
       const issues = result.nextAction && nextActionSchema.safeParse(result.nextAction).error?.issues;
       if (issues) throw new Error(`${tool} returned a nextAction off the schema: ${JSON.stringify(issues)}`);

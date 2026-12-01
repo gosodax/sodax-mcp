@@ -7,11 +7,10 @@
 import { keccak_256 } from "@noble/hashes/sha3";
 import { logger } from "../logger.js";
 import { callerKeyHash } from "../requestContext.js";
-import { holdForTrack } from "../signWindow.js";
 import { hubIntentClosed } from "../sodax.js";
 import { type ChainInfo, resolveChainKey } from "../sodaxApi.js";
 import { ActionError, type Product, nextStepOf } from "./errors.js";
-import { getCachedQuote } from "./quoteCache.js";
+import { getCachedQuote, holdQuote } from "./quoteCache.js";
 import { chainOptions, isSwapSource, resolveSwapChain, swapChains, toChain } from "./resolver.js";
 import { depositMessages } from "./sourceTx.js";
 import { hexBytes } from "./sources/bytes.js";
@@ -101,7 +100,7 @@ export function configDisagrees(chainKey: string, field: string, token?: string)
 
 /**
  * The swap a track or cancel call names: its source and its tx hash, spelled once as the chain does (the backend keys
- * rows on the exact string). A hash the chain can have holds the quote (`holdForTrack`); a malformed one holds nothing.
+ * rows on the exact string). A hash the chain can have holds the quote (`holdQuote`); a malformed one holds nothing.
  */
 export async function resolveSentTx(input: {
   txHash: string;
@@ -110,7 +109,7 @@ export async function resolveSentTx(input: {
 }): Promise<{ source: SwapSource; txHash: string }> {
   const source = await resolveSource(input);
   const txHash = sourceTxHash(source, input.txHash, "swap");
-  if (source.quote) holdForTrack(source.quote);
+  if (source.quote) await holdQuote(source.quote);
   return { source, txHash };
 }
 
@@ -119,7 +118,7 @@ export async function resolveSentTx(input: {
  * A quote's source comes from the SDK config, not the live catalog: its deposit may already be on chain.
  */
 async function resolveSource(input: { quoteId?: string; chain?: string }): Promise<SwapSource> {
-  const cached = input.quoteId ? getCachedQuote(input.quoteId, callerKeyHash()) : undefined;
+  const cached = input.quoteId ? await getCachedQuote(input.quoteId, callerKeyHash()) : undefined;
   if (cached === "key_mismatch") {
     throw new ActionError("QUOTE_KEY_MISMATCH", "That quote was made with another SODAX API key.");
   }

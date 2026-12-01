@@ -6,6 +6,7 @@
 
 import { parseArgs } from "node:util";
 import { GET_A_KEY } from "../constants.js";
+import { BRIDGE_SCOPES, type KeyRefusal, SWAP_SCOPES } from "./apiKeyVerification.js";
 import { MAX_API_KEY_LENGTH, parseApiKey } from "./requestContext.js";
 
 const PROFILES = ["builder", "swap", "bridge", "all"] as const;
@@ -48,14 +49,15 @@ export function apiKeyStatus(raw: string | undefined): ApiKeyStatus {
 
 /**
  * A connection setting the server refuses. Sent as a JSON-RPC error before any server is built:
- * 400 is invalid params (-32602), 403 the generic server error (-32000) the MCP SDK uses for its own 403s.
- * `code` names the refusal on the request's log record.
+ * 400 is invalid params (-32602); 403 and 503 the generic server error (-32000) the MCP SDK uses for its own
+ * 403s. Never 401: an MCP client with OAuth support answers a 401 by starting its OAuth flow, so the agent would
+ * never see the message. `code` names the refusal on the request's log record.
  */
 export class ConnectionError extends Error {
   readonly rpcCode: -32602 | -32000;
 
   constructor(
-    readonly httpStatus: 400 | 403,
+    readonly httpStatus: 400 | 403 | 503,
     readonly code: string,
     message: string,
   ) {
@@ -86,14 +88,59 @@ const SEND_A_KEY = `Send it in the x-api-key header (SODAX_API_KEY on stdio). ${
 const NOT_A_SODAX_KEY = `The x-api-key value (SODAX_API_KEY on stdio) isn't a SODAX API key (a sodax_… key alone, at most ${MAX_API_KEY_LENGTH} characters)`;
 const KEY_DROPPED = `${NOT_A_SODAX_KEY}, so calls go out without one. ${GET_A_KEY}`;
 
+/** The toolsets that need a SODAX API key, each checked against its own scopes. */
+export const KEYED_TOOLSETS = ["swap", "bridge"] as const;
+export type KeyedToolset = (typeof KEYED_TOOLSETS)[number];
+export type KeyRefusals = Partial<Record<KeyedToolset, KeyRefusal>>;
+export const TOOLSET_SCOPES: Record<KeyedToolset, readonly string[]> = { swap: SWAP_SCOPES, bridge: BRIDGE_SCOPES };
+
+// Why the keyset refused a key, for its refusal and for the `all` profile's hint. The key is never echoed.
+const KEY_REFUSALS: Record<
+  KeyRefusal,
+  { httpStatus: 403 | 503; code: string; message: (toolset: KeyedToolset) => string }
+> = {
+  unknown_key: {
+    httpStatus: 403,
+    code: "API_KEY_UNKNOWN",
+    message: () => `The x-api-key isn't an active SODAX API key: it may be mistyped or revoked. ${GET_A_KEY}`,
+  },
+  suspended: {
+    httpStatus: 403,
+    code: "ORG_SUSPENDED",
+    message: () => "The organisation this API key belongs to is suspended. Ask SODAX to reinstate it.",
+  },
+  insufficient_scope: {
+    httpStatus: 403,
+    code: "API_KEY_SCOPE",
+    message: toolset =>
+      `This API key lacks the ${TOOLSET_SCOPES[toolset].join(" and ")} scopes the ${toolset} tools need. ${GET_A_KEY}`,
+  },
+  snapshot_unavailable: {
+    httpStatus: 503,
+    code: "KEY_CHECK_UNAVAILABLE",
+    message: () =>
+      "API key verification is temporarily unavailable. Reconnect in a minute; the key itself may be fine.",
+  },
+};
+
+const refusalMessage = (outcome: KeyRefusal, toolset: KeyedToolset) => KEY_REFUSALS[outcome].message(toolset);
+
+/** The refusal for a key the keyset failed, as the toolset's own profile gets it. */
+export function keyRefusalError(outcome: KeyRefusal, toolset: KeyedToolset = "swap"): ConnectionError {
+  const { httpStatus, code } = KEY_REFUSALS[outcome];
+  return new ConnectionError(httpStatus, code, refusalMessage(outcome, toolset));
+}
+
 interface SelectOptions {
   apiKey: ApiKeyStatus;
   swapToolsEnabled: boolean;
   bridgeToolsEnabled?: boolean;
+  /** Why `enforce` refuses this valid key, per toolset (`checkKey` in connection.ts); none when it passes or keys aren't enforced. */
+  keyRefused?: KeyRefusals;
 }
 
 /** The profiles that need a key, and whether this server serves them. */
-const keyedOn = (profile: "swap" | "bridge", opts: SelectOptions) =>
+const keyedOn = (profile: KeyedToolset, opts: SelectOptions) =>
   profile === "swap" ? opts.swapToolsEnabled : opts.bridgeToolsEnabled === true;
 
 /** The profile a connection asked for, "all" when it named none; undefined for one that isn't a profile. */
@@ -128,8 +175,14 @@ export function selectToolsets(requested: unknown, opts: SelectOptions): ToolSel
       `A SODAX API key is required for the ${profile} profile. ${NOT_A_SODAX_KEY}. ${GET_A_KEY}`,
     );
   }
-  const keyed = (toolset: "swap" | "bridge") =>
-    (profile === toolset || profile === "all") && keyedOn(toolset, opts) && opts.apiKey === "valid";
+  // After the refusals above: a profile or shape problem is the one to fix first.
+  const refused = profile === "swap" || profile === "bridge" ? opts.keyRefused?.[profile] : undefined;
+  if (refused) throw keyRefusalError(refused, profile as KeyedToolset);
+  const keyed = (toolset: KeyedToolset) =>
+    (profile === toolset || profile === "all") &&
+    keyedOn(toolset, opts) &&
+    opts.apiKey === "valid" &&
+    !opts.keyRefused?.[toolset];
   const toolsets = {
     builder: profile === "builder" || profile === "all",
     swap: keyed("swap"),
@@ -139,12 +192,22 @@ export function selectToolsets(requested: unknown, opts: SelectOptions): ToolSel
   return keyHint ? { ...toolsets, keyHint } : toolsets;
 }
 
-/** The agent can't see either otherwise: a keyless `all` has keyed tools to unlock, a malformed key is dropped. */
+/**
+ * The agent can't see these otherwise: a keyless `all` has keyed tools to unlock, a malformed key is dropped, the
+ * keyset refused the key for a toolset.
+ */
 function keyHintFor(profile: Profile, opts: SelectOptions): string | undefined {
-  const keyFix = opts.apiKey === "malformed" ? KEY_DROPPED : SEND_A_KEY;
-  const locked = (["swap", "bridge"] as const).filter(toolset => keyedOn(toolset, opts)).join(" or ");
-  if (profile === "all" && locked && opts.apiKey !== "valid") {
-    return `This connection has no ${locked} tools: they need a SODAX API key. ${keyFix}`;
+  const locked = KEYED_TOOLSETS.filter(toolset => keyedOn(toolset, opts));
+  if (profile === "all" && locked.length > 0) {
+    if (opts.apiKey !== "valid") {
+      const keyFix = opts.apiKey === "malformed" ? KEY_DROPPED : SEND_A_KEY;
+      return `This connection has no ${locked.join(" or ")} tools: they need a SODAX API key. ${keyFix}`;
+    }
+    const refused = locked.flatMap(toolset => {
+      const outcome = opts.keyRefused?.[toolset];
+      return outcome ? [`This connection has no ${toolset} tools. ${refusalMessage(outcome, toolset)}`] : [];
+    });
+    if (refused.length > 0) return refused.join(" ");
   }
   return opts.apiKey === "malformed" ? KEY_DROPPED : undefined;
 }

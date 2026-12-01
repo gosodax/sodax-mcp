@@ -10,7 +10,7 @@ fields are in the JSON Schema the server serves as the MCP resource `sodax://nex
 | `type` | Who acts | What the runtime does |
 |---|---|---|
 | `call_tool` | the agent | calls `tool` after `afterSec`, with `args` (on top of the last call's arguments when `sameArgs`); with `until` or `maxAttempts` it repeats while the result asks again, counting per `retryKey` across the workflow (only calls in a row when `consecutive`), then follows `onExhausted` |
-| `choose` | the user | picks one of `options`, whose `args` go into `next` |
+| `choose` | the user | picks one of `options`, whose `args` go into `next`; picking none follows `onDecline` where there is one |
 | `provide` | the user | gives `fields`, by name, for `next`; declining follows `onDecline` where there is one |
 | `confirm` | the user, or the wallet when `by: "wallet"` | agrees to `summary` (`kind`: `swap`, `bridge`, `cancel`, `amount`, or `unsent_cancel`: that cancel can never land), then `next` |
 | `execute` | the wallet | sends the result's `steps` (or its `batch`) in order, each receipt a success before the next; once the last is broadcast, makes the `afterSend` call with its hash. A bounded `afterSend` is counted before anything is signed, and past its bound nothing is |
@@ -25,21 +25,26 @@ What a runtime keeps to:
   and the hash the moment the last step is broadcast, and make the call even if the quote just expired or the receipt
   then fails (a NEAR tx can fail after its deposit ran). From a batch, save the batch id at once and track the hash
   `wallet_getCallsStatus` reports: a resumed session reads it again and never resends the batch. Save every track
-  call's arguments before making it, so a session resumed after the user corrected a hash or a chain uses theirs.
+  call's arguments before making it, so a session resumed after the user corrected a hash or a chain uses theirs, and
+  drop them again if the MCP SDK refuses them: the tool never saw them. A cancel's hash stays pending though, unless
+  the refusal names it: the wallet may have broadcast it, so nothing offers another cancel until a call with that hash
+  and corrected arguments.
 - **Bounds.** A call goes unbounded only when the server's clock forces a new answer (past a deadline) or it hands
   over to another tool's bounded actions. A call a person's answer leads back to is bounded too, under a key the
   answers don't change, so an agent answering for the user still stops: before a send the workflow then ends, after
   one it goes to the help desk. A workflow is one swap; keep its counts with what was sent.
 - **Cancels.** A cancel already sent is followed, never sent again. Any cancel call carrying a `cancelTxHash` (from
-  the wallet, the user or the start) makes it pending: a resumed session reads it with that hash first, a `confirm`
-  of a cancel re-reads it, and once it's relayed (`cancel_relayed`) its own bounded track takes over. A cancel's
-  retries carry its hash. A new cancel replaces a pending one only once the wallet's own record shows it can never
+  the wallet, the user or the start, even with the swap already saved) makes it pending, and so does a cancel the
+  wallet sent as a batch, by its batch id until `wallet_getCallsStatus` has the hash: a resumed session reads it with
+  that hash first (while the batch has none, it tracks the swap, which sends nothing), a `confirm` of a cancel re-reads
+  it (or waits for the batch's hash), and once it's relayed (`cancel_relayed`) its own bounded track takes over.
+  A cancel's retries carry its hash. A new cancel replaces a pending one only once the wallet's own record shows it can never
   land (`confirm` of `unsent_cancel`, `by: "wallet"`): its nonce went to another transaction, or its blockhash
   expired. An agent's yes isn't that record. One swap gets at most three cancels, however they failed. A cancel the swap
   service has no record of is retried, then handed to track with the same arguments, which submits nothing in that
   state: it says what holds the deposit and alerts on it.
 - **Handoffs.** A person declining ends the loop; the saved hash resumes it later. An unknown `type` goes to a person.
   On a terminal `external`, show it before stopping.
-- **No contract.** A result with no `nextAction` came from the MCP SDK refusing the arguments before the tool ran, or
-  its output after: fix the arguments only when the message says the input was invalid, otherwise hand off, keeping
-  any hash already sent.
+- **No contract.** A result with no `nextAction` came from the MCP SDK refusing the arguments before the tool ran (a
+  text error with no `structuredContent`), or its output after: fix the arguments only when the message says the
+  input was invalid, otherwise hand off, keeping any hash already sent.

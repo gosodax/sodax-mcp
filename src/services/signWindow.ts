@@ -25,8 +25,9 @@ export const freesAt = (record: Unsent) => Math.max(record.signBy, record.heldUn
 export const releasable = (record: Unsent, now: number) => record.depositTxHash === undefined && freesAt(record) <= now;
 
 /** Named by a track or cancel call with a well-formed hash: it stays `TRACK_HOLD_MS` from now, room or not. */
-export function holdForTrack(record: Unsent): void {
-  record.heldUntil = Date.now() + TRACK_HOLD_MS;
+export function holdForTrack(record: Unsent, now = Date.now()): number {
+  record.heldUntil = now + TRACK_HOLD_MS;
+  return record.heldUntil;
 }
 
 /** Seconds until `at`, at least one: how long a refusal tells the agent to wait. */

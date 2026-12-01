@@ -64,6 +64,14 @@ tools work without one; the swap tools need it. An organisation's Owner or Admin
 the SODAX data API, solver and Swaps API, and nowhere else (not to the relay either). Over stdio, set `SODAX_API_KEY`
 instead. A value that isn't a SODAX key (`sodax_…`) is ignored, except by the `swap` profile, which refuses it.
 
+Over HTTP the server also checks the key against SODAX's active keys (`API_KEY_ENFORCEMENT`). The `swap` and `bridge`
+profiles refuse a key that is mistyped or revoked (HTTP 403, `API_KEY_UNKNOWN`), whose organisation is suspended (403,
+`ORG_SUSPENDED`) or that lacks the profile's scopes (403, `API_KEY_SCOPE`): `swaps:read` and `swaps:write` for swaps,
+`bridge:read` and `bridge:write` for bridges, which a key minted before bridges existed lacks. They answer 503
+(`KEY_CHECK_UNAVAILABLE`) while they can't check keys yet. The default profile serves such a key only the tools it
+passes for, with a note saying why. A revoked key stops working about 15 seconds later. An open SSE session that has
+swap or bridge tools then gets every message refused the same way, until it reconnects.
+
 SSE clients send `x-api-key` on `GET /sse` and on every `POST /messages`: each message runs only with the key it
 carries, and a session opened with a key refuses a message without that key (HTTP 403). The MCP SDKs' SSE clients
 already send their headers on both.
@@ -141,7 +149,7 @@ every transaction; the server never signs.
    Sonic nothing is relayed: the swap tx itself creates the intent on the hub, and one never submitted is refunded
    there once expired, unless a solver filled it first (`expired_awaiting_refund`); one the hub no longer holds,
    filled or cancelled, is `intent_closed`. Follow each result's `nextAction` (see [Next actions](#next-actions))
-   until it's `terminal`; while a result has `retryAfterSec`, that's when to call again. A `failed` result's `failure`
+   until it's `terminal`; its `afterSec` says when to call again (`retryAfterSec` is only when the server expects news). A `failed` result's `failure`
    says how the swap service's record ended (`cancelled`, `refunding`, `abandoned`, `cancel_to_recover` or `unknown`),
    and its `outcome` where the funds are. A tx no node has seen comes with `stopAfter`, 5 minutes after the deadline, when it becomes
    `source_not_found`. It's polled until `pollUntil`, at most 15 minutes after the first call; after that the agent
@@ -207,20 +215,35 @@ The loop of the reference runtime the tests drive whole swaps and bridges with, 
 ```ts
 export async function run(host: Host, start: { tool: string; args: Args }): Promise<Ending> {
   // What was sent resumes from what was saved: a cancel with its hash (or its track, once relayed), a swap or bridge
-  // with its hash. Nothing is prepared, signed or sent again; a batch with no hash yet waits for the wallet's hash.
+  // with its hash. Nothing is prepared, signed or sent again; a swap batch with no hash yet is handed back until the
+  // wallet has one, and while a cancel batch has none the swap is tracked, the cancel still pending. A cancel the user says they
+  // sent goes before a saved swap's track; one with refused arguments is called with the start's, given its hash.
   const pending = host.saved.cancel;
+  const cancelHash = start.tool === "sodax_swap_cancel" ? start.args.cancelTxHash : undefined;
+  const corrects = pending?.refused && cancelHash === pending.cancelTxHash;
   let call: Next | undefined;
   if (pending?.follow) call = await follow(host, {}, pending.follow, {});
-  else if (pending) call = { tool: "sodax_swap_cancel", args: { ...pending.args, cancelTxHash: pending.cancelTxHash } };
+  else if (typeof cancelHash === "string" && (!pending || corrects)) call = start;
+  else if (pending) call = (await resumeCancel(host)) ?? (await resume(host, pending.args));
   else call = host.saved.swap ? await resume(host) : start;
   if (!call) return { stop: "handoff", result: {} };
   if ("stop" in call) return call;
   for (;;) {
     // Saved before the call: a corrected hash or chain is what a resumed session uses.
+    const before = { swap: host.saved.swap, cancel: host.saved.cancel };
     keepSent(host.saved, call);
     const result = await host.call(call.tool, call.args);
+    // The SDK refused the arguments: the tool never saw them, so a resume doesn't use them. A cancel hash it didn't
+    // refuse was broadcast all the same: it stays pending, so nothing offers another cancel until they're corrected.
+    if (typeof result === "string") {
+      const sent = host.saved.cancel;
+      Object.assign(host.saved, before);
+      const kept = sent?.cancelTxHash !== before.cancel?.cancelTxHash && !/ at cancelTxHash$/m.test(result);
+      if (sent && kept) host.saved.cancel = { ...sent, refused: true };
+      return { stop: "no_contract", result: {} };
+    }
     keepCancel(host.saved, result);
-    // No nextAction: an SDK refusal or an older server. Hand it off, keeping what was sent.
+    // No nextAction: an older server. Hand it off, keeping what was sent.
     if (!result.nextAction) return { stop: "no_contract", result };
     const next = await follow(host, result, result.nextAction, call.args);
     if ("stop" in next) return next;
@@ -244,6 +267,11 @@ async function follow(
     case "none":
       return { stop: "terminal", result, outcome: result.outcome };
     case "call_tool": {
+      // A bound with nothing to follow once it runs out can't be kept: a person takes over, never an endless loop.
+      const bounded = action.until !== undefined || action.maxAttempts !== undefined;
+      if (bounded && (!action.onExhausted || (action.maxAttempts !== undefined && !action.retryKey))) {
+        return { stop: "handoff", result };
+      }
       // Bounded calls stop at `until`, or count per retryKey across the whole workflow.
       if (action.until && host.now() >= Date.parse(action.until) && action.onExhausted) {
         return exhaust(action.onExhausted);
@@ -263,10 +291,10 @@ async function follow(
       return send(host, result, action);
     }
     case "confirm": {
-      // A cancel already sent is followed, never sent twice.
+      // A cancel already sent is followed, never sent twice: one sent as a batch waits for its hash.
       const pending = action.summary.kind === "cancel" ? host.saved.cancel : undefined;
       if (pending?.follow) return go(pending.follow, {});
-      if (pending) return { tool: "sodax_swap_cancel", args: { ...pending.args, cancelTxHash: pending.cancelTxHash } };
+      if (pending) return (await resumeCancel(host)) ?? { stop: "handoff", result };
       // Only the wallet knows a tx it signed can't land any more: a yes from whoever answers isn't proof.
       const agreed = action.by === "wallet" ? await host.walletShows(action) : await host.ask(action, result);
       if (agreed !== true) return { stop: "declined", result };
@@ -275,9 +303,7 @@ async function follow(
     case "choose":
     case "provide": {
       const given = await host.ask(action, result);
-      if (typeof given !== "object") {
-        return action.type === "provide" && action.onDecline ? exhaust(action.onDecline) : { stop: "declined", result };
-      }
+      if (typeof given !== "object") return action.onDecline ? exhaust(action.onDecline) : { stop: "declined", result };
       return action.next ? go(action.next, { ...answer, ...given }) : { stop: "handoff", result };
     }
     case "external": {
@@ -479,6 +505,9 @@ Once connected, try asking your AI coding assistant:
 
 ## Local Development
 
+Copy `.env.example` to `.env` first: it sets `API_KEY_ENFORCEMENT=off`, without which a server needs an api-auth
+verifier token to start.
+
 ```bash
 # Install dependencies
 pnpm install
@@ -505,7 +534,7 @@ Every pull request, into any branch, runs `.github/workflows/ci.yml`, which exec
 | `pnpm checkTs` | Type-checks the project, and the scripts under `scripts/`, with `tsc --noEmit` (no build output). |
 | `pnpm lint` | Runs Biome (`biome check .`) over the repo. Add `:fix` to auto-apply safe fixes. |
 | `pnpm build` | Compiles TypeScript and copies `src/public` into `dist/`. |
-| `pnpm test` | Runs the Vitest unit suite (`src/**` and `scripts/**`); the live contract tests are `pnpm test:contract`. |
+| `pnpm test` | Runs the Vitest unit suite (`src/**` and `scripts/**`); the live contract tests are `pnpm test:contract`. With `REDIS_TEST_URL` set (CI starts a Redis for it), the swap quote store's tests also run against that Redis, on keys under `test:<random id>:` that they delete. Point it at a throwaway Redis, such as `redis-server --port 6391` and `REDIS_TEST_URL=redis://127.0.0.1:6391`. |
 | `pnpm test:contract` | Runs the swap contract tests against the live Swaps API (production; `SODAX_ENV=canary` for canary). Quotes only: nothing is signed or sent. The Drift Check runs them against production; its scheduled and push runs go red when they fail. |
 | `pnpm e2e:canary` | Makes one real 5 USDC swap between Arbitrum and Base through a running server's swap tools, signed by a funded test wallet (see below). |
 | `pnpm e2e:bridge` | A bridge dry run through a running server's bridge tools: tokens, preview, and prepare from Arbitrum and from Solana. Signs nothing, needs no wallet. |
@@ -516,7 +545,7 @@ Every pull request, into any branch, runs `.github/workflows/ci.yml`, which exec
 
 The secrets live in the `canary-e2e` GitHub environment, limited to the default branch: `E2E_WALLET_PRIVATE_KEY` (a wallet used only here), `E2E_SODAX_API_KEY` (a canary key), `DISCORD_WEBHOOK_URL`, and optionally `SODAX_RPC_URL_42161` / `SODAX_RPC_URL_8453`, which the workflow passes to the server and the script as their `RPC_CONFIG`. `AMOUNT` is at most 20. A manual run with an amount the wallet doesn't hold makes a deliberate red run that sends nothing; a manual dry run only quotes, to check the environment and key before the wallet is funded.
 
-To run it locally, start a server with `pnpm build && SODAX_ENV=canary node dist/index.js` (not `pnpm start`, which loads `.env`), then `MCP_URL=http://127.0.0.1:3000/mcp?profile=swap SODAX_API_KEY=… pnpm e2e:canary` with `E2E_WALLET_PRIVATE_KEY` exported from `read -rs` (not typed on the command line, where shell history keeps it). `E2E_DRY_RUN=1` stops after the quote and needs no wallet. Don't run it while the workflow runs: both use the same wallet's nonces.
+To run it locally, start a server with `pnpm build && SODAX_ENV=canary API_KEY_ENFORCEMENT=off node dist/index.js` (not `pnpm start`, which loads `.env`), then `MCP_URL=http://127.0.0.1:3000/mcp?profile=swap SODAX_API_KEY=… pnpm e2e:canary` with `E2E_WALLET_PRIVATE_KEY` exported from `read -rs` (not typed on the command line, where shell history keeps it). `E2E_DRY_RUN=1` stops after the quote and needs no wallet. Don't run it while the workflow runs: both use the same wallet's nonces.
 
 The workflow then runs `pnpm e2e:bridge` against the same server, started with `SODAX_BRIDGE_TOOLS_ENABLED=true`, whatever the swap did: it checks the bridge tools up to the transactions a wallet would sign, and that the Bridge API's builds still match the server's SDK. A failure there posts the stage `bridge dry run`. Locally: `SODAX_BRIDGE_TOOLS_ENABLED=true SODAX_ENV=canary node dist/index.js`, then `MCP_URL=http://127.0.0.1:3000/mcp?profile=bridge SODAX_API_KEY=… pnpm e2e:bridge`.
 
@@ -551,8 +580,14 @@ Coolify injects these directly into the process environment.
 | `MCP_PROFILE` | `all` | stdio only: the tool profile (`builder`, `swap`, `bridge` or `all`); `--profile` wins. `bridge` stops the server at startup unless `SODAX_BRIDGE_TOOLS_ENABLED=true`. |
 | `SODAX_BRIDGE_TOOLS_ENABLED` | `false` | Kill switch for the bridge tools, off until they're released: `true` serves the `bridge` profile (and the bridge tools in `all`). `true` or `false`; anything else stops the server at startup. |
 | `SODAX_SWAP_TOOLS_ENABLED` | `true` | Kill switch for the swap tools: `false` turns them off without a redeploy of older code (`?profile=swap` then gets HTTP 400, `all` serves the builder tools). `true` or `false`; anything else stops the server at startup. |
+| `API_KEY_ENFORCEMENT` | `enforce` | HTTP only: checks each `x-api-key` against api-auth's keyset (see [API Key](#api-key)). `enforce` refuses a key that fails, `monitor` only records the verdict (`caller.key_check`), `off` checks the key's shape alone. Unless `off`, the server needs the two `API_AUTH_*` values below or it doesn't start. `off`, `monitor` or `enforce`; anything else stops the server at startup. stdio checks the shape alone. |
+| `API_AUTH_URL` | - | api-auth's base URL, `https://auth.sodax.com` in production. `https` only (`http` on localhost). |
+| `API_AUTH_TOKEN` | - | An api-auth verifier token: it can read the keyset, which holds key hashes, and nothing else. Secret: the deployment's env only. |
+| `API_AUTH_POLL_INTERVAL_MS` | `15000` | How often the keyset is polled; also how long a revoked key keeps working while polls succeed. |
+| `API_AUTH_POLL_TIMEOUT_MS` | `5000` | The timeout of one keyset poll. |
 | `SODAX_SWAP_USD_WARN` | `10000` | A quote worth more than this many USD (solver oracle price) tells the agent to confirm the amount with the user. It never blocks. A positive number; anything else stops the server at startup. |
 | `RPC_CONFIG` | SDK defaults | The RPCs the swap tools read chains through (track, cancel, balances, the quote's NEAR storage and Stellar trustline checks, and the swap tx it builds on a non-EVM chain), in the SODAX backend's format, so the backend's value works as is: a JSON object keyed by chain key, in the SDK's field names (in a `.env` file, wrap it in single quotes): `{"sonic":{"rpcUrl":"https://…"},"0x89.polygon":{"rpcUrl":"https://…"},"sui":{"grpc_url":"https://…"},"stellar":{"horizonRpcUrl":"https://…","sorobanRpcUrl":"https://…"}}`. A chain or field it leaves out keeps the SDK's public default. Sonic's entry also carries the hub reads; Bitcoin's is an Esplora-style API such as mempool.space, not a node; Injective's is taken but has no effect (the SDK uses fixed endpoints). Public nodes keep only recent txs, so a swap from a non-EVM chain tracked late may read as not found; an archival endpoint avoids that. Set Polygon, Ethereum and Hedera in production: their public defaults are unreliable. URLs are `https://` only. The server never stops over this value: it skips what it can't apply (an unknown chain or field, a URL that isn't `https://`) with one warning naming it, never its value. The old `SODAX_RPC_URL_*` variables are no longer read, and a warning names any still set. Tools never take an RPC URL as input. |
+| `REDIS_URL` | - | Keeps the swap quotes in Redis, so a restart or a deploy keeps them (see [Operating the swap tools](#operating-the-swap-tools)): `redis://[user:password@]host:port[/db]`, or `rediss://` for TLS. Unset, they're kept in memory. Read only while the swap tools are on. Anything but a `redis://` or `rediss://` URL stops the server at startup. Secret: it holds the Redis password, and the server never logs it. |
 | `SODAX_PARTNER_FEE_ADDRESS`, `SODAX_PARTNER_FEE_BPS` | - | stdio only: the partner fee on swaps and bridges (see [Partner fee](#partner-fee)). Ignored over HTTP. |
 | `NODE_ENV` | - | Set to `production` for deployment |
 | `LOG_LEVEL` | `info` | Log verbosity. One of `trace`, `debug`, `info`, `warn`, `error`, `fatal`. |
@@ -584,8 +619,11 @@ Hotfixes can branch off `master` and PR directly into `master`, then be merged b
 
 ```bash
 docker build -t sodax-mcp .
-docker run -p 3000:3000 sodax-mcp
+docker run -p 3000:3000 -e API_KEY_ENFORCEMENT=off sodax-mcp
 ```
+
+A server of your own checks keys by default, which needs an api-auth verifier token: set `API_KEY_ENFORCEMENT=off`
+(here, or in the `.env` Compose reads), or `API_AUTH_URL` and `API_AUTH_TOKEN`.
 
 ### Docker Compose
 
@@ -601,13 +639,37 @@ carry (see [Logging](#logging)). `nixpacks.toml` is kept for a nixpacks build, w
 
 ### Operating the swap tools
 
-Swap quotes and bridge builds live in the server's memory, so:
+Swap quotes and bridge builds live in the server's memory, where a restart loses them, unless `REDIS_URL` keeps the swap quotes in Redis (below). `GET /health` says which: `swapQuotes.store` is `memory` or `redis`.
 
-- Run one replica. Another replica doesn't have the first one's quotes.
-- A merge deploys (into `development` for staging, into `master` for production), so check `GET /health` before merging, and before a restart. `swapQuotes.open` counts the quotes whose deposit hasn't reached the backend yet, signed or not, and `swapQuotes.openUntil` is when the last of them expires (its deadline plus 30 minutes). New quotes keep arriving while you wait, so on a busy server the count may not reach 0: deploy at a quiet moment, or once the `openUntil` you read has passed, accepting that quotes made since then are lost. A lost quote only matters if its deposit was sent: that deposit stays on chain until someone relays it. `bridges.open` and `bridges.openUntil` say the same of bridge builds (not yet sent, or sent and not yet submitted); wait for both. A build whose deposit was checked but not submitted (its submit kept failing and the agent stopped) is kept a day, so it can hold `openUntil` a day ahead: that one needs a person to relay its deposit, not a wait.
-- Set `DISCORD_WEBHOOK_URL` in production. The stop message and a crash alert say how many quotes were lost (a kill without SIGTERM, such as running out of memory, sends nothing). When an agent then tracks such a deposit with its chain and quoteId (a call with the quoteId alone is first asked for the chain), Discord gets "Swap deposit without its quote: relay it by hand", with the chain and the tx hash. Swap alerts are capped per hour: 20 for deposits this server checked, 5 for deposits it has no quote for or can't check against one (any key can name one) and 5 for tool errors. Past its cap an alert is held and listed in one post at the end of the hour; past 12 held per cap, it is only in the logs (`alert: <kind>`), so check them after a restart that lost many quotes.
+- Run one replica. In memory, another replica doesn't have the first one's quotes. With Redis they share the quotes and the claim on a deposit's relay for refund, and the old and new server can overlap during a deploy, but not the rest of what keeps a swap safe here: one track of a deposit at a time, the alert caps and the rate limits are each server's own.
+- In memory, a merge deploys (into `development` for staging, into `master` for production), so check `GET /health` before merging, and before a restart. `swapQuotes.open` counts the quotes whose deposit hasn't reached the backend yet, signed or not, and `swapQuotes.openUntil` is when the last of them expires (its deadline plus 30 minutes). New quotes keep arriving while you wait, so on a busy server the count may not reach 0: deploy at a quiet moment, or once the `openUntil` you read has passed, accepting that quotes made since then are lost. A lost quote only matters if its deposit was sent: that deposit stays on chain until someone relays it. With Redis there is nothing to wait for. `bridges.open` and `bridges.openUntil` say the same of bridge builds (not yet sent, or sent and not yet submitted); wait for both. A build whose deposit was checked but not submitted (its submit kept failing and the agent stopped) is kept a day, so it can hold `openUntil` a day ahead: that one needs a person to relay its deposit, not a wait.
+- Set `DISCORD_WEBHOOK_URL` in production. In memory, the stop message and a crash alert say how many quotes and bridges were lost (a kill without SIGTERM, such as running out of memory, sends nothing). When an agent then tracks such a deposit with its chain and quoteId (a call with the quoteId alone is first asked for the chain), Discord gets "Swap deposit without its quote: relay it by hand", with the chain and the tx hash. Swap alerts are capped per hour: 20 for deposits this server checked, 5 for deposits it has no quote for or can't check against one (any key can name one) and 5 for tool errors. Past its cap an alert is held and listed in one post at the end of the hour; past 12 held per cap, it is only in the logs (`alert: <kind>`), so check them after a restart that lost many quotes.
 - To recover one, relay the deposit tx with `sodax_relay_submit_tx` (the chain's relay id is in `sodax_get_relay_chain_id_map`). That puts the intent on the hub; past its deadline the backend's canceller refunds it, as it does when track relays an expired deposit.
-- `SODAX_SWAP_TOOLS_ENABLED=false` turns the swap tools off without a rollback. It takes a restart, so the same wait applies.
+- `SODAX_SWAP_TOOLS_ENABLED=false` turns the swap tools off without a rollback. It takes a restart, so in memory the same wait applies.
+
+#### Keeping the quotes in Redis
+
+- Run Redis as its own resource, one per environment, outside this app's deploy unit: deploying the server must not restart it. Settings: a pinned image (CI tests against `redis:8.2.10-alpine`), `appendonly yes` so a Redis restart keeps the quotes, `maxmemory-policy noeviction` so a full Redis refuses new quotes rather than evicting a live one, a password, and the internal network only: never a public port. One Redis, not a cluster. No backups: a quote lives 24 hours at most. Size: at most 10,000 quotes of about 4 KB, so about 40 MB.
+- The keys start with `sodax-mcp:quotes:v1:<SODAX_ENV>:`, so a canary quote can't reach production even on a Redis shared by mistake; nothing else should write there. The sweep deletes a quote within a minute of its expiry; Redis drops it an hour after, in case no server swept it. The indexes expire 25 hours after their last write, so nothing outlives a server that stopped using the Redis. Expiry, the sweep and the relay claim go by each server's clock, not Redis's, so servers sharing a Redis need their clocks synced (NTP): one running ahead drops quotes early for all of them.
+- At startup the server waits up to 5 seconds for Redis to connect, then starts without it. If Redis can't be reached, new quotes are refused and track and cancel return a retryable error (`UPSTREAM_UNAVAILABLE`); the server never falls back to memory. `/health` shows `swapQuotes.reachable: false` and the logs warn at most once a minute. A deposit sent meanwhile is submitted, or once past its deadline relayed for refund, when the agent tracks it again after Redis is back. A submit or relay that went through is reported as such even if Redis then fails to record it ("Couldn't record a swap's progress in the quote store" in the logs); the server writes it again before that quote's next read, and in the sweep each minute, so the next call doesn't repeat it. A relay for refund stays claimed for 2 minutes, past that sweep, so a call reaching another server meanwhile waits instead of relaying the deposit again. A restart before then loses that write (a stop tries it once more first), and a relay for refund may then be tried again; the stop and crash alerts count such quotes. An error Redis answers with (a wrong password, out of memory, a key of another type) is logged each time and returned as `INTERNAL`, which alerts. `/health` shows `swapQuotes.refused: true` when its own read gets one, as with a wrong password; out of memory refuses only writes, so it shows in the logs and alerts only. A Redis still loading its data or failing over counts as unreachable.
+- Rollout: ship with `REDIS_URL` unset (no change), set it on staging, check that `/health` shows `swapQuotes.store: "redis"` and make one swap, then do the same in production. Setting it takes a restart, which still loses the quotes in memory: wait as above first. Rollback: unset `REDIS_URL` after the same wait, read from `/health` while it's still set. The server then reads memory only; the quotes in Redis stay until they expire, so setting it again before then finds them.
+
+### Operating the API key check
+
+The server polls api-auth's keyset every 15 seconds and checks keys against the copy it holds, so api-auth is never
+on a request's path.
+
+- A failed poll keeps the last keyset: while api-auth can't be reached, a key revoked or created since then is
+  judged as it was. After 5 minutes without a successful poll, Discord gets "api-auth keyset polls are failing", and a
+  second message when polls recover. `GET /health` shows `apiKeyVerification` (`mode`, `hasSnapshot`,
+  `snapshotAgeMs`, `consecutivePollFailures`).
+- A failed first poll doesn't stop the server: until a poll succeeds, the `swap` profile gets 503 and the default
+  profile the builder tools only (in `monitor`, nothing is refused).
+- Before a release that turns the check on, put a verifier token in api-auth's `API_AUTH_VERIFIER_TOKENS` and set
+  `API_AUTH_URL` and `API_AUTH_TOKEN` here: without them the new version doesn't start.
+- After the release: `GET /health` shows `"mode": "enforce"`, `"hasSnapshot": true` and no failures; a made-up
+  `sodax_…` key on `/mcp?profile=swap` gets 403 `API_KEY_UNKNOWN`; a real key gets the swap tools.
+- `API_KEY_ENFORCEMENT=off` (or `monitor`) turns the refusals off. It takes a restart.
 
 ## Logging
 
@@ -615,28 +677,31 @@ Logs go to stderr as JSON (one line per record, URLs and keys redacted). With `O
 
 | Record | Level | When | Attributes |
 |---|---|---|---|
-| `HTTP request` | info (`debug` for a limiter's 429, which `Rate limited` stands for) | each MCP request (`/mcp`, `/messages`, `/sse`), the ones a guard refuses included | `http.request.method`, `http.route`, `http.response.status_code`, `duration.ms`, `mcp.method.name`, `error.type` (the guard that refused it), `mcp.profile` (not on `/messages`, which runs with its SSE session's), `caller.key_status` (`valid`: a SODAX key's shape, the backend decides the rest; `malformed`; `missing`), `caller.key_hash` with a valid key, `user_agent.original`; on `initialize`, `mcp.client.name`, `mcp.client.version` and `mcp.protocol.version`; `client.ip_hash` only with `POSTHOG_CLIENT_ID_SECRET` set (the plain hash could be reversed to the IP) |
-| `Tool call` | info for the caller's failure, `warn` for one on SODAX's side, `error` for a bug | each tool call, and each call the SDK refuses before a handler runs | `gen_ai.tool.name` (`other` for a name the server doesn't have), `tool.outcome` (`ok` or `error`), `error.type`, `duration.ms`, `caller.key_hash` with a key; swap tools add `swap.status`, `quote.id`, `tx.hash`, `hub_tx.hash`, `intent.hash`, `chain.key`, `dst_chain.key`, `swap.usd_bucket`; a bug adds `exception.type` and its stack frames, never its message |
+| `HTTP request` | info (`debug` for a limiter's 429, which `Rate limited` stands for) | each MCP request (`/mcp`, `/messages`, `/sse`), the ones a guard refuses included | `http.request.method`, `http.route`, `http.response.status_code`, `duration.ms`, `mcp.method.name`, `error.type` (the guard that refused it), `mcp.profile` (not on `/messages`, which runs with its SSE session's), `caller.key_status` (`valid`: a SODAX key's shape; `malformed`; `missing`), `caller.key_hash` with a valid key, `caller.key_check` with a valid key while keys are checked (`ok`, `unknown_key`, `suspended`, `insufficient_scope`, `snapshot_unavailable`), `caller.org_id` when the key matched, `user_agent.original`; on `initialize`, `mcp.client.name`, `mcp.client.version` and `mcp.protocol.version`; `client.ip_hash` only with `POSTHOG_CLIENT_ID_SECRET` set (the plain hash could be reversed to the IP) |
+| `Tool call` | info for the caller's failure, `warn` for one on SODAX's side, `error` for a bug | each tool call, and each call the SDK refuses before a handler runs | `gen_ai.tool.name` (`other` for a name the server doesn't have), `tool.outcome` (`ok` or `error`), `error.type`, `duration.ms`, `caller.key_hash` with a key, `caller.key_check` and `caller.org_id` as on `HTTP request`; swap tools add `swap.status`, `quote.id`, `tx.hash`, `hub_tx.hash`, `intent.hash`, `chain.key`, `dst_chain.key`, `swap.usd_bucket`; a bug adds `exception.type` and its stack frames, never its message |
 | `Upstream call` | info, `warn` on failure | each call to the SODAX APIs, the solver, the relay and the docs MCP | `http.request.method`, `server.address`, `url.template` (static segments kept, parameters masked), `http.response.status_code`, `duration.ms`, `error.type` |
 | `Chain read` | info, `warn` on failure | each bounded SDK or RPC read | `sdk.call`, `chain.key`, `duration.ms`, `error.type` |
 | `Submitted a swap deposit` | info | track handed a checked deposit to the backend | `chain.key`, `quote.id`, `tx.hash`, `intent.hash` |
 | `Swap quote expired unused` | info | the cache drops a quote no deposit claimed: within a minute of its expiry, 30 minutes past its deadline (`quote.drop_reason` `expired`), or earlier from a full cache once its deadline has passed (`evicted`) | `quote.id`, `quote.drop_reason`, `chain.key`, `dst_chain.key`, `caller.key_hash` |
 | `SSE session opened` | info | `GET /sse` opens a session; its `HTTP request` record comes when it closes | `mcp.session.id_hash`, also on the session's `GET /sse` and `POST /messages` records |
-| `SODAX MCP server started` | info | boot | `mcp.transport`, `server.port` (HTTP), `app.version`, `sodax.env`, `swap_tools.enabled`, `rpc_overrides.chains` (chain keys only), `posthog.enabled`, `discord.enabled`, `log.level`, `partner_fee.set` (stdio) |
+| `SODAX MCP server started` | info | boot | `mcp.transport`, `server.port` (HTTP), `app.version`, `sodax.env`, `swap_tools.enabled`, `rpc_overrides.chains` (chain keys only), `posthog.enabled`, `discord.enabled`, `log.level`, `key_check.mode` (HTTP), `partner_fee.set` (stdio) |
+| `Keyset updated` | info | a keyset poll brings a new version | `keyset.version`, `keyset.key_count` |
+| `Keyset poll failed` | warn | each failed keyset poll; the last keyset stays in use | `keyset.poll_failures` (in a row), `keyset.age_ms` (since the last successful poll), `error.message` |
+| `Started without an api-auth keyset: …` | warn | boot, when the first keyset poll fails | `key_check.mode` |
 | `RPC_CONFIG entries this server can't apply` | warn | boot, when `RPC_CONFIG` has an entry this server skips (those chains use their public RPC) | `rpc_config.skipped` (chain keys and field names only, never a value) |
 | `SODAX_RPC_URL_* is no longer read: set RPC_CONFIG` | warn | boot, when an old RPC variable is still set (it has no effect) | `rpc_config.legacy` (the variable names) |
 | `SODAX SDK warning`, `SODAX SDK error` | warn, error | the SDK's own log lines | `sdk.message` (URLs stripped) |
 | `Swaps API call failed` | warn | a Swaps API error answer | `url.template`, `http.response.status_code`, `upstream.code`, `upstream.message` (ids masked) |
 | an operator alert, titled by its kind | error | a swap needs an operator: a deposit that can't be submitted or doesn't match its quote, a refund that couldn't start, a swap the service built wrong (`SWAP_MISMATCH`) or quoted off market (`PRICE_OFF_MARKET`), a swap tool's unexpected failure. It also goes to Discord, which shows the first 12 characters of `caller.key_hash` | `alert` (the kind), `chain.key`, `tx.hash`, `quote.id`, `deadline`, `gen_ai.tool.name`, `error.type`, `reason`, `caller.key_hash` |
 | `Rate limited` | warn | a limiter's first refusal per client per window | `http.route`, `rate_limit.limit`, `rate_limit.window_ms`, `client.ip_hash` as above |
-| `Unified logging heartbeat` | info | every five minutes, whatever `LOG_LEVEL` says | `unified_logging.written`, `unified_logging.exported`, `unified_logging.failed`, and the gauges `swap_quotes.open`, `sse.sessions`, `process.memory.rss_bytes`, `process.memory.heap_used_bytes`, `event_loop.delay_p99_ms` (since the last beat), `swap_catalog.age_s` (the catalog refreshes when a swap tool asks, so it grows on an idle server), `docs_proxy.healthy`; `unified_logging.gauges_failed` when they couldn't be read |
+| `Unified logging heartbeat` | info | every five minutes, whatever `LOG_LEVEL` says | `unified_logging.written`, `unified_logging.exported`, `unified_logging.failed`, and the gauges `swap_quotes.open`, `sse.sessions`, `process.memory.rss_bytes`, `process.memory.heap_used_bytes`, `event_loop.delay_p99_ms` (since the last beat), `swap_catalog.age_s` (the catalog refreshes when a swap tool asks, so it grows on an idle server), `docs_proxy.healthy`, `keyset.age_s` and `keyset.poll_failures` while keys are checked; `unified_logging.gauges_failed` when they couldn't be read |
 
 A record's body is a constant (`Body = 'Tool call'`); what varies is in its attributes. One failure is one record of each kind: the data services don't log what `Upstream call`, `Chain read` and `Tool call` already say.
 
 `error.type` says why:
 
 - **`HTTP request`**, the guard that refused it: `UNKNOWN_PROFILE`, `SWAP_PROFILE_OFF`, `API_KEY_REQUIRED`,
-  `API_KEY_MALFORMED`, `INVALID_PARTNER_FEE`, `SSE_KEY_MISMATCH`, `SSE_SESSION_LIMIT`, `SSE_SESSION_NOT_FOUND`,
+  `API_KEY_MALFORMED`, `API_KEY_UNKNOWN`, `ORG_SUSPENDED`, `API_KEY_SCOPE`, `KEY_CHECK_UNAVAILABLE`, `INVALID_PARTNER_FEE`, `SSE_KEY_MISMATCH`, `SSE_SESSION_LIMIT`, `SSE_SESSION_NOT_FOUND`,
   `BATCH_TOO_LARGE`, `RATE_LIMITED`, `METHOD_NOT_ALLOWED`, `INVALID_JSON`, `BODY_TOO_LARGE`, `INVALID_REQUEST`,
   `INTERNAL`. A refusal the MCP SDK's transport sends itself (406, 415) has only its status.
 - **`Tool call` the SDK refused** before a handler ran: `TOOL_NOT_FOUND`, `INVALID_ARGUMENTS`, `TOOL_DISABLED`,
@@ -663,7 +728,7 @@ Export is batched and bounded: a gateway outage drops records and never slows a 
 |----------|-------------|
 | `GET /` | Landing page |
 | `GET /api` | Server info, tool list and profiles |
-| `GET /health` | Health check; `swapQuotes` counts the open swap quotes a restart would lose, and `bridges` the bridge builds a restart would strand (not yet sent, or sent and not yet submitted), each with when the last of them goes (`openUntil`); `unifiedLogging` says whether log shipping is on and how many records were written, arrived or failed |
+| `GET /health` | Health check; `swapQuotes` says where swap quotes are kept (`store`: `memory` or `redis`) and counts the open ones (`open`, `openUntil`), which in memory a restart would lose, or says `reachable: false` when Redis doesn't answer and `refused: true` when it answers that read with an error (a wrong password, say); `bridges` counts the bridge builds a restart would strand (not yet sent, or sent and not yet submitted), with when the last of them goes (`openUntil`); `unifiedLogging` says whether log shipping is on and how many records were written, arrived or failed |
 | `POST /mcp` | MCP endpoint (streamable HTTP); `?profile=` picks the tools |
 | `GET /sse` | SSE endpoint (legacy transport) |
 | `POST /messages` | SSE message endpoint |
@@ -684,6 +749,11 @@ reporting a problem: the server's logs find the request by it.
 | 413 | A body over 100 kB | -32600 |
 | 429 | A rate limit | -32000 |
 | 500 | A server error | -32603 |
+
+The `swap` profile's key refusals come before any MCP message, all with -32000: 403 for no key, a value that isn't a
+SODAX key, an unknown or revoked key, a suspended organisation or missing scopes, and 503 while the server can't check
+keys yet. Never 401, which MCP clients take as a cue to start OAuth. The same refusal answers a `POST /messages` of an
+SSE session with the swap tools whose key fails after it opened.
 
 On `/sse` and `/messages`, the rate limits, an unknown session and server errors answer `{"error":"…"}`; the SSE
 transport's own errors (a message it can't parse, for one) are plain text.
