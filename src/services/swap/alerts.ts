@@ -51,7 +51,7 @@ const TITLES: Record<AlertKind, string> = {
   bridge_error: "Bridge tool error: a bug, or the bridge service built something other than asked",
   unknown_bridge: "Bridge deposit without its build: find it and submit it by hand",
   bridge_used: "Second deposit for one bridge build: submit it by hand",
-  bridge_other_sender: "Bridge deposit sent from another address than its build's: relay it by hand",
+  bridge_other_sender: "Bridge sent from another address than its build's: submit or relay it by hand",
   bridge_other_deposit: "Bridge deposit tracked under another build: relay it by hand if its own isn't tracked",
   bridge_unverified_tx: "Bridge transaction whose events this server can't read: not submitted, check it by hand",
   bridge_submitted_differently:

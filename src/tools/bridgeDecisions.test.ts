@@ -207,9 +207,16 @@ describe("every bridge decision", () => {
   );
 
   it.each(TRACKED)("%s keeps the canonical bridge when it calls again", (_, decision) => {
-    for (const action of actionsOf(decision.nextAction)) {
+    const { nextAction } = decision;
+    // Asked for the bridgeId the tx was prepared under: the same tx, under the build the user names.
+    const asksBridgeId = nextAction.type === "provide" && nextAction.fields.some(field => field.name === "bridgeId");
+    for (const action of actionsOf(nextAction)) {
       if (action.type !== "call_tool" || action.tool !== TRACK) continue;
       if (action.sameArgs) continue;
+      if (asksBridgeId) {
+        expect(action.args).toEqual({ txHash: TX, chain: expect.stringMatching(/^(sonic|0xa4b1.arbitrum)$/) });
+        continue;
+      }
       expect(action.args).toMatchObject({
         bridgeId: BRIDGE_ID,
         chain: expect.stringMatching(/^(sonic|0xa4b1.arbitrum)$/),
@@ -252,13 +259,28 @@ describe("bridge choices", () => {
     expect(action.options[1].args.fromToken).toBe("0xother");
   });
 
-  it("asks for the bridge's hash before handing off a tx whose events can't be read", () => {
-    const decision = trackDecision({ ...ref(), status: "not_submitted", reason: "unverified", alerted: true });
-    expect(decision.terminal).toBe(false);
+  it("asks for the bridge's hash before handing off a tx whose events can't be read, to the help desk unless alerted", () => {
+    for (const [alerted, onDecline] of [
+      [false, { type: "external", reason: "help_desk" }],
+      [true, { type: "none" }],
+    ] as const) {
+      const decision = trackDecision({ ...ref(), status: "not_submitted", reason: "unverified", alerted });
+      expect(decision.terminal).toBe(false);
+      expect(decision.nextAction).toMatchObject({
+        type: "provide",
+        fields: [{ name: "txHash" }],
+        onDecline: { nextAction: onDecline, terminal: true, outcome: "unknown" },
+      });
+    }
+  });
+
+  it("asks for the bridgeId the user's deposit for another build was prepared under, the same tx kept", () => {
+    const decision = trackDecision({ ...ref(), status: "not_submitted", reason: "deposit_mismatch", alerted: false });
     expect(decision.nextAction).toMatchObject({
       type: "provide",
-      fields: [{ name: "txHash" }],
-      onDecline: { nextAction: { type: "external", reason: "help_desk" }, terminal: true, outcome: "unknown" },
+      fields: [{ name: "bridgeId" }],
+      next: { type: "call_tool", tool: TRACK, args: { txHash: TX, chain: ARBITRUM.key } },
+      onDecline: { nextAction: { type: "external", reason: "help_desk" }, terminal: true, outcome: "held" },
     });
   });
 

@@ -88,7 +88,7 @@ const retrying = (
  * A call a person's answer leads to, counted per workflow under a key the answers don't change: a new hash or chain
  * each time still runs out.
  */
-const answered = (call: CallTool, reason: string, onExhausted: Exhausted) =>
+export const answered = (call: CallTool, reason: string, onExhausted: Exhausted) =>
   callRepeated(call, { maxAttempts: MAX_ASKS, retryKey: retryKey(call.tool, "ask", reason) }, onExhausted);
 // Past the bound: before a send nothing is at stake and the workflow ends; after one, whoever can recover it.
 const ENDED = exhausted(NONE, true);

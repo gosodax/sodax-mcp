@@ -334,19 +334,28 @@ describe("sodax_bridge_submit_and_track", () => {
     },
   );
 
-  it("refuses the sender's deposit for another build, alerting and asking for the right hash", async () => {
+  it("asks for the bridgeId of the sender's deposit for another build, then submits it under that one", async () => {
     vi.spyOn(logger, "error").mockImplementation(() => undefined);
     clearAlerts();
-    const { bridgeId, transfer } = await prepared();
-    vi.mocked(getEvmReceipt).mockResolvedValue(messageReceipt({ payload: transfer(`0x${"d".repeat(40)}`) }));
-    const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
+    // Prepared again for another amount; the wallet sent the first build's step.
+    const first = await prepared();
+    const again = await prepared({ ...TO_BASE, amount: "6" });
+    vi.mocked(getEvmReceipt).mockResolvedValue(first.deposit);
+    const out = await call("sodax_bridge_submit_and_track", { bridgeId: again.bridgeId, txHash: TX });
     expect(out).toMatchObject({ status: "not_submitted", reason: "deposit_mismatch", alerted: true });
-    expect(out.nextAction).toMatchObject({ type: "provide", fields: [{ name: "txHash" }] });
+    expect(out.nextAction).toMatchObject({
+      type: "provide",
+      fields: [{ name: "bridgeId" }],
+      next: { type: "call_tool", args: { txHash: TX, chain: "0xa4b1.arbitrum" } },
+    });
     expect(submits).toEqual([]);
     expect(logger.error).toHaveBeenCalledWith(
       expect.objectContaining({ alert: "bridge_other_deposit", "tx.hash": TX }),
       expect.any(String),
     );
+    const own = await call("sodax_bridge_submit_and_track", { bridgeId: first.bridgeId, txHash: TX });
+    expect(own).toMatchObject({ status: "relaying" });
+    expect(submits).toHaveLength(1);
   });
 
   it("leaves to the operator its deposit sent from another address", async () => {
@@ -830,6 +839,31 @@ describe("sodax_bridge_submit_and_track", () => {
     const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
     expect(out).toMatchObject({ status: "not_submitted", reason: "failed_tx_deposit", alerted: true, outcome: "held" });
     expect(submits).toEqual([]);
+  });
+
+  it("reports its deposit in a failed tx sent from another address as held, as its own", async () => {
+    vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    clearAlerts();
+    const { bridgeId, kept } = await prepared();
+    const payload = rlpList([
+      ARB_USDC.toLowerCase(),
+      `0x${"9".repeat(40)}`,
+      HUB_WALLET,
+      "0x4c4b40",
+      kept.relayData.payload,
+    ]);
+    vi.mocked(getEvmReceipt).mockResolvedValue(messageReceipt({ payload }));
+    const read = EVM_SPOKE.read;
+    vi.spyOn(EVM_SPOKE, "read").mockImplementation(async (...args) => {
+      const sourceTx = await read(...args);
+      return sourceTx && { ...sourceTx, failed: true };
+    });
+    const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
+    expect(out).toMatchObject({ status: "not_submitted", reason: "failed_tx_deposit", alerted: true, outcome: "held" });
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.not.objectContaining({ reason: "not this build's" }),
+      expect.any(String),
+    );
   });
 
   it("asks for the bridge's own hash when a failed tx held someone else's deposit, alerting it as not this build's", async () => {

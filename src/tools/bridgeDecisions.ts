@@ -26,6 +26,7 @@ import {
 import {
   SEND_BATCH,
   SIGN_NON_EVM_TX,
+  answered,
   approveOf,
   askTxHash,
   sendsToOwnAddressElsewhere,
@@ -235,15 +236,18 @@ export function trackDecision(result: BridgeTrack): Decision {
         );
       }
       if (result.reason === "deposit_mismatch") {
+        // Another build of the user's (one prepared again, say): tracked under its own bridgeId, it's submitted.
+        const declined = exhausted(result.alerted ? NONE : external("help_desk"), true, "held");
+        const own = callOnce(TRACK, { txHash, chain: chain.key });
         return ongoing(
-          `That transaction on ${chain.name} is a SODAX deposit from the user's address, but not this bridge's. Ask the user for the hash of this bridge's step their wallet sent, then call again with it. If repeated corrections fail, stop and ${helpDesk}; the user must not send the bridge again.`,
-          askHash,
+          `That transaction on ${chain.name} is a SODAX deposit from the user's address, but for another bridge build: track it with the bridgeId it was prepared under. Without that bridgeId, tell the user not to send it again${result.alerted ? ": SODAX operators were alerted to relay it" : `, and to ${helpDesk}`}.`,
+          provide(["bridgeId"], answered(own, "bridgeId", declined), declined),
         );
       }
       if (result.reason === "other_sender") {
         const hub = isHubChain(chain.key);
         return final(
-          `That transaction sent this bridge from another address than its fromAddress (another account in the wallet, or a smart account), so this server can't submit it${hub ? "" : `: the tokens are held by the SODAX asset manager on ${chain.name}, not lost`}. Tell the user not to send it again, and to ${helpDesk}. Any later bridge must be prepared with the address that sends it.`,
+          `That transaction sent this bridge from another address than its fromAddress (another account in the wallet${hub ? "" : ", or a smart account"}), so this server can't submit it${hub ? "" : `: the tokens are held by the SODAX asset manager on ${chain.name}, not lost`}. Tell the user not to send it again, and to ${helpDesk}. Any later bridge must be prepared with the address that sends it.`,
           external("help_desk"),
           hub ? "unknown" : "held",
         );
@@ -252,7 +256,7 @@ export function trackDecision(result: BridgeTrack): Decision {
         // It may not be the bridge's tx at all, so the user is asked for that one first.
         return ongoing(
           `This server can't read all of that transaction's events on ${chain.name}, so it can't tell whether it holds this bridge, and won't submit it. If it isn't the bridge's transaction, ask the user for that one's hash, then call again with it. If it is, tell the user not to send it again, and to ${helpDesk}.`,
-          askTxHash(TRACK, trackArgs, exhausted(external("help_desk"), true, "unknown")),
+          askTxHash(TRACK, trackArgs, exhausted(result.alerted ? NONE : external("help_desk"), true, "unknown")),
         );
       }
       if (result.reason === "failed_tx_deposit") {

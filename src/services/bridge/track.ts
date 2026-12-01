@@ -285,7 +285,8 @@ async function checkSource(
   if (sourceTx.failed) return failedSource(base, source, sourceTx, bridge);
   if (sourceTx.kind !== "spoke") throw new ActionError("INTERNAL", "A spoke read returned a hub tx.");
   if (sourceTx.unreadable) {
-    const alerted = bridge !== undefined && alertOperator("bridge_unverified_tx", { chainKey: chain.key, txHash });
+    const fields = { chainKey: chain.key, txHash, ...(sourceTx.unreadable.failed && { reason: "the tx failed" }) };
+    const alerted = bridge !== undefined && alertOperator("bridge_unverified_tx", fields);
     return { ...base, status: "not_submitted", reason: "unverified", alerted };
   }
   if (!bridge) {
@@ -354,8 +355,10 @@ function failedSource(
   bridge: PreparedBridge | undefined,
 ): BridgeTrack {
   if (swapsIn(source, sourceTx) === 0) return { ...base, status: "source_failed" };
-  // A held deposit is recovered by hand whoever's it is; the alert says when it isn't this build's.
-  const own = !bridge || sourceTx.kind !== "spoke" || checkBuildDeposit(source, bridge, sourceTx.messages) === "match";
+  // A held deposit is recovered by hand whoever's it is; the alert says when it isn't this build's. Sent from another
+  // address, it's still the build's.
+  const deposit = bridge && sourceTx.kind === "spoke" ? checkBuildDeposit(source, bridge, sourceTx.messages) : "match";
+  const own = deposit === "match" || deposit === "other_sender";
   const alerted =
     bridge !== undefined &&
     alertOperator("bridge_failed_tx_deposit", {
