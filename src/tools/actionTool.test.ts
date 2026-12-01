@@ -7,8 +7,8 @@ import { SWAP_HELP } from "../constants.js";
 import { withAnalytics } from "../services/analytics.js";
 import { logger } from "../services/logger.js";
 import { runWithRequestContext } from "../services/requestContext.js";
-import { clearAlerts } from "../services/swap/alerts.js";
-import { ActionError } from "../services/swap/errors.js";
+import { clearAlerts } from "../services/shared/alerts.js";
+import { ActionError } from "../services/shared/errors.js";
 import { registerActionTool } from "./actionTool.js";
 import { type Decision, NONE, final } from "./nextAction.js";
 

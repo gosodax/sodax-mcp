@@ -6,20 +6,20 @@
 import { vi } from "vitest";
 import { SODAX_SWAPS_BASE_URL } from "../../constants.js";
 import { callerKeyHash } from "../../services/requestContext.js";
-import type { EvmReceipt, IntentJson } from "../../services/sodax.js";
-import { catalogFetch } from "../../services/swap/__fixtures__/catalog.js";
+import { catalogFetch } from "../../services/shared/__fixtures__/catalog.js";
 import {
   CREATOR,
   DEPOSIT_RELAY_DATA,
   DEPOSIT_TX,
   USER,
   messageReceipt,
-} from "../../services/swap/__fixtures__/deposit.js";
+} from "../../services/shared/__fixtures__/deposit.js";
+import type { EvmReceipt, IntentJson } from "../../services/sodax.js";
 import { type CachedQuote, claimDeposit, getCachedQuote, putQuote } from "../../services/swap/quoteCache.js";
 
 export const NOW = Date.parse("2026-10-26T12:00:00Z");
 export const DEADLINE = String(NOW / 1000 + 15 * 60);
-export { CONNECTION, CREATOR, DEPOSIT_RECEIPT, USER } from "../../services/swap/__fixtures__/deposit.js";
+export { CONNECTION, CREATOR, DEPOSIT_RECEIPT, USER } from "../../services/shared/__fixtures__/deposit.js";
 export const ARBITRUM = "0xa4b1.arbitrum";
 export const TX = DEPOSIT_TX;
 

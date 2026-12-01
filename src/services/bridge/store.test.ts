@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { runWithRequestContext } from "../requestContext.js";
+import type { ActionError } from "../shared/errors.js";
 import { REDIS_URLS } from "../swap/__fixtures__/redis.js";
-import type { ActionError } from "../swap/errors.js";
 import type { BridgeStore } from "./bridgeStore.js";
 import { MemoryBridgeStore } from "./memoryBridgeStore.js";
 import { connectRedisBridgeStore } from "./redisBridgeStore.js";
@@ -25,7 +25,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const TX = `0x${"a".repeat(64)}`;
 
-// The same tests run against Redis when there's one to test (swap/__fixtures__/redis.ts).
+// The same tests run against Redis when there's one to test (shared/__fixtures__/redis.ts).
 const STORES: { kind: BridgeStore["kind"]; open: () => Promise<BridgeStore> }[] = [
   { kind: "memory", open: async () => new MemoryBridgeStore() },
   ...REDIS_URLS.map(url => ({

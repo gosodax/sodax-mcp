@@ -1,7 +1,7 @@
 import { type MockInstance, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SODAX_BRIDGE_BASE_URL } from "../../constants.js";
+import { ActionError } from "../shared/errors.js";
 import { initSodax } from "../sodax.js";
-import { ActionError } from "../swap/errors.js";
 import {
   type BridgeRequest,
   buildBridge,

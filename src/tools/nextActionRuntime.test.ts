@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ActionError } from "../services/swap/errors.js";
+import { ActionError } from "../services/shared/errors.js";
 import { type Script, harness as sharedHarness } from "./__fixtures__/nextActionHarness.js";
 import { type Saved, type ToolResult, run } from "./__fixtures__/nextActionRuntime.js";
 import { callTool } from "./__fixtures__/swapClient.js";

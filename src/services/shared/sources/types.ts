@@ -4,8 +4,9 @@
  */
 
 import type { ChainInfo } from "../../sodaxApi.js";
-import type { CachedQuote } from "../quoteCache.js";
-import type { BuiltIntent, EvmTx, Intent, IntentRequest } from "../swapsApi.js";
+import type { CachedQuote } from "../../swap/quoteCache.js";
+import type { BuiltIntent, Intent, IntentRequest } from "../../swap/swapsApi.js";
+import type { EvmTx } from "../evmTx.js";
 
 /**
  * The non-EVM families a swap can start from. Not Bitcoin (its swaps go through a Bound trading wallet), Stacks
@@ -72,7 +73,7 @@ export interface SpokeSource extends SourceBase {
 export type SourceChain = HubSource | SpokeSource;
 
 /** A source with the chain it's on and, from a quote, that quote. */
-export type SwapSource = SourceChain & { chain: ChainInfo; quote?: CachedQuote };
+export type Source = SourceChain & { chain: ChainInfo; quote?: CachedQuote };
 
 /** `value` and `chainId` are hex quantities. */
 export type StepTx = EvmTx & { chainId: string };
@@ -104,7 +105,7 @@ export interface NonEvmStep {
   tx: unknown;
 }
 
-export type SwapStep = EvmStep | NonEvmStep;
+export type Step = EvmStep | NonEvmStep;
 
 /** What the user's wallet sends to cancel: an EVM tx, or a non-EVM spoke's raw tx. */
 export type CancelStep = { kind: "cancel"; chainId: number; tx: StepTx } | NonEvmStep;
@@ -113,7 +114,7 @@ export type CancelStep = { kind: "cancel"; chainId: number; tx: StepTx } | NonEv
  * EIP-5792 `wallet_sendCalls`, for wallets that batch: it replaces the steps it lists. Its `calls` are
  * those steps' `{to, value, data}` in order, left to the agent so the calldata isn't returned twice.
  */
-export interface SwapBatch {
+export interface Batch {
   replaces: EvmStep["kind"][];
   method: "wallet_sendCalls";
   params: [{ version: "2.0.0"; chainId: string; from: string; atomicRequired: true }];
@@ -143,23 +144,23 @@ export interface SourceAdapter {
   /** Its public nodes drop old txs: one they don't have may be mined, not merely unseen yet. */
   prunes: boolean;
   /** What a tx proves once it ran, or `null` before. `sender` routes a NEAR lookup. */
-  read(source: SwapSource, txHash: string, sender?: string): Promise<SourceTx | null>;
+  read(source: Source, txHash: string, sender?: string): Promise<SourceTx | null>;
   /**
    * Whether its node knows a tx `read` has nothing for yet: pending, or run but not final; `undefined` if it couldn't
    * say this time. Absent where its nodes can't say at all (they know a tx only once it ran).
    */
-  seen?(source: SwapSource, txHash: string, sender?: string): Promise<boolean | undefined>;
+  seen?(source: Source, txHash: string, sender?: string): Promise<boolean | undefined>;
   /** A read a ready quote makes first where building the swap doesn't read the chain, so a dead RPC fails then. */
   probe?(chainKey: string): Promise<unknown>;
   /** Refuses a sender whose swaps its chain can't prove. */
   checkSender?(address: string): void;
   /** The steps the user's wallet sends for the checked intent, checked as far as the family allows. */
-  prepareSwap(source: SwapSource, swap: SwapToBuild): Promise<{ steps: SwapStep[]; batch?: SwapBatch }>;
+  prepareSwap(source: Source, swap: SwapToBuild): Promise<{ steps: Step[]; batch?: Batch }>;
   /** The cancel step for the hub's intent, checked before anyone signs it. */
-  cancelStep(source: SwapSource, intent: Intent): Promise<CancelStep>;
+  cancelStep(source: Source, intent: Intent): Promise<CancelStep>;
   /**
    * A non-EVM family's bridge deposit as its wallet signs it, from the raw tx the SDK built: checked as a swap's
    * (`callsPinned`, against `expected`, the Bridge API's own build's target), then readied (`finish`).
    */
-  depositStep?(source: SwapSource, raw: unknown, expected?: unknown): NonEvmStep;
+  depositStep?(source: Source, raw: unknown, expected?: unknown): NonEvmStep;
 }

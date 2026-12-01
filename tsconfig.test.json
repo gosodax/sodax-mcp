@@ -14,7 +14,7 @@
     "src/tools/nextActionRuntime.test.ts",
     "src/tools/bridgeNextActionRuntime.test.ts",
     "src/services/swap/quoteCache.test.ts",
-    "src/services/swap/sourceTx.test.ts",
+    "src/services/shared/sourceTx.test.ts",
     "src/services/bridge/store.test.ts",
     "src/tools/__fixtures__/nextActionRuntime.ts",
     "src/tools/__fixtures__/nextActionHarness.ts",

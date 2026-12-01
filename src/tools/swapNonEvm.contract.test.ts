@@ -7,19 +7,19 @@
 
 import { getIntentRelayChainId, spokeChainConfig } from "@sodax/types";
 import { beforeAll, describe, expect, it } from "vitest";
+import fixtures from "../services/shared/__fixtures__/non-evm-txs.json" with { type: "json" };
+import { committedPayload } from "../services/shared/chain.js";
+import { toChain } from "../services/shared/resolver.js";
+import { HUB_RELAY_ID, checkDeposit, decodeRlpList, depositMessages } from "../services/shared/sourceTx.js";
+import { pinnedSourceOf } from "../services/shared/sources/index.js";
+import type { NonEvmStep, Source, SwapToBuild } from "../services/shared/sources/types.js";
 import { buildNonEvmDeposit, createIntentPayload, decodeAddress, initSodax } from "../services/sodax.js";
-import fixtures from "../services/swap/__fixtures__/non-evm-txs.json" with { type: "json" };
-import { toChain } from "../services/swap/resolver.js";
-import { committedPayload } from "../services/swap/source.js";
-import { HUB_RELAY_ID, checkDeposit, decodeRlpList, depositMessages } from "../services/swap/sourceTx.js";
-import { pinnedSourceOf } from "../services/swap/sources/index.js";
-import type { NonEvmStep, SwapSource, SwapToBuild } from "../services/swap/sources/types.js";
 
 beforeAll(async () => {
   await initSodax();
 });
 
-const sourceOf = (chainKey: string): SwapSource => {
+const sourceOf = (chainKey: string): Source => {
   const source = pinnedSourceOf(chainKey);
   if (source?.kind !== "spoke") throw new Error(`no spoke source for ${chainKey}`);
   return { ...source, chain: toChain(chainKey) };

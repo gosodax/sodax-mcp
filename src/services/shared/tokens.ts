@@ -12,7 +12,6 @@ import { logger } from "../logger.js";
 import { getRequestContext, runWithRequestContext, withoutCredentials } from "../requestContext.js";
 import { getAllChainsConfigs } from "../sodaxApi.js";
 import { ActionError, type Product } from "./errors.js";
-import { getSwapTokens } from "./swapsApi.js";
 
 const SYMBOL_PATTERN = /^[A-Za-z0-9 ._()+-]{1,32}$/;
 
@@ -30,7 +29,7 @@ const tokenSchema = z.object({
   isRwa: z.boolean().optional(),
 });
 
-export type SwapsApiToken = z.infer<typeof tokenSchema> & { isNative: boolean };
+export type CatalogToken = z.infer<typeof tokenSchema> & { isNative: boolean };
 
 // `type` is the chain family ("EVM" covers Sonic); an EVM chain without a numeric id is dropped.
 const chainSchema = z
@@ -40,7 +39,7 @@ const chainSchema = z
   })
   .refine(chain => chain.type !== "EVM" || typeof chain.chainId === "number");
 
-export type SwapChain = z.infer<typeof chainSchema> & {
+export type CatalogChain = z.infer<typeof chainSchema> & {
   /**
    * The spoke's asset manager per the live config, `null` if it gives one that isn't an address: quotes pin it from
    * the SDK and only check it agrees, so one that can't is refused rather than skipped.
@@ -69,126 +68,23 @@ function configAddress(type: string, value: unknown): string | null | undefined 
 }
 
 /** Tokens by chain key, and each chain's family and id when its config gives them. */
-export interface SwapCatalog {
+export interface TokenCatalog {
   /** The toolset the catalog serves, which its lookups' failures name. */
   product: Product;
-  tokens: Record<string, SwapsApiToken[]>;
-  chains: Record<string, SwapChain>;
+  tokens: Record<string, CatalogToken[]>;
+  chains: Record<string, CatalogChain>;
   /** A chain's native token `tokens` leaves out (the bridge's has no vault for ICX): only its gas is read in it. */
-  natives?: Record<string, SwapsApiToken>;
+  natives?: Record<string, CatalogToken>;
 }
 
 /** A swap deposits the token sent into its hub vault and withdraws the one received. */
-export function canUseAs(token: SwapsApiToken, side: "from" | "to"): boolean {
+export function canUseAs(token: CatalogToken, side: "from" | "to"): boolean {
   return token.access !== (side === "from" ? "withdrawOnly" : "depositOnly");
 }
 
-// Token lists change rarely, so a catalog this old is still served while a refresh runs.
-const STALE_LIMIT_MS = 30 * 60 * 1000;
-// After a failed refresh, the stale catalog is served without asking upstream again for this long.
-const RETRY_AFTER_FAILURE_MS = 30 * 1000;
-
-let cached: { catalog: SwapCatalog; fetchedAt: number } | undefined;
-let inFlight: Promise<SwapCatalog> | undefined;
-let lastFailureAt = Number.NEGATIVE_INFINITY;
-let generation = 0;
-
-/**
- * Fresh for CACHE_DURATION_MS. After that, a catalog younger than STALE_LIMIT_MS is
- * returned at once while one refresh runs in the background (none for a while after
- * a failure), so a slow or failing upstream never holds up a call. Past that,
- * callers wait for the refresh.
- */
-export function getSwapCatalog(): Promise<SwapCatalog> {
-  const current = cached;
-  const now = Date.now();
-  const age = current ? now - current.fetchedAt : Number.POSITIVE_INFINITY;
-  if (current && age < CACHE_DURATION_MS) return Promise.resolve(current.catalog);
-  if (current && age < STALE_LIMIT_MS) {
-    if (now - lastFailureAt >= RETRY_AFTER_FAILURE_MS) {
-      inFlight ??= refreshCatalog();
-      inFlight.catch(() => undefined); // logged in loadCatalog; the stale catalog stands
-    }
-    return Promise.resolve(current.catalog);
-  }
-  // A caller that waits on another request's refresh has no records of it: the link is this one.
-  if (inFlight) logger.info({ "refresh.request.id": refreshRequestId }, "Waiting for the catalog refresh in flight");
-  else inFlight = refreshCatalog();
-  return inFlight;
-}
-
-let refreshRequestId: string | undefined;
-
-function refreshCatalog(): Promise<SwapCatalog> {
-  const startedIn = generation;
-  refreshRequestId = getRequestContext().requestId;
-  // Shared by every caller, so no caller's key: one bad key can't fail the load for the others. The id stays.
-  return runWithRequestContext(withoutCredentials(), loadCatalog)
-    .then(
-      catalog => {
-        if (startedIn === generation) cached = { catalog, fetchedAt: Date.now() };
-        return catalog;
-      },
-      error => {
-        if (startedIn === generation) lastFailureAt = Date.now();
-        throw error;
-      },
-    )
-    .finally(() => {
-      if (startedIn === generation) inFlight = undefined;
-    });
-}
-
-/** Seconds since the catalog was fetched, for the heartbeat; none before the first fetch. */
-export function swapCatalogAgeSec(): number | undefined {
-  return cached && Math.round((Date.now() - cached.fetchedAt) / 1000);
-}
-
-/** Make the next call refresh, while the current catalog still covers an outage. */
-export function expireSwapCatalog(): void {
-  if (cached) cached = { ...cached, fetchedAt: Math.min(cached.fetchedAt, Date.now() - CACHE_DURATION_MS) };
-  lastFailureAt = Number.NEGATIVE_INFINITY;
-}
-
-/** Forget the catalog, including a load still in flight. */
-export function clearSwapCatalogCache(): void {
-  generation++;
-  cached = undefined;
-  inFlight = undefined;
-  lastFailureAt = Number.NEGATIVE_INFINITY;
-}
-
-async function loadCatalog(): Promise<SwapCatalog> {
-  try {
-    const [rawTokens, rawConfigs] = await Promise.all([getSwapTokens(), getAllChainsConfigs()]);
-    const catalog = parseCatalog(rawTokens, rawConfigs);
-    const chains = Object.values(catalog.tokens);
-    if (!chains.some(tokens => tokens.length > 0)) logger.error("The swap token list has no usable tokens");
-    // Every live chain has one; none at all means the chain config changed shape.
-    else if (!chains.some(tokens => tokens.some(token => token.isNative))) logger.error("No native token is marked");
-    else {
-      const unmarked = Object.keys(catalog.tokens).filter(key => !catalog.tokens[key].some(token => token.isNative));
-      if (unmarked.length > 0) logger.warn({ chains: unmarked }, "No native token is marked on these swap chains");
-      // Without one, a chain can't be quoted and takes no 0xEeee placeholder.
-      const unconfigured = Object.keys(catalog.tokens).filter(key => !catalog.chains[key]);
-      if (unconfigured.length > 0) logger.warn({ chains: unconfigured }, "No valid chain config for these swap chains");
-      // The quote pins asset managers from the SDK; none in the live config means it changed shape.
-      if (!Object.values(catalog.chains).some(chain => chain.type === "EVM" && chain.swapContract)) {
-        logger.error("No EVM chain config names an asset manager");
-      }
-      return catalog;
-    }
-  } catch (error) {
-    // A rate limit tells the agent when to come back; anything else is the list being unavailable.
-    if (error instanceof ActionError && error.code === "RATE_LIMITED") throw error;
-    logger.error({ err: error }, "Failed to load the swap token catalog");
-  }
-  throw new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX swap token list is unavailable.");
-}
-
-export function parseCatalog(rawTokens: unknown, rawConfigs: unknown, product: Product = "swap"): SwapCatalog {
+export function parseCatalog(rawTokens: unknown, rawConfigs: unknown, product: Product = "swap"): TokenCatalog {
   const configs = asRecord(rawConfigs);
-  const catalog: SwapCatalog = { product, tokens: {}, chains: {} };
+  const catalog: TokenCatalog = { product, tokens: {}, chains: {} };
   let dropped = 0;
   for (const [chainKey, list] of Object.entries(asRecord(rawTokens))) {
     const entries = Array.isArray(list) ? list : [];
@@ -223,12 +119,12 @@ export function parseCatalog(rawTokens: unknown, rawConfigs: unknown, product: P
 }
 
 /** The chain's native coin as the catalog lists it, if it marks one. */
-export function nativeToken(catalog: SwapCatalog, chainKey: string): SwapsApiToken | undefined {
+export function nativeToken(catalog: TokenCatalog, chainKey: string): CatalogToken | undefined {
   return catalog.tokens[chainKey]?.find(token => token.isNative);
 }
 
 /** The token at `address` on `chainKey`, if the catalog lists it, however the address is spelled. */
-export function findToken(catalog: SwapCatalog, chainKey: string, address: string): SwapsApiToken | undefined {
+export function findToken(catalog: TokenCatalog, chainKey: string, address: string): CatalogToken | undefined {
   const wanted = canonicalAddress(address);
   return catalog.tokens[chainKey]?.find(token => canonicalAddress(token.address) === wanted);
 }

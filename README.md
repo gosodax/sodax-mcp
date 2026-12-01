@@ -175,7 +175,7 @@ every transaction; the server never signs.
 
 `sodax_get_balance` reads a wallet's balance when the user isn't sure they hold enough (neither price nor prepare checks), and
 `sodax_resolve_token` looks a token up when another swap tool returns `UNKNOWN_TOKEN`. Swaps start on Sonic (the hub),
-an EVM spoke, or a non-EVM chain of a family listed in `NON_EVM_SOURCE_TYPES` (`src/services/swap/sources/types.ts`),
+an EVM spoke, or a non-EVM chain of a family listed in `NON_EVM_SOURCE_TYPES` (`src/services/shared/sources/types.ts`),
 and a price or prepare from another chain returns `UNSUPPORTED_SOURCE` naming the ones that can; `sodax_check_chain_support` says
 for any chain. The destination can be any SODAX swap chain. Bitcoin, Stacks and ICON aren't planned as sources for now.
 ICON is being retired. SODAX's Bitcoin swaps run through a Bound trading wallet (a 2-of-2 that Bound co-signs and

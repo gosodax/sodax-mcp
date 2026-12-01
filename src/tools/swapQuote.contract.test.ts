@@ -6,10 +6,10 @@
 import { solverConfig, spokeChainConfig } from "@sodax/types";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { callerKeyHash, parseApiKey, setFallbackRequestContext } from "../services/requestContext.js";
+import type { EvmStep } from "../services/shared/sources/types.js";
+import { formatUnits } from "../services/shared/units.js";
 import { getAllChainsConfigs } from "../services/sodaxApi.js";
 import { getCachedQuote } from "../services/swap/quoteCache.js";
-import type { EvmStep } from "../services/swap/sources/types.js";
-import { formatUnits } from "../services/swap/units.js";
 import { type QuoteOut, callQuote } from "./__fixtures__/swapClient.js";
 
 const SOLANA_SENDER = "7pDfGNrY3Be2yYW496rYzLQHVJzMDUyTWK2eguhZkPAx";

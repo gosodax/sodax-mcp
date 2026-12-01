@@ -7,7 +7,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { ErrorReply, createClient } from "@redis/client";
 import { logger } from "./logger.js";
-import { ActionError } from "./swap/errors.js";
+import { ActionError } from "./shared/errors.js";
 
 // A store call that takes longer fails as unreachable: track and cancel are retried, a quote or a build is refused.
 const CALL_TIMEOUT_MS = 2_000;

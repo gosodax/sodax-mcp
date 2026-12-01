@@ -7,7 +7,7 @@
  */
 
 import { sodaxConfig, spokeChainConfig } from "@sodax/types";
-import { type SwapCatalog, nativeToken, parseCatalog } from "../swap/tokens.js";
+import { type TokenCatalog, nativeToken, parseCatalog } from "../shared/tokens.js";
 
 interface PackagedToken {
   hubAsset: string;
@@ -17,9 +17,9 @@ interface PackagedToken {
 // The shape the packaged config has; only what's filtered on is named.
 const chains = spokeChainConfig as Record<string, { supportedTokens?: Record<string, PackagedToken> }>;
 
-let catalog: SwapCatalog | undefined;
+let catalog: TokenCatalog | undefined;
 
-export function getBridgeCatalog(): SwapCatalog {
+export function getBridgeCatalog(): TokenCatalog {
   catalog ??= withNatives(parseCatalog(bridgeTokens(), spokeChainConfig, "bridge"));
   return catalog;
 }
@@ -41,7 +41,7 @@ function packagedTokens(keep: (token: PackagedToken) => boolean): Record<string,
 }
 
 /** The wallet pays gas in its chain's native token, bridgeable or not. */
-function withNatives(bridge: SwapCatalog): SwapCatalog {
+function withNatives(bridge: TokenCatalog): TokenCatalog {
   const all = parseCatalog(
     packagedTokens(() => true),
     spokeChainConfig,

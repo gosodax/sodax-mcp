@@ -13,17 +13,17 @@ import { type ChainInfo, resolveChainKey } from "../sodaxApi.js";
 import { ActionError, type ErrorOption, type Product } from "./errors.js";
 import { rejectHex64, rejectHex64Account } from "./secrets.js";
 import { pinnedSourceOf } from "./sources/index.js";
-import { type SwapCatalog, type SwapsApiToken, canUseAs, findToken, nativeToken } from "./tokens.js";
+import { type CatalogToken, type TokenCatalog, canUseAs, findToken, nativeToken } from "./tokens.js";
 
 export type Resolution =
-  | { status: "resolved"; chain: ChainInfo; matchedBy: "address" | "symbol" | "native"; token: SwapsApiToken }
-  | { status: "ambiguous"; chain: ChainInfo; query: string; candidates: SwapsApiToken[] }
+  | { status: "resolved"; chain: ChainInfo; matchedBy: "address" | "symbol" | "native"; token: CatalogToken }
+  | { status: "ambiguous"; chain: ChainInfo; query: string; candidates: CatalogToken[] }
   | {
       status: "not_found";
       chain: ChainInfo;
       query: string;
-      suggestions: SwapsApiToken[];
-      otherChains?: { chain: ChainInfo; token: SwapsApiToken }[];
+      suggestions: CatalogToken[];
+      otherChains?: { chain: ChainInfo; token: CatalogToken }[];
     };
 
 const MAX_CANDIDATES = 10;
@@ -48,15 +48,15 @@ export function checkAddress(address: string, chain: ChainInfo, field: string, p
  * A chain as a person would name it, or by EVM chain id. Refused otherwise with the supported list (only
  * chains a swap can start from, for a swap's source) and any within two typos.
  */
-export function resolveSwapChain(
-  catalog: SwapCatalog,
+export function resolveChain(
+  catalog: TokenCatalog,
   chainQuery: string,
   sourcesOnly = false,
   field = "chain",
 ): ChainInfo {
   const key = findChainKey(catalog, chainQuery);
   if (key) return toChain(key);
-  const supported = swapChains(catalog, sourcesOnly);
+  const supported = catalogChains(catalog, sourcesOnly);
   const near = nearestChains(supported, chainQuery);
   const names = near.map(chain => chain.name).join(" or ");
   throw new ActionError("UNSUPPORTED_CHAIN", `No SODAX ${catalog.product} chain matches that name, key or chain id.`, {
@@ -73,15 +73,15 @@ export function resolveSwapChain(
 }
 
 /** A chain a swap can start from: a source in the SDK config, of the family the live catalog says (`sourceChainFor`). */
-export function isSwapSource(catalog: SwapCatalog, chainKey: string): boolean {
+export function isSource(catalog: TokenCatalog, chainKey: string): boolean {
   const source = pinnedSourceOf(chainKey);
   return source !== undefined && catalog.chains[chainKey]?.type === source.adapter.family;
 }
 
 /** The catalog's swap chains, or only those a swap can start from. */
-export function swapChains(catalog: SwapCatalog, sourcesOnly = false): ChainInfo[] {
+export function catalogChains(catalog: TokenCatalog, sourcesOnly = false): ChainInfo[] {
   return Object.keys(catalog.tokens)
-    .filter(key => !sourcesOnly || isSwapSource(catalog, key))
+    .filter(key => !sourcesOnly || isSource(catalog, key))
     .map(toChain);
 }
 
@@ -102,7 +102,7 @@ function nearestChains(chains: ChainInfo[], query: string): ChainInfo[] {
  * A swap's `from` side takes only chains a swap can start from.
  */
 export function resolveExactly(
-  catalog: SwapCatalog,
+  catalog: TokenCatalog,
   chainQuery: string,
   query: string,
   field: string,
@@ -113,7 +113,7 @@ export function resolveExactly(
   if (resolution.status !== "resolved") {
     // Only what this side can use: a token allowed on it. On the sending side, or without a side (a balance read),
     // only the chain asked about: the address given is that chain's, and may not be the user's on another.
-    const usable = (token: SwapsApiToken) =>
+    const usable = (token: CatalogToken) =>
       side === "to"
         ? canUseAs(token, side)
         : token.chainKey === resolution.chain.key && (!side || canUseAs(token, side));
@@ -137,9 +137,9 @@ export function chainOptions(chains: ChainInfo[], field: string): ErrorOption[] 
 export function resolutionOptions(
   resolution: Exclude<Resolution, { status: "resolved" }>,
   fields: { token: string; chain: string },
-  usable: (token: SwapsApiToken) => boolean = () => true,
+  usable: (token: CatalogToken) => boolean = () => true,
 ): ErrorOption[] {
-  const here = (tokens: SwapsApiToken[]) =>
+  const here = (tokens: CatalogToken[]) =>
     tokens.filter(usable).map(token => ({
       label: `${tokenLabel(token, tokens)} on ${resolution.chain.name}`,
       args: { [fields.chain]: resolution.chain.key, [fields.token]: token.address },
@@ -157,13 +157,13 @@ export function resolutionOptions(
 }
 
 /** The symbol, and where twins share it, the address that tells them apart. */
-export function tokenLabel(token: SwapsApiToken, among: SwapsApiToken[]): string {
+export function tokenLabel(token: CatalogToken, among: CatalogToken[]): string {
   const twins = among.filter(other => other.symbol.toLowerCase() === token.symbol.toLowerCase());
   return twins.length > 1 ? `${token.symbol} (${twinAddress(token, twins)})` : token.symbol;
 }
 
 /** Head and tail, as a prefix alone repeats (every Hedera address starts `0x00000000`); in full when those collide. */
-function twinAddress(token: SwapsApiToken, twins: SwapsApiToken[]): string {
+function twinAddress(token: CatalogToken, twins: CatalogToken[]): string {
   const short = shortAddress(token.address);
   return twins.some(other => other !== token && shortAddress(other.address) === short) ? token.address : short;
 }
@@ -173,14 +173,14 @@ function shortAddress(address: string): string {
 }
 
 export function resolveToken(
-  catalog: SwapCatalog,
+  catalog: TokenCatalog,
   chainQuery: string,
   query: string,
   field = "query",
   sourcesOnly = false,
   chainField = "chain",
 ): Resolution {
-  const chain = resolveSwapChain(catalog, chainQuery, sourcesOnly, chainField);
+  const chain = resolveChain(catalog, chainQuery, sourcesOnly, chainField);
   const tokens = catalog.tokens[chain.key];
   // A listed chain with no usable token means its entries failed validation, not that it has none.
   if (tokens.length === 0) {
@@ -190,7 +190,7 @@ export function resolveToken(
     );
   }
   const q = query.trim();
-  const notFound = (suggestions: SwapsApiToken[]): Resolution => ({
+  const notFound = (suggestions: CatalogToken[]): Resolution => ({
     status: "not_found",
     chain,
     query: q,
@@ -242,13 +242,13 @@ export function resolveToken(
 }
 
 /** By name, ticker, key or EVM chain id ("42161" or "0xa4b1"). */
-function findChainKey(catalog: SwapCatalog, query: string): string | undefined {
+function findChainKey(catalog: TokenCatalog, query: string): string | undefined {
   return resolveChainKey(query, Object.keys(catalog.tokens)).key ?? undefined;
 }
 
 /** The native token first for a wrapped-native guess (WETH on a chain whose gas token is ETH), then near misses. */
-function suggest(tokens: SwapsApiToken[], needle: string): SwapsApiToken[] {
-  const suggestions: SwapsApiToken[] = [];
+function suggest(tokens: CatalogToken[], needle: string): CatalogToken[] {
+  const suggestions: CatalogToken[] = [];
   const native = tokens.find(token => token.isNative);
   if (native && needle === `w${normalize(native.symbol)}`) suggestions.push(native);
   if (needle.length >= 3) {

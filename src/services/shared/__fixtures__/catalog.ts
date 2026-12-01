@@ -4,13 +4,13 @@
  */
 
 import { readFileSync } from "node:fs";
-import { type SwapCatalog, parseCatalog } from "../tokens.js";
+import { type TokenCatalog, parseCatalog } from "../tokens.js";
 
 export function fixtureText(name: "swap-tokens.json" | "chain-configs.json"): string {
   return readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 }
 
-export function fixtureCatalog(): SwapCatalog {
+export function fixtureCatalog(): TokenCatalog {
   return parseCatalog(JSON.parse(fixtureText("swap-tokens.json")), JSON.parse(fixtureText("chain-configs.json")));
 }
 

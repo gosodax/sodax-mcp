@@ -3,8 +3,8 @@ import { ErrorReply, createClient } from "@redis/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.js";
 import { getRequestContext, runWithRequestContext } from "../requestContext.js";
+import { ActionError } from "../shared/errors.js";
 import { REDIS_URLS, openRedisStore, redisServers } from "./__fixtures__/redis.js";
-import { ActionError } from "./errors.js";
 import { MemoryQuoteStore } from "./memoryQuoteStore.js";
 import {
   type CachedQuote,

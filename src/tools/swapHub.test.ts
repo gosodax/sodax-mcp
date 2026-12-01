@@ -1,14 +1,14 @@
 import { spokeChainConfig } from "@sodax/types";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../services/logger.js";
+import { hubReceipt } from "../services/shared/__fixtures__/deposit.js";
+import { clearAlerts } from "../services/shared/alerts.js";
+import { INTENT_CANCELLED_TOPIC, INTENT_CREATED_TOPIC } from "../services/shared/sourceTx.js";
 import { getEvmReceipt, hubIntentClosed, initSodax, intentHash, isTxKnown, userHubWallet } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
-import { hubReceipt } from "../services/swap/__fixtures__/deposit.js";
 import { REDIS_URLS, redisServers } from "../services/swap/__fixtures__/redis.js";
-import { clearAlerts } from "../services/swap/alerts.js";
+import { clearSwapCatalogCache } from "../services/swap/catalog.js";
 import { type CachedQuote, clearQuoteCache, useQuoteStore } from "../services/swap/quoteCache.js";
-import { INTENT_CANCELLED_TOPIC, INTENT_CREATED_TOPIC } from "../services/swap/sourceTx.js";
-import { clearSwapCatalogCache } from "../services/swap/tokens.js";
 import { clearUnseenMemo } from "../services/swap/track.js";
 import { trackWait } from "../services/trackWait.js";
 import {

@@ -13,12 +13,12 @@ import type { ShapeOutput, ZodRawShapeCompat } from "@modelcontextprotocol/sdk/s
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { getRequestContext } from "../services/requestContext.js";
-import { alertOperator } from "../services/swap/alerts.js";
-import { ALERTED_CODES, ActionError, type Product } from "../services/swap/errors.js";
-import { screenSecrets } from "../services/swap/secrets.js";
+import { alertOperator } from "../services/shared/alerts.js";
+import { ALERTED_CODES, ActionError, type Product } from "../services/shared/errors.js";
+import { screenSecrets } from "../services/shared/secrets.js";
 import { markFailure } from "../services/toolFailure.js";
 import { registerAppTool } from "../services/toolRegistry.js";
-import { type Decision, OUTCOMES, type SwapToolName } from "./nextAction.js";
+import { type ActionToolName, type Decision, OUTCOMES } from "./nextAction.js";
 import { nextActionField } from "./nextActionSchema.js";
 import { errorDecision, helpFor } from "./swapDecisions.js";
 
@@ -48,7 +48,7 @@ const ACTION_OUTPUT = z
 
 export function registerActionTool<Args extends ZodRawShapeCompat>(
   server: McpServer,
-  name: SwapToolName,
+  name: ActionToolName,
   description: string,
   input: Args,
   annotations: ToolAnnotations,

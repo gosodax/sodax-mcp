@@ -9,7 +9,7 @@ import { BASE58, base58Bytes, isRecord } from "../../../constants.js";
 import { logger } from "../../logger.js";
 import { RPC_CALL_TIMEOUT_MS, bounded, buildNonEvmCancel, buildNonEvmDeposit } from "../../sodax.js";
 import { ActionError } from "../errors.js";
-import type { NonEvmSourceType, NonEvmStep, SourceAdapter, SpokeEvidence, SwapSource } from "./types.js";
+import type { NonEvmSourceType, NonEvmStep, Source, SourceAdapter, SpokeEvidence } from "./types.js";
 
 /** A base58 tx hash of `size` bytes. The length alone lets through text of another size, which a node refuses as an error. */
 export const base58Hash = (size: 32 | 64) => {
@@ -88,7 +88,7 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
     },
     ...(seen && {
       // The read just answered, so a status call that fails isn't an outage to report: it only can't say.
-      seen: (source: SwapSource, txHash: string, sender?: string) =>
+      seen: (source: Source, txHash: string, sender?: string) =>
         bounded({ label: "non-EVM tx status", chainKey: source.chain.key, timeoutMs: RPC_CALL_TIMEOUT_MS }, () =>
           seen({ chainKey: source.chain.key, txHash, sender }),
         ).catch(() => undefined),
@@ -141,7 +141,7 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
 /** The SDK's build as the step a wallet signs, refused if it calls another program than it must. */
 function stepOf(
   family: NonEvmFamily,
-  source: SwapSource,
+  source: Source,
   kind: NonEvmStep["kind"],
   raw: unknown,
   expected?: unknown,

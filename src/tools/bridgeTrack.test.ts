@@ -5,6 +5,11 @@ import { clearBridgeStore, getBridge, putBridge } from "../services/bridge/store
 import { clearPollClock } from "../services/bridge/track.js";
 import { logger } from "../services/logger.js";
 import { runWithRequestContext } from "../services/requestContext.js";
+import { messageReceipt } from "../services/shared/__fixtures__/deposit.js";
+import { rlpList } from "../services/shared/__fixtures__/encode.js";
+import { clearAlerts } from "../services/shared/alerts.js";
+import { HOOK_FAILED_TOPIC, TRANSFER_TOPIC } from "../services/shared/sourceTx.js";
+import { EVM_SPOKE } from "../services/shared/sources/evm.js";
 import {
   type EvmReceipt,
   bridgeLimit,
@@ -15,11 +20,6 @@ import {
   isTxKnown,
   relayPackets,
 } from "../services/sodax.js";
-import { messageReceipt } from "../services/swap/__fixtures__/deposit.js";
-import { rlpList } from "../services/swap/__fixtures__/encode.js";
-import { clearAlerts } from "../services/swap/alerts.js";
-import { HOOK_FAILED_TOPIC, TRANSFER_TOPIC } from "../services/swap/sourceTx.js";
-import { EVM_SPOKE } from "../services/swap/sources/evm.js";
 import { trackWait } from "../services/trackWait.js";
 import { bridgeClient } from "./__fixtures__/swapClient.js";
 

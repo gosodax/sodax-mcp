@@ -2,6 +2,15 @@ import { keccak_256 } from "@noble/hashes/sha3";
 import { spokeChainConfig } from "@sodax/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../services/logger.js";
+import builds from "../services/shared/__fixtures__/non-evm-builds.json" with { type: "json" };
+import fixtures from "../services/shared/__fixtures__/non-evm-txs.json" with { type: "json" };
+import { clearAlerts } from "../services/shared/alerts.js";
+import { INJECTIVE, injectiveEvidence } from "../services/shared/sources/injective.js";
+import { NEAR, nearEvidence } from "../services/shared/sources/near.js";
+import { SOLANA, solanaEvidence } from "../services/shared/sources/solana.js";
+import { STELLAR, stellarEvidence } from "../services/shared/sources/stellar.js";
+import { SUI, suiEvidence } from "../services/shared/sources/sui.js";
+import type { ConnectionMessage, SpokeEvidence } from "../services/shared/sources/types.js";
 import {
   type IntentJson,
   buildNonEvmCancel,
@@ -15,17 +24,8 @@ import {
   userHubWallet,
 } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
-import builds from "../services/swap/__fixtures__/non-evm-builds.json" with { type: "json" };
-import fixtures from "../services/swap/__fixtures__/non-evm-txs.json" with { type: "json" };
-import { clearAlerts } from "../services/swap/alerts.js";
+import { clearSwapCatalogCache } from "../services/swap/catalog.js";
 import { claimDeposit, clearQuoteCache, getCachedQuote } from "../services/swap/quoteCache.js";
-import { INJECTIVE, injectiveEvidence } from "../services/swap/sources/injective.js";
-import { NEAR, nearEvidence } from "../services/swap/sources/near.js";
-import { SOLANA, solanaEvidence } from "../services/swap/sources/solana.js";
-import { STELLAR, stellarEvidence } from "../services/swap/sources/stellar.js";
-import { SUI, suiEvidence } from "../services/swap/sources/sui.js";
-import type { ConnectionMessage, SpokeEvidence } from "../services/swap/sources/types.js";
-import { clearSwapCatalogCache } from "../services/swap/tokens.js";
 import { clearUnseenMemo } from "../services/swap/track.js";
 import { trackWait } from "../services/trackWait.js";
 import { CREATOR, NOW, cacheQuote, callTool, stubBackend } from "./__fixtures__/swapBackend.js";

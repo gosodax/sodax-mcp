@@ -1,8 +1,8 @@
 import { spokeChainConfig } from "@sodax/types";
 import { beforeAll, describe, expect, it } from "vitest";
+import { resolveExactly } from "../shared/resolver.js";
+import { findToken, nativeToken } from "../shared/tokens.js";
 import { initSodax } from "../sodax.js";
-import { resolveExactly } from "../swap/resolver.js";
-import { findToken, nativeToken } from "../swap/tokens.js";
 import { getBridgeCatalog } from "./catalog.js";
 
 // The resolver judges a query against the chain's own address format, which the SDK knows.

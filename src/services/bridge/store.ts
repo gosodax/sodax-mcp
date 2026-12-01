@@ -11,7 +11,7 @@
 import { randomUUID } from "node:crypto";
 import { logger } from "../logger.js";
 import { callerKeyHash, runWithRequestContext } from "../requestContext.js";
-import { ActionError } from "../swap/errors.js";
+import { ActionError } from "../shared/errors.js";
 import {
   type BridgeClaim,
   type BridgeHandOver,

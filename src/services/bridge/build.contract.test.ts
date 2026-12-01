@@ -7,11 +7,11 @@
 
 import { spokeChainConfig } from "@sodax/types";
 import { beforeAll, describe, expect, it } from "vitest";
+import fixtures from "../shared/__fixtures__/non-evm-txs.json" with { type: "json" };
+import { toChain } from "../shared/resolver.js";
+import { pinnedSourceOf } from "../shared/sources/index.js";
+import { findToken } from "../shared/tokens.js";
 import { bridgeableTokensTo, decodeAddress, initSodax } from "../sodax.js";
-import fixtures from "../swap/__fixtures__/non-evm-txs.json" with { type: "json" };
-import { toChain } from "../swap/resolver.js";
-import { pinnedSourceOf } from "../swap/sources/index.js";
-import { findToken } from "../swap/tokens.js";
 import type { BridgeRequest } from "./bridgeApi.js";
 import { buildEvmBridge, buildNonEvmBridge } from "./build.js";
 import { getBridgeCatalog } from "./catalog.js";

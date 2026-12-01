@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { SODAX_HELP_DESK } from "../constants.js";
-import type { BalanceResult } from "../services/swap/balance.js";
-import { ACTION_ERROR_CODES, ActionError, type ActionErrorCode, RETRYABLE_CODES } from "../services/swap/errors.js";
+import type { BalanceResult } from "../services/shared/balance.js";
+import { ACTION_ERROR_CODES, ActionError, type ActionErrorCode, RETRYABLE_CODES } from "../services/shared/errors.js";
+import type { Resolution } from "../services/shared/resolver.js";
+import type { CatalogToken } from "../services/shared/tokens.js";
 import type { SwapQuote } from "../services/swap/quote.js";
-import type { Resolution } from "../services/swap/resolver.js";
-import type { SwapsApiToken } from "../services/swap/tokens.js";
 import { actionsOf, contractBreaks, unboundedAnswers, unboundedTopCall } from "./__fixtures__/nextActionChecks.js";
 import type { ToolResult } from "./__fixtures__/nextActionRuntime.js";
 import {
@@ -22,7 +22,7 @@ import {
   ref,
   tracked,
 } from "./__fixtures__/swapResults.js";
-import type { CallTool, Decision, NextAction, SwapToolName } from "./nextAction.js";
+import type { ActionToolName, CallTool, Decision, NextAction } from "./nextAction.js";
 import { balanceDecision, errorDecision, quoteDecision, resolveDecision } from "./swapDecisions.js";
 
 const ARGS = { txHash: TX, chain: ARBITRUM.key, quoteId: QUOTE_ID };
@@ -142,12 +142,17 @@ const TRACKED: [string, Decision][] = [
   ...CANCEL_RESULTS.map(([name, state, chain]): [string, Decision] => [`cancel ${name}`, cancel(state, chain)]),
 ];
 
-const PRE_SEND: SwapToolName[] = ["sodax_swap_price", "sodax_swap_prepare", "sodax_get_balance", "sodax_resolve_token"];
-const AFTER_SEND: SwapToolName[] = ["sodax_swap_submit_and_track", "sodax_swap_cancel"];
-const failed = (code: ActionErrorCode, tool: SwapToolName, details?: Record<string, unknown>, retryable?: boolean) =>
+const PRE_SEND: ActionToolName[] = [
+  "sodax_swap_price",
+  "sodax_swap_prepare",
+  "sodax_get_balance",
+  "sodax_resolve_token",
+];
+const AFTER_SEND: ActionToolName[] = ["sodax_swap_submit_and_track", "sodax_swap_cancel"];
+const failed = (code: ActionErrorCode, tool: ActionToolName, details?: Record<string, unknown>, retryable?: boolean) =>
   decided(failure(code, tool, { amount: "5", deadlineMinutes: 15 }, details, retryable));
 const REJECTIONS = ["no_route", "no_liquidity", "amount_too_large", "wallet_cannot_build", "trustline_room"];
-const offering = (code: ActionErrorCode, tool: SwapToolName) =>
+const offering = (code: ActionErrorCode, tool: ActionToolName) =>
   errorDecision(
     new ActionError(code, "No.", {
       details: { field: "txHash" },
@@ -172,7 +177,7 @@ const ERRORS: [string, Decision][] = [...PRE_SEND, ...AFTER_SEND].flatMap(tool =
   ]),
 ]);
 
-const token = (symbol: string, address: string): SwapsApiToken => ({
+const token = (symbol: string, address: string): CatalogToken => ({
   symbol,
   name: symbol,
   address,

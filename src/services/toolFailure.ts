@@ -6,7 +6,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { BadResponseError, HttpError } from "./http.js";
 import { errorCode } from "./logger.js";
-import { SODAX_SIDE_CODES } from "./swap/errors.js";
+import { SODAX_SIDE_CODES } from "./shared/errors.js";
 
 export interface ToolFailure {
   code: string;

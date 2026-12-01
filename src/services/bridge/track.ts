@@ -10,6 +10,28 @@
 import { HUB_CHAIN_KEY, hubConfig, isBitcoinChainKey, isInjectiveChainKey, spokeChainConfig } from "@sodax/types";
 import { EVM_TX_HASH_PATTERN, sameHex as same } from "../../constants.js";
 import { callerKeyHash } from "../requestContext.js";
+import { alertOperator } from "../shared/alerts.js";
+import {
+  chainRead,
+  depositTerms,
+  readSourceTx,
+  seenOnChain,
+  sourceChainFor,
+  sourceTxHash,
+  swapsIn,
+} from "../shared/chain.js";
+import { ActionError } from "../shared/errors.js";
+import { resolveChain, toChain } from "../shared/resolver.js";
+import {
+  type DepositCheck,
+  HOOK_FAILED_TOPIC,
+  HUB_RELAY_ID,
+  TRANSFER_TOPIC,
+  WITHDRAWAL_TOPIC,
+  checkDeposit,
+  decodeRlpList,
+} from "../shared/sourceTx.js";
+import type { ConnectionMessage, Source, SourceTx } from "../shared/sources/types.js";
 import {
   type EvmReceipt,
   type RelayPacket,
@@ -22,28 +44,6 @@ import {
   relayPackets,
 } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
-import { alertOperator } from "../swap/alerts.js";
-import { ActionError } from "../swap/errors.js";
-import { resolveSwapChain, toChain } from "../swap/resolver.js";
-import {
-  chainRead,
-  depositTerms,
-  readSourceTx,
-  seenOnChain,
-  sourceChainFor,
-  sourceTxHash,
-  swapsIn,
-} from "../swap/source.js";
-import {
-  type DepositCheck,
-  HOOK_FAILED_TOPIC,
-  HUB_RELAY_ID,
-  TRANSFER_TOPIC,
-  WITHDRAWAL_TOPIC,
-  checkDeposit,
-  decodeRlpList,
-} from "../swap/sourceTx.js";
-import type { ConnectionMessage, SourceTx, SwapSource } from "../swap/sources/types.js";
 import { readWhileWaiting } from "../trackWait.js";
 import { TtlCache } from "../ttlCache.js";
 import { type BridgeTxStatus, getBridgeTxStatus, submitBridgeTx } from "./bridgeApi.js";
@@ -176,7 +176,7 @@ export function clearPollClock(): void {
   stageSince.clear();
 }
 
-async function follow(base: BridgeRef, source: SwapSource, bridge: PreparedBridge | undefined): Promise<BridgeTrack> {
+async function follow(base: BridgeRef, source: Source, bridge: PreparedBridge | undefined): Promise<BridgeTrack> {
   const { txHash } = base;
   // A row is this build's only once the tx was checked as its deposit; until then it may be anyone's, so it's read
   // only after that check, and a deposit not mined yet costs no Bridge API call.
@@ -255,7 +255,7 @@ const isRefusal = (error: unknown): error is ActionError =>
   error instanceof ActionError && !error.retryable && error.code !== "API_KEY_REQUIRED";
 
 /** The source chain: the build's, or the one the caller names, either a chain a bridge can start from. */
-function sourceOf({ bridgeId, chain }: TrackInput, bridge: PreparedBridge | undefined): SwapSource {
+function sourceOf({ bridgeId, chain }: TrackInput, bridge: PreparedBridge | undefined): Source {
   const catalog = getBridgeCatalog();
   if (!bridge && !chain) {
     const message = bridgeId
@@ -267,16 +267,14 @@ function sourceOf({ bridgeId, chain }: TrackInput, bridge: PreparedBridge | unde
       details: { field: "chain" },
     });
   }
-  const resolved = bridge
-    ? toChain(bridge.request.srcChainKey)
-    : resolveSwapChain(catalog, chain as string, true, "chain");
+  const resolved = bridge ? toChain(bridge.request.srcChainKey) : resolveChain(catalog, chain as string, true, "chain");
   return { ...sourceChainFor(catalog, resolved, true), chain: resolved };
 }
 
 /** Whether the tx is the build's deposit, or what it is instead. */
 async function checkSource(
   base: BridgeRef,
-  source: SwapSource,
+  source: Source,
   bridge: PreparedBridge | undefined,
 ): Promise<"match" | BridgeTrack> {
   const { txHash, chain } = base;
@@ -335,7 +333,7 @@ async function checkSource(
 }
 
 /** Whether the messages hold the build's deposit, or whose deposit they hold instead. */
-function checkBuildDeposit(source: SwapSource, bridge: PreparedBridge, messages: ConnectionMessage[]): DepositCheck {
+function checkBuildDeposit(source: Source, bridge: PreparedBridge, messages: ConnectionMessage[]): DepositCheck {
   const { key } = source.chain;
   const srcAddress = encodeRecipient(key, bridge.request.srcAddress);
   const srcChain = intentChainId(key);
@@ -375,7 +373,7 @@ function unknownBridge(base: BridgeRef, isDeposit: boolean): BridgeTrack {
  */
 function failedSource(
   base: BridgeRef,
-  source: SwapSource,
+  source: Source,
   sourceTx: SourceTx,
   bridge: PreparedBridge | undefined,
 ): BridgeTrack {

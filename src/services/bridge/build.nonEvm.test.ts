@@ -1,13 +1,13 @@
 import { spokeChainConfig } from "@sodax/types";
 import { type MockInstance, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { base58Bytes } from "../../constants.js";
-import { SdkRefusal, initSodax, sdkBridge } from "../sodax.js";
 // The SDK's own deposit builds, recorded live: the program a bridge deposit calls is a swap deposit's.
-import builds from "../swap/__fixtures__/non-evm-builds.json" with { type: "json" };
-import type { ActionError } from "../swap/errors.js";
-import { toChain } from "../swap/resolver.js";
-import { pinnedSourceOf } from "../swap/sources/index.js";
-import type { SwapSource } from "../swap/sources/types.js";
+import builds from "../shared/__fixtures__/non-evm-builds.json" with { type: "json" };
+import type { ActionError } from "../shared/errors.js";
+import { toChain } from "../shared/resolver.js";
+import { pinnedSourceOf } from "../shared/sources/index.js";
+import type { Source } from "../shared/sources/types.js";
+import { SdkRefusal, initSodax, sdkBridge } from "../sodax.js";
 import type { BridgeRequest } from "./bridgeApi.js";
 import { buildNonEvmBridge } from "./build.js";
 
@@ -19,7 +19,7 @@ vi.mock("../sodax.js", async importOriginal => ({
 
 beforeAll(() => initSodax());
 
-const sourceOf = (chainKey: string): SwapSource => ({
+const sourceOf = (chainKey: string): Source => ({
   ...(pinnedSourceOf(chainKey) as NonNullable<ReturnType<typeof pinnedSourceOf>>),
   chain: toChain(chainKey),
 });

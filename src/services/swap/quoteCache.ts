@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { logger } from "../logger.js";
 import { runWithRequestContext } from "../requestContext.js";
-import { ActionError } from "./errors.js";
+import { ActionError } from "../shared/errors.js";
 import { MemoryQuoteStore } from "./memoryQuoteStore.js";
 import {
   type CachedQuote,

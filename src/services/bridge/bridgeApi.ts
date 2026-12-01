@@ -21,9 +21,9 @@ import { EVM_ADDRESS_PATTERN, EVM_TX_HASH_PATTERN, SODAX_BRIDGE_BASE_URL } from 
 import { HttpError, fetchJson, fetchJsonOrNull, routeOf } from "../http.js";
 import { logger, redact } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
+import { ActionError } from "../shared/errors.js";
+import { type EvmTx, asEvmTx, withoutIds } from "../shared/evmTx.js";
 import { type SdkBridgeRequest, bridgeWireParams } from "../sodax.js";
-import { ActionError } from "../swap/errors.js";
-import { type EvmTx, asEvmTx, withoutIds } from "../swap/swapsApi.js";
 
 // Above bridge-api's own 15 s deadline on a build's chain reads, so its 504 arrives before our timeout.
 const TIMEOUT_MS = 20_000;

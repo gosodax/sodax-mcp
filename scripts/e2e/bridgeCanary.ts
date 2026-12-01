@@ -12,7 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { spokeChainConfig } from "@sodax/types";
 
-// The sender of the recorded Solana deposit in `src/services/swap/__fixtures__/non-evm-txs.json` (public chain data),
+// The sender of the recorded Solana deposit in `src/services/shared/__fixtures__/non-evm-txs.json` (public chain data),
 // and a recipient that burns nothing.
 const SOLANA_SENDER = "7pDfGNrY3Be2yYW496rYzLQHVJzMDUyTWK2eguhZkPAx";
 const EVM_SENDER = "0x000000000000000000000000000000000000dEaD";

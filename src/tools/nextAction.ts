@@ -7,9 +7,9 @@
  */
 
 import type { BridgeWarning, PartnerFeeAmount } from "../services/bridge/prepare.js";
-import type { ErrorOption } from "../services/swap/errors.js";
+import type { ErrorOption } from "../services/shared/errors.js";
 
-export const SWAP_TOOL_NAMES = [
+export const ACTION_TOOL_NAMES = [
   "sodax_resolve_token",
   "sodax_get_balance",
   "sodax_swap_price",
@@ -21,7 +21,7 @@ export const SWAP_TOOL_NAMES = [
   "sodax_bridge_prepare",
   "sodax_bridge_submit_and_track",
 ] as const;
-export type SwapToolName = (typeof SWAP_TOOL_NAMES)[number];
+export type ActionToolName = (typeof ACTION_TOOL_NAMES)[number];
 
 /**
  * Where a sent swap's funds ended up, once nothing more can change it. `sent`: the relay sent a bridge on to a chain
@@ -61,7 +61,7 @@ export type ExternalReason = (typeof EXTERNAL_REASONS)[number];
  */
 export interface CallTool {
   type: "call_tool";
-  tool: SwapToolName;
+  tool: ActionToolName;
   args?: Record<string, unknown>;
   sameArgs?: true;
   afterSec: number;
@@ -195,7 +195,7 @@ export const ongoing = (nextStep: string, nextAction: NextAction): Decision => (
 });
 
 /** A call made once, `afterSec` from now. */
-export const callOnce = (tool: SwapToolName, args: Record<string, unknown> | "same", afterSec = 0): CallTool => ({
+export const callOnce = (tool: ActionToolName, args: Record<string, unknown> | "same", afterSec = 0): CallTool => ({
   type: "call_tool",
   tool,
   ...(args === "same" ? { sameArgs: true as const } : { args }),

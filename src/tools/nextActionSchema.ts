@@ -10,13 +10,13 @@ import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-sc
 import { z } from "zod";
 import { BRIDGE_WARNINGS } from "../services/bridge/prepare.js";
 import {
+  ACTION_TOOL_NAMES,
   type ConfirmSummary,
   EXTERNAL_REASONS,
   type Exhausted,
   type NextAction,
   OUTCOMES,
   QUOTE_WARNINGS,
-  SWAP_TOOL_NAMES,
 } from "./nextAction.js";
 
 /** Where the server serves the contract, and this schema. */
@@ -75,7 +75,7 @@ const exhaustedSchema: z.ZodType<Exhausted> = z.lazy(() =>
 
 const callTool = z.object({
   type: z.literal("call_tool"),
-  tool: z.enum(SWAP_TOOL_NAMES),
+  tool: z.enum(ACTION_TOOL_NAMES),
   args: z
     .record(z.unknown())
     .optional()

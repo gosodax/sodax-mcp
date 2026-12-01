@@ -8,15 +8,15 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { getBridgeCatalog } from "../services/bridge/catalog.js";
 import { getRequestContext } from "../services/requestContext.js";
-import { readBalances } from "../services/swap/balance.js";
+import { readBalances } from "../services/shared/balance.js";
+import { ActionError } from "../services/shared/errors.js";
+import { resolveToken } from "../services/shared/resolver.js";
+import { type SecretField, secretRefusalText } from "../services/shared/secrets.js";
+import { amountText } from "../services/shared/units.js";
 import { cancelSwap } from "../services/swap/cancel.js";
-import { ActionError } from "../services/swap/errors.js";
+import { getSwapCatalog } from "../services/swap/catalog.js";
 import { DEFAULT_DEADLINE_MINUTES, DEFAULT_SLIPPAGE_BPS, quoteSwap } from "../services/swap/quote.js";
-import { resolveToken } from "../services/swap/resolver.js";
-import { type SecretField, secretRefusalText } from "../services/swap/secrets.js";
-import { getSwapCatalog } from "../services/swap/tokens.js";
 import { trackSwapWaiting } from "../services/swap/track.js";
-import { amountText } from "../services/swap/units.js";
 import { registerActionTool } from "./actionTool.js";
 import {
   type TokenPurpose,

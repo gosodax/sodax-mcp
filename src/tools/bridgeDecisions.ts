@@ -7,8 +7,8 @@
 import type { BridgeDestinations, BridgePairs } from "../services/bridge/pair.js";
 import type { BridgePreview, BridgeQuote, PartnerFeeAmount } from "../services/bridge/prepare.js";
 import type { BridgeTrack } from "../services/bridge/track.js";
+import { addressAsk } from "../services/shared/sides.js";
 import { isHubChain } from "../services/sodax.js";
-import { addressAsk } from "../services/swap/quote.js";
 import { trackWait } from "../services/trackWait.js";
 import {
   type ConfirmSummary,

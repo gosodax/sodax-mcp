@@ -3,10 +3,10 @@
 import { recipientReady, stellarRecipientCheckable, walletBalance } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { TtlCache } from "../ttlCache.js";
+import { chainRead } from "./chain.js";
 import { ActionError } from "./errors.js";
-import { checkAddress, resolveExactly, resolveSwapChain } from "./resolver.js";
-import { chainRead } from "./source.js";
-import { type SwapCatalog, type SwapsApiToken, nativeToken } from "./tokens.js";
+import { checkAddress, resolveChain, resolveExactly } from "./resolver.js";
+import { type CatalogToken, type TokenCatalog, nativeToken } from "./tokens.js";
 import { formatUnits } from "./units.js";
 
 export interface Holding {
@@ -46,9 +46,9 @@ export function clearBalanceCache(): void {
 /** Tokens are looked up in the catalog of the tool they're for: the swap's or the bridge's. */
 export async function readBalances(
   input: { chain: string; address: string; token?: string },
-  catalog: SwapCatalog,
+  catalog: TokenCatalog,
 ): Promise<BalanceResult> {
-  const chain = resolveSwapChain(catalog, input.chain);
+  const chain = resolveChain(catalog, input.chain);
   const chainType = catalog.chains[chain.key]?.type;
   const native = nativeToken(catalog, chain.key) ?? catalog.natives?.[chain.key];
   if (!native)
@@ -109,7 +109,7 @@ export async function readBalances(
 }
 
 /** `walletBalance`, kept a few seconds per chain, wallet and token; parallel calls share one read. */
-function cachedBalance(chainKey: string, address: string, token: SwapsApiToken): Promise<bigint | null> {
+function cachedBalance(chainKey: string, address: string, token: CatalogToken): Promise<bigint | null> {
   const key = JSON.stringify([chainKey, address, token.address]);
   const cached = balances.get<Promise<bigint | null>>(key);
   if (cached) return cached;
@@ -122,7 +122,7 @@ function cachedBalance(chainKey: string, address: string, token: SwapsApiToken):
   return read;
 }
 
-function holding(token: SwapsApiToken, baseUnits: bigint): Holding {
+function holding(token: CatalogToken, baseUnits: bigint): Holding {
   const { symbol, address, decimals } = token;
   return { symbol, address, decimals, amount: formatUnits(baseUnits, decimals), baseUnits: baseUnits.toString() };
 }

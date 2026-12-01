@@ -2,11 +2,11 @@ import { EvmHubProvider, sonicWalletFactoryAbi, spokeAssetManagerAbi } from "@so
 import { spokeChainConfig } from "@sodax/types";
 import { decodeFunctionData, encodeFunctionData } from "viem";
 import { type MockInstance, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ActionError } from "../shared/errors.js";
+import { toChain } from "../shared/resolver.js";
+import { pinnedSourceOf } from "../shared/sources/index.js";
+import { findToken } from "../shared/tokens.js";
 import { SdkRefusal, approveCalldata, bridgeableTokensTo, initSodax, sdkBridge, swapContractFor } from "../sodax.js";
-import { ActionError } from "../swap/errors.js";
-import { toChain } from "../swap/resolver.js";
-import { pinnedSourceOf } from "../swap/sources/index.js";
-import { findToken } from "../swap/tokens.js";
 import type { BridgeRequest } from "./bridgeApi.js";
 import { buildEvmBridge } from "./build.js";
 import { getBridgeCatalog } from "./catalog.js";

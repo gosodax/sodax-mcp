@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ActionError } from "../shared/errors.js";
+import { resolveExactly } from "../shared/resolver.js";
+import { resolveSide } from "../shared/sides.js";
 import { bridgeAmounts, bridgeLimit } from "../sodax.js";
-import { ActionError } from "../swap/errors.js";
-import { resolveSide } from "../swap/quote.js";
-import { resolveExactly } from "../swap/resolver.js";
 import { getBridgeCatalog } from "./catalog.js";
 import { type BridgeSide, checkBridgeLimit, checkBridgePair } from "./pair.js";
 

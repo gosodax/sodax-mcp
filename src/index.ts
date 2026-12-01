@@ -83,9 +83,10 @@ import {
   runWithRequestContext,
   setFallbackRequestContext,
 } from "./services/requestContext.js";
+import { ActionError } from "./services/shared/errors.js";
 import { type RpcOverride, initSodax, parseRpcOverrides } from "./services/sodax.js";
 import { getIntegratedNetworksCount } from "./services/sodaxApi.js";
-import { ActionError } from "./services/swap/errors.js";
+import { swapCatalogAgeSec } from "./services/swap/catalog.js";
 import {
   closeQuoteStore,
   flushQuoteWrites,
@@ -96,7 +97,6 @@ import {
   useQuoteStore,
 } from "./services/swap/quoteCache.js";
 import { parseRedisUrl } from "./services/swap/quoteStore.js";
-import { swapCatalogAgeSec } from "./services/swap/tokens.js";
 import { getStaticToolCounts, getToolNamesByModule } from "./services/toolRegistry.js";
 import { getCachedDocsToolNames } from "./tools/docsProxy.js";
 

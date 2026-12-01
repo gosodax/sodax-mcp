@@ -3,7 +3,7 @@
 import type { BridgeDestinations, BridgePairs } from "../../services/bridge/pair.js";
 import type { BridgePreview, BridgeQuote } from "../../services/bridge/prepare.js";
 import type { BridgeTrack } from "../../services/bridge/track.js";
-import { ActionError, type ActionErrorCode } from "../../services/swap/errors.js";
+import { ActionError, type ActionErrorCode } from "../../services/shared/errors.js";
 import {
   destinationsDecision,
   pairsDecision,
@@ -11,7 +11,7 @@ import {
   previewDecision,
   trackDecision,
 } from "../bridgeDecisions.js";
-import type { SwapToolName } from "../nextAction.js";
+import type { ActionToolName } from "../nextAction.js";
 import { errorDecision } from "../swapDecisions.js";
 import type { ToolResult } from "./nextActionRuntime.js";
 import { ARBITRUM, LATER, SONIC, TX } from "./swapResults.js";
@@ -21,7 +21,7 @@ export { ARBITRUM, LATER, NOW, SONIC, TX } from "./swapResults.js";
 /** A bridge tool's failure as it returns it, with its decision. */
 export const failure = (
   code: ActionErrorCode,
-  tool: SwapToolName,
+  tool: ActionToolName,
   args: Record<string, unknown>,
   details?: Record<string, unknown>,
   retryable?: boolean,

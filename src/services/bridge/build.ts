@@ -13,14 +13,14 @@ import { createHash } from "node:crypto";
 import { HUB_CHAIN_KEY } from "@sodax/types";
 import { isRecord, sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
+import { ActionError } from "../shared/errors.js";
+import { type EvmTx, asEvmTx } from "../shared/evmTx.js";
+import { toChain } from "../shared/resolver.js";
+import { approveBatch, approveTxs, approvesExactly, chainIdOf, toStepTx } from "../shared/sources/evm.js";
+import type { Batch, EvmStep, NonEvmStep, Source } from "../shared/sources/types.js";
+import type { CatalogToken } from "../shared/tokens.js";
+import { formatUnits } from "../shared/units.js";
 import { SdkRefusal, isHubChain, sdkBridge } from "../sodax.js";
-import { ActionError } from "../swap/errors.js";
-import { toChain } from "../swap/resolver.js";
-import { approveBatch, approveTxs, approvesExactly, chainIdOf, toStepTx } from "../swap/sources/evm.js";
-import type { EvmStep, NonEvmStep, SwapBatch, SwapSource } from "../swap/sources/types.js";
-import { type EvmTx, asEvmTx } from "../swap/swapsApi.js";
-import type { SwapsApiToken } from "../swap/tokens.js";
-import { formatUnits } from "../swap/units.js";
 import {
   type BridgeRequest,
   type BuiltBridge,
@@ -35,9 +35,9 @@ import {
  */
 export async function buildEvmBridge(
   request: BridgeRequest,
-  source: SwapSource,
-  token: SwapsApiToken,
-): Promise<{ steps: EvmStep[]; batch?: SwapBatch; relayData: BuiltBridge["relayData"]; deposit: EvmTx }> {
+  source: Source,
+  token: CatalogToken,
+): Promise<{ steps: EvmStep[]; batch?: Batch; relayData: BuiltBridge["relayData"]; deposit: EvmTx }> {
   const [built, approved, rebuilt] = await Promise.all([
     buildBridge(request),
     token.isNative || checkBridgeAllowance(request),
@@ -95,7 +95,7 @@ export async function buildEvmBridge(
  */
 export async function buildNonEvmBridge(
   request: BridgeRequest,
-  source: SwapSource,
+  source: Source,
   symbol: string,
 ): Promise<{ steps: NonEvmStep[]; relayData: BuiltBridge["relayData"] }> {
   const { adapter, chain } = source;
@@ -123,7 +123,7 @@ export async function buildNonEvmBridge(
 }
 
 /** An allowance short of the amount: only Stellar has one from a non-EVM spoke, its trustline's room. */
-function notApproved({ adapter, chain }: SwapSource, symbol: string): ActionError {
+function notApproved({ adapter, chain }: Source, symbol: string): ActionError {
   if (adapter.family === "STELLAR") {
     return new ActionError("BRIDGE_REJECTED", `The wallet's ${symbol} trustline has too little room for this amount.`, {
       nextStep: `Tell the user their Stellar wallet must raise its ${symbol} trustline limit by the amount sent, then call sodax_bridge_prepare again.`,

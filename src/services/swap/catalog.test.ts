@@ -1,9 +1,9 @@
 import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.js";
 import { getRequestContext, runWithRequestContext } from "../requestContext.js";
+import { catalogFetch, fixtureText } from "../shared/__fixtures__/catalog.js";
 import { clearCache } from "../sodaxApi.js";
-import { catalogFetch, fixtureText } from "./__fixtures__/catalog.js";
-import { clearSwapCatalogCache, expireSwapCatalog, getSwapCatalog, swapCatalogAgeSec } from "./tokens.js";
+import { clearSwapCatalogCache, expireSwapCatalog, getSwapCatalog, swapCatalogAgeSec } from "./catalog.js";
 
 let fetchSpy: MockInstance<typeof fetch>;
 

@@ -15,7 +15,7 @@ import { jsonSafe, toNonEvmStep } from "./nonEvm.js";
 import { SOLANA } from "./solana.js";
 import { STELLAR } from "./stellar.js";
 import { SUI } from "./sui.js";
-import type { SwapSource, SwapToBuild } from "./types.js";
+import type { Source, SwapToBuild } from "./types.js";
 
 // The SDK's builds are scripted per test: what's checked is what the adapters do with them.
 vi.mock("../../sodax.js", async importOriginal => {
@@ -31,7 +31,7 @@ afterEach(() => {
   vi.mocked(buildNonEvmCancel).mockReset();
 });
 
-const sourceOf = (chainKey: string): SwapSource => ({
+const sourceOf = (chainKey: string): Source => ({
   ...(pinnedSourceOf(chainKey) as NonNullable<ReturnType<typeof pinnedSourceOf>>),
   chain: toChain(chainKey),
 });

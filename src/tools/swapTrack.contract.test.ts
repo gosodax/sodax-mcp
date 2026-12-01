@@ -9,9 +9,7 @@ import { solverConfig, spokeChainConfig } from "@sodax/types";
 import { http, type Hex, createPublicClient, decodeFunctionData } from "viem";
 import { type MockInstance, afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { SODAX_ENV, SODAX_SWAPS_BASE_URL } from "../constants.js";
-import { getEvmReceipt, hubIntentClosed, initSodax, intentHash, isHubChain } from "../services/sodax.js";
-import { getAllChainsConfigs } from "../services/sodaxApi.js";
-import { DEPOSIT_TX } from "../services/swap/__fixtures__/deposit.js";
+import { DEPOSIT_TX } from "../services/shared/__fixtures__/deposit.js";
 import {
   HUB_RELAY_ID,
   INTENT_CREATED_TOPIC,
@@ -19,10 +17,12 @@ import {
   decodeRlpList,
   depositMessages,
   hubIntentHashes,
-} from "../services/swap/sourceTx.js";
-import { pinnedSourceOf } from "../services/swap/sources/index.js";
+} from "../services/shared/sourceTx.js";
+import { pinnedSourceOf } from "../services/shared/sources/index.js";
+import { getEvmReceipt, hubIntentClosed, initSodax, intentHash, isHubChain } from "../services/sodax.js";
+import { getAllChainsConfigs } from "../services/sodaxApi.js";
+import { getSwapCatalog } from "../services/swap/catalog.js";
 import { getHubIntent, getSubmitTxStatus } from "../services/swap/swapsApi.js";
-import { getSwapCatalog } from "../services/swap/tokens.js";
 import { cacheQuote } from "./__fixtures__/swapBackend.js";
 import { callTool } from "./__fixtures__/swapClient.js";
 

@@ -7,6 +7,17 @@
 import { SODAX_HELP_DESK, sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import {
+  RETRY_AFTER_SEC,
+  committedPayload,
+  isHubSource,
+  readSourceTx,
+  sourceTxHash,
+  swapsIn,
+} from "../shared/chain.js";
+import { ActionError } from "../shared/errors.js";
+import { holdsCancel } from "../shared/sourceTx.js";
+import type { CancelStep, Source, SourceTx } from "../shared/sources/types.js";
+import {
   cancelPayload,
   createIntentPayload,
   decodeAddress,
@@ -14,23 +25,8 @@ import {
   intentHash,
   userHubWallet,
 } from "../sodax.js";
-import { ActionError } from "./errors.js";
 import { type CachedQuote, claimDeposit, deadlineMs, markHubOutcome } from "./quoteCache.js";
-import {
-  type NotCancellable,
-  RETRY_AFTER_SEC,
-  type SwapRef,
-  committedPayload,
-  intentClosed,
-  isHubSource,
-  readSourceTx,
-  resolveSource,
-  sourceTxHash,
-  swapsIn,
-  whyNotCancellable,
-} from "./source.js";
-import { holdsCancel } from "./sourceTx.js";
-import type { CancelStep, SourceTx, SwapSource } from "./sources/types.js";
+import { type NotCancellable, type SwapRef, intentClosed, resolveSource, whyNotCancellable } from "./source.js";
 import { type Intent, getHubIntent, getSubmitTxStatus, relaySpokeTx } from "./swapsApi.js";
 import { checkQuoteDeposit, refundExpired, untilRefundSec } from "./track.js";
 
@@ -171,7 +167,7 @@ export async function cancelSwap(input: {
  */
 async function unsubmittedDeposit(
   base: SwapRef,
-  source: SwapSource,
+  source: Source,
   quote: CachedQuote,
   cancelTxHash?: string,
 ): Promise<CancelResult | undefined> {
@@ -197,7 +193,7 @@ async function unsubmittedDeposit(
  */
 async function hubCancel(
   base: SwapRef,
-  source: SwapSource,
+  source: Source,
   quote: CachedQuote,
   cancelTxHash?: string,
 ): Promise<CancelResult | undefined> {
@@ -225,7 +221,7 @@ async function hubCancel(
  */
 async function checkSwapTx(
   base: SwapRef,
-  source: SwapSource,
+  source: Source,
   quote: CachedQuote,
   cancelTxHash?: string,
 ): Promise<"match" | CancelResult | undefined> {
@@ -254,7 +250,7 @@ async function checkSwapTx(
  */
 async function readyCancel(
   base: SwapRef,
-  source: SwapSource,
+  source: Source,
   intent: Intent,
   createdIn: string,
   quote?: CachedQuote,
@@ -271,7 +267,7 @@ async function readyCancel(
 /** A sent cancel as its chain proves it, or the answer while it hasn't run or if it failed. */
 async function sentCancel(
   base: SwapRef,
-  source: SwapSource,
+  source: Source,
   cancelTxHash: string,
   sender?: string,
 ): Promise<SourceTx | CancelResult> {
@@ -292,7 +288,7 @@ async function sentCancel(
  */
 async function hubCancelled(
   base: SwapRef,
-  source: SwapSource,
+  source: Source,
   intent: Intent,
   createdIn: string,
   receipt: SourceTx,
@@ -339,7 +335,7 @@ const usedByAnotherTx = (depositTxHash?: string) =>
  * `unverified` for a tx whose events can't all be read.
  */
 async function depositsIntent(
-  source: SwapSource,
+  source: Source,
   txHash: string,
   intent: Intent,
 ): Promise<"match" | "mismatch" | "unverified"> {

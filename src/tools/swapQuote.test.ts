@@ -4,6 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SODAX_SWAPS_BASE_URL } from "../constants.js";
 import { logger } from "../services/logger.js";
 import { callerKeyHash, setFallbackRequestContext } from "../services/requestContext.js";
+import { catalogFetch, fixtureText } from "../services/shared/__fixtures__/catalog.js";
+import { clearAlerts } from "../services/shared/alerts.js";
+import { checkRecipient } from "../services/shared/destination.js";
+import { NEAR } from "../services/shared/sources/near.js";
+import type { EvmStep, Step } from "../services/shared/sources/types.js";
+import { formatUnits } from "../services/shared/units.js";
+import { clearUsdBackoff } from "../services/shared/usd.js";
 import {
   type IntentJson,
   blockNumber,
@@ -15,15 +22,8 @@ import {
 } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
 import { getSolverOracle } from "../services/solver.js";
-import { catalogFetch, fixtureText } from "../services/swap/__fixtures__/catalog.js";
-import { clearAlerts } from "../services/swap/alerts.js";
-import { checkRecipient } from "../services/swap/destination.js";
+import { clearSwapCatalogCache } from "../services/swap/catalog.js";
 import { clearQuoteCache, getCachedQuote, openQuotes } from "../services/swap/quoteCache.js";
-import { NEAR } from "../services/swap/sources/near.js";
-import type { EvmStep, SwapStep } from "../services/swap/sources/types.js";
-import { clearSwapCatalogCache } from "../services/swap/tokens.js";
-import { formatUnits } from "../services/swap/units.js";
-import { clearUsdBackoff } from "../services/swap/usd.js";
 import { cacheQuote, cachedQuote } from "./__fixtures__/swapBackend.js";
 import { type QuoteOut, callTool, callQuote as quote, swapClient } from "./__fixtures__/swapClient.js";
 
@@ -77,8 +77,8 @@ function decodedApprove({ tx }: EvmStep) {
   };
 }
 /** A quote's steps from an EVM source. */
-const evmSteps = (steps: SwapStep[] = []) => steps.filter((step): step is EvmStep => "chainId" in step);
-const evmTx = (step?: SwapStep) => (step && "chainId" in step ? step.tx : undefined);
+const evmSteps = (steps: Step[] = []) => steps.filter((step): step is EvmStep => "chainId" in step);
+const evmTx = (step?: Step) => (step && "chainId" in step ? step.tx : undefined);
 
 const USDC_TO_SONIC = { fromChain: "0xa4b1.arbitrum", fromToken: ARB_USDC, toChain: "sonic", toToken: SONIC_USDC };
 const SUI_USER = `0x${"5".repeat(64)}`;

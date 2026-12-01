@@ -17,7 +17,16 @@ import {
   isTxKnown,
   rebuildSwapTx,
 } from "../../sodax.js";
+import {
+  type Approval,
+  type Intent,
+  type IntentRequest,
+  buildApprove,
+  buildCancel,
+  parseEvmTx,
+} from "../../swap/swapsApi.js";
 import { ActionError } from "../errors.js";
+import { type EvmTx, asEvmTx } from "../evmTx.js";
 import {
   HUB_RELAY_ID,
   INTENT_CANCELLED_TOPIC,
@@ -26,27 +35,8 @@ import {
   decodeSendMessage,
   hubIntentHashes,
 } from "../sourceTx.js";
-import {
-  type Approval,
-  type EvmTx,
-  type Intent,
-  type IntentRequest,
-  asEvmTx,
-  buildApprove,
-  buildCancel,
-  parseEvmTx,
-} from "../swapsApi.js";
 import { formatUnits } from "../units.js";
-import type {
-  CancelStep,
-  EvmStep,
-  SourceAdapter,
-  StepTx,
-  SwapBatch,
-  SwapSource,
-  SwapStep,
-  SwapToBuild,
-} from "./types.js";
+import type { Batch, CancelStep, EvmStep, Source, SourceAdapter, Step, StepTx, SwapToBuild } from "./types.js";
 
 const evm: Omit<SourceAdapter, "read" | "cancelStep"> = {
   family: "EVM",
@@ -106,9 +96,9 @@ export const HUB: SourceAdapter = {
  * `findEvmTxMismatch` says, then the approve and swap as one batch.
  */
 async function prepareEvmSwap(
-  source: SwapSource,
+  source: Source,
   { request, built, approved, symbol, decimals }: SwapToBuild,
-): Promise<{ steps: SwapStep[]; batch?: SwapBatch }> {
+): Promise<{ steps: Step[]; batch?: Batch }> {
   const tx = parseEvmTx(built.tx);
   const approvals = approved ? [] : approveTxs(await buildApprove(request), request.inputAmount);
   const expected = await rebuildSwapTx({
@@ -159,7 +149,7 @@ export function approvesExactly(
   );
 }
 
-export const chainIdOf = (source: SwapSource) => {
+export const chainIdOf = (source: Source) => {
   if (source.chainId === undefined) throw new Error("an EVM source without its chain id");
   return source.chainId;
 };
@@ -220,7 +210,7 @@ export function toStepTx(tx: EvmTx, chainId: number): StepTx {
  * The approve and the step it's for as one atomic EIP-5792 batch, for a wallet that batches. A reset stays out: it must
  * land first.
  */
-export function approveBatch(chainId: number, from: string, step: "swap" | "bridge"): SwapBatch {
+export function approveBatch(chainId: number, from: string, step: "swap" | "bridge"): Batch {
   return {
     replaces: ["approve", step],
     method: "wallet_sendCalls",
@@ -234,13 +224,13 @@ function toSteps(
   approveSteps: EvmStep[],
   chainId: number,
   from: string,
-): { steps: SwapStep[]; batch?: SwapBatch } {
-  const swap: SwapStep = { kind: "swap", chainId, tx: toStepTx(swapTx, chainId) };
+): { steps: Step[]; batch?: Batch } {
+  const swap: Step = { kind: "swap", chainId, tx: toStepTx(swapTx, chainId) };
   if (approveSteps.length === 0) return { steps: [swap] };
   return { steps: [...approveSteps, swap], batch: approveBatch(chainId, from, "swap") };
 }
 
-const cancelOf = (source: SwapSource, tx: EvmTx): CancelStep => {
+const cancelOf = (source: Source, tx: EvmTx): CancelStep => {
   const chainId = chainIdOf(source);
   return { kind: "cancel", chainId, tx: toStepTx(tx, chainId) };
 };
@@ -250,7 +240,7 @@ const cancelOf = (source: SwapSource, tx: EvmTx): CancelStep => {
  * to the chain's `connection`, no value, sending the user's hub wallet exactly the SDK's `cancelIntent(intent)` call.
  * That payload is what the wallet runs, so nothing else may pass.
  */
-async function spokeCancelStep(source: SwapSource, intent: Intent): Promise<CancelStep> {
+async function spokeCancelStep(source: Source, intent: Intent): Promise<CancelStep> {
   if (source.kind !== "spoke") throw new Error("not a spoke");
   const tx = await buildCancel(source.chain.key, intent);
   const message = decodeSendMessage(tx.data);

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { catalogFetch, fixtureText } from "../services/shared/__fixtures__/catalog.js";
 import { clearCache } from "../services/sodaxApi.js";
-import { catalogFetch, fixtureText } from "../services/swap/__fixtures__/catalog.js";
-import { clearSwapCatalogCache } from "../services/swap/tokens.js";
+import { clearSwapCatalogCache } from "../services/swap/catalog.js";
 import { swapSourceSupport } from "./sodaxApi.js";
 
 const ARBITRUM = "0xa4b1.arbitrum";

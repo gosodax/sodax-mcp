@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SODAX_HELP_DESK } from "../constants.js";
 import { logger } from "../services/logger.js";
 import { callerKeyHash } from "../services/requestContext.js";
+import { fixtureText } from "../services/shared/__fixtures__/catalog.js";
+import { messageReceipt } from "../services/shared/__fixtures__/deposit.js";
+import { abiEncode, rlpList } from "../services/shared/__fixtures__/encode.js";
+import { SEND_MESSAGE_SELECTOR } from "../services/shared/sourceTx.js";
 import {
   type EvmReceipt,
   cancelPayload,
@@ -13,9 +17,7 @@ import {
   userHubWallet,
 } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
-import { fixtureText } from "../services/swap/__fixtures__/catalog.js";
-import { messageReceipt } from "../services/swap/__fixtures__/deposit.js";
-import { abiEncode, rlpList } from "../services/swap/__fixtures__/encode.js";
+import { clearSwapCatalogCache } from "../services/swap/catalog.js";
 import {
   claimDeposit,
   clearQuoteCache,
@@ -23,8 +25,6 @@ import {
   markRelayedForRefund,
   markSubmitted,
 } from "../services/swap/quoteCache.js";
-import { SEND_MESSAGE_SELECTOR } from "../services/swap/sourceTx.js";
-import { clearSwapCatalogCache } from "../services/swap/tokens.js";
 import {
   ARBITRUM,
   CONNECTION,

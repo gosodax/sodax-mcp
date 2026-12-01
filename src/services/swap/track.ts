@@ -10,11 +10,22 @@ import { randomUUID } from "node:crypto";
 import { SODAX_HELP_DESK, sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import { callerKeyHash } from "../requestContext.js";
+import { alertOperator } from "../shared/alerts.js";
+import {
+  RETRY_AFTER_SEC,
+  depositTerms,
+  isHubSource,
+  readSourceTx,
+  seenOnChain,
+  sourceTxHash,
+  swapsIn,
+} from "../shared/chain.js";
+import { ActionError } from "../shared/errors.js";
+import { type DepositCheck, checkDeposit } from "../shared/sourceTx.js";
+import type { Source, SourceTx } from "../shared/sources/types.js";
 import { intentHash, isHubChain } from "../sodax.js";
 import { readWhileWaiting } from "../trackWait.js";
 import { TtlCache } from "../ttlCache.js";
-import { alertOperator } from "./alerts.js";
-import { ActionError } from "./errors.js";
 import {
   type CachedQuote,
   claimDeposit,
@@ -28,21 +39,7 @@ import {
   releaseRefundRelay,
   trackedSince,
 } from "./quoteCache.js";
-import {
-  RETRY_AFTER_SEC,
-  type SwapRef,
-  depositTerms,
-  intentClosed,
-  isHubSource,
-  readSourceTx,
-  resolveSource,
-  seenOnChain,
-  sourceTxHash,
-  swapsIn,
-  whyNotCancellable,
-} from "./source.js";
-import { type DepositCheck, checkDeposit } from "./sourceTx.js";
-import type { SourceTx, SwapSource } from "./sources/types.js";
+import { type SwapRef, intentClosed, resolveSource, whyNotCancellable } from "./source.js";
 import { MAX_CLOCK_SKEW_SEC, type SubmitTxStatus, getSubmitTxStatus, relaySpokeTx, submitTx } from "./swapsApi.js";
 
 /** The backend's in-flight steps, in order; `pending` is `queued`, `solved` and `failed` are terminal. */
@@ -152,7 +149,7 @@ export async function trackSwap(input: { txHash: string; quoteId?: string; chain
   return pending;
 }
 
-async function track(txHash: string, source: SwapSource, quoteId?: string): Promise<TrackResult> {
+async function track(txHash: string, source: Source, quoteId?: string): Promise<TrackResult> {
   const { chain, quote } = source;
   const base = { txHash, chain, ...(quoteId && { quoteId }), ...(quote && { intentHash: intentHash(quote.intent) }) };
   // A row is this quote's only once the tx was checked as its deposit; until then it may be another swap's.
@@ -221,7 +218,7 @@ async function track(txHash: string, source: SwapSource, quoteId?: string): Prom
  * Submits a checked deposit, or past its deadline relays it for refund. The claim is its proof: it isn't read
  * again, so a node that has since dropped the tx can't hold up the submit or the refund.
  */
-async function submitDeposit(base: SwapRef, source: SwapSource, quote: CachedQuote): Promise<TrackResult> {
+async function submitDeposit(base: SwapRef, source: Source, quote: CachedQuote): Promise<TrackResult> {
   const { txHash, chain } = base;
   // From the deadline on it's relayed, not submitted: the hub intent that creates is refunded by the
   // backend's canceller, as its own expired rows are.
@@ -270,7 +267,7 @@ async function submitDeposit(base: SwapRef, source: SwapSource, quote: CachedQuo
 }
 
 /** A refused submit's alert: a deposit needs an operator to recover it. */
-function refused(base: SwapRef, source: SwapSource, quote: CachedQuote): boolean {
+function refused(base: SwapRef, source: Source, quote: CachedQuote): boolean {
   const fields = { chainKey: base.chain.key, txHash: base.txHash, quoteId: quote.quoteId };
   return alertStranded(source, "submit_rejected", { ...fields, deadline: quote.intent.deadline });
 }
@@ -279,7 +276,7 @@ function refused(base: SwapRef, source: SwapSource, quote: CachedQuote): boolean
  * An operator alert for a deposit that may be stranded. A swap from the hub never is: its intent is there, filled or,
  * once expired, refunded by the backend's canceller, so it pages no one.
  */
-function alertStranded(source: SwapSource, ...[kind, fields]: Parameters<typeof alertOperator>): boolean {
+function alertStranded(source: Source, ...[kind, fields]: Parameters<typeof alertOperator>): boolean {
   return !isHubSource(source) && alertOperator(kind, fields);
 }
 
@@ -339,7 +336,7 @@ export function clearUnseenMemo(): void {
  * (`checkDeposit`), as the relay will read it.
  */
 export function checkQuoteDeposit(
-  source: SwapSource,
+  source: Source,
   sourceTx: SourceTx,
   quote: Pick<CachedQuote, "intent" | "relayData">,
 ): DepositCheck | "multiple_deposits" {
@@ -358,7 +355,7 @@ export function checkQuoteDeposit(
  * A source tx that failed. Only NEAR keeps what ran before the failure: a deposit there is held by the asset
  * manager and this server doesn't submit it, so a named quote alerts as a stranded deposit does.
  */
-function failedSource(base: SwapRef, source: SwapSource, sourceTx: SourceTx): TrackResult {
+function failedSource(base: SwapRef, source: Source, sourceTx: SourceTx): TrackResult {
   if (swapsIn(source, sourceTx) === 0) return { ...base, status: "source_failed" };
   const { txHash, chain } = base;
   const { quote } = source;
@@ -406,7 +403,7 @@ function notThisDeposit(
 }
 
 /** A mined tx with no quote here (a restart, or its grace period over): a deposit may be stranded. */
-function withoutQuote(base: SwapRef, source: SwapSource, sourceTx: SourceTx): TrackResult {
+function withoutQuote(base: SwapRef, source: Source, sourceTx: SourceTx): TrackResult {
   const { txHash, chain, quoteId } = base;
   const isDeposit = swapsIn(source, sourceTx) > 0;
   // Only a named quoteId alerts, or any public deposit could page an operator.
@@ -444,7 +441,7 @@ type ExpiredState = SwapRef &
  * A claimed swap past its deadline. A spoke's deposit is relayed, so the hub intent it creates is refunded; a
  * swap from the hub needs no relay: its intent is already there, and the backend's canceller refunds it.
  */
-export async function refundExpired(base: SwapRef, quote: CachedQuote, source: SwapSource): Promise<ExpiredState> {
+export async function refundExpired(base: SwapRef, quote: CachedQuote, source: Source): Promise<ExpiredState> {
   const { txHash, chain } = base;
   if (isHubSource(source)) return hubExpired(base, quote);
   // Track or cancel, here or on another server, may be relaying it, or have handed it over since this call read it.

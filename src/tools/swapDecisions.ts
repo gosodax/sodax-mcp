@@ -10,24 +10,25 @@
 import { ChainKeys } from "@sodax/types";
 import { BRIDGE_HELP, SODAX_HELP_DESK, SWAP_HELP, SWAP_USD_WARN } from "../constants.js";
 import { hashTag } from "../services/requestContext.js";
+import type { BalanceResult } from "../services/shared/balance.js";
+import { RETRY_AFTER_SEC } from "../services/shared/chain.js";
+import { type ActionError, hasDefaultNextStep, nextStepOf } from "../services/shared/errors.js";
+import { type Resolution, resolutionOptions, tokenLabel } from "../services/shared/resolver.js";
+import { addressAsk } from "../services/shared/sides.js";
+import { pinnedSourceOf } from "../services/shared/sources/index.js";
+import type { EvmStep, NonEvmSourceType } from "../services/shared/sources/types.js";
 import { isHubChain } from "../services/sodax.js";
-import type { BalanceResult } from "../services/swap/balance.js";
 import type { CancelResult } from "../services/swap/cancel.js";
-import { type ActionError, hasDefaultNextStep, nextStepOf } from "../services/swap/errors.js";
-import { DEFAULT_DEADLINE_MINUTES, type SwapQuote, addressAsk } from "../services/swap/quote.js";
-import { type Resolution, resolutionOptions, tokenLabel } from "../services/swap/resolver.js";
-import { RETRY_AFTER_SEC } from "../services/swap/source.js";
-import { pinnedSourceOf } from "../services/swap/sources/index.js";
-import type { EvmStep, NonEvmSourceType } from "../services/swap/sources/types.js";
+import { DEFAULT_DEADLINE_MINUTES, type SwapQuote } from "../services/swap/quote.js";
 import { DEPOSIT_SAFE, DEPOSIT_SAFE_UNALERTED, type TrackOutcome, type TrackResult } from "../services/swap/track.js";
 import {
+  type ActionToolName,
   type CallTool,
   type Confirm,
   type ConfirmSummary,
   type Decision,
   type Exhausted,
   NONE,
-  type SwapToolName,
   callOnce,
   callRepeated,
   choose,
@@ -66,13 +67,13 @@ const withoutTxHash = ({ chain, quoteId, cancelTxHash }: Ref & { cancelTxHash?: 
   ...(quoteId && { quoteId }),
   ...(cancelTxHash && { cancelTxHash }),
 });
-const retryKey = (tool: SwapToolName, ...parts: string[]) => [tool, ...parts].join(":");
+const retryKey = (tool: ActionToolName, ...parts: string[]) => [tool, ...parts].join(":");
 /** One workflow's failures, told apart without writing the caller's arguments back. */
 const argsDigest = (args: Record<string, unknown>) => hashTag(JSON.stringify(args));
 
 /** A found swap's call, repeated while its result asks again, counted per step of that swap. */
 const retrying = (
-  tool: SwapToolName,
+  tool: ActionToolName,
   swap: Ref,
   step: string[],
   bound: { maxAttempts: number; afterSec: number; args?: Record<string, unknown> },
@@ -897,12 +898,12 @@ export function cancelDecision(result: CancelResult): Decision {
 
 /** Which call failed, and the arguments it took. */
 export interface FailureContext {
-  tool: SwapToolName;
+  tool: ActionToolName;
   args: Record<string, unknown>;
 }
 
 /** Track and cancel are called once the user's wallet sent something. */
-const AFTER_SEND: readonly SwapToolName[] = [TRACK, CANCEL, "sodax_bridge_submit_and_track"];
+const AFTER_SEND: readonly ActionToolName[] = [TRACK, CANCEL, "sodax_bridge_submit_and_track"];
 
 export function errorDecision(failure: ActionError, { tool, args }: FailureContext): Decision {
   const sent = AFTER_SEND.includes(tool);

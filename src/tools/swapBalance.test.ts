@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../services/logger.js";
+import { catalogFetch, fixtureText } from "../services/shared/__fixtures__/catalog.js";
+import { clearBalanceCache } from "../services/shared/balance.js";
 import { recipientReady, walletBalance } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
-import { catalogFetch, fixtureText } from "../services/swap/__fixtures__/catalog.js";
-import { clearBalanceCache } from "../services/swap/balance.js";
-import { clearSwapCatalogCache, getSwapCatalog } from "../services/swap/tokens.js";
+import { clearSwapCatalogCache, getSwapCatalog } from "../services/swap/catalog.js";
 import { type ToolOut, callTool } from "./__fixtures__/swapClient.js";
 
 // Unit tests don't reach a chain: balances are scripted per test, by token address.

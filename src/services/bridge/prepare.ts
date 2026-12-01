@@ -7,17 +7,17 @@
 
 import { sameHex as same } from "../../constants.js";
 import type { PartnerFee } from "../partnerFee.js";
+import { type Holding, readBalances } from "../shared/balance.js";
+import { sourceChainFor } from "../shared/chain.js";
+import { checkRecipient } from "../shared/destination.js";
+import { ActionError } from "../shared/errors.js";
+import { checkAddress } from "../shared/resolver.js";
+import { type AddressField, EVM_BURN_ADDRESS, addressesNeeded, resolveSide } from "../shared/sides.js";
+import type { Batch, Step } from "../shared/sources/types.js";
+import { type CatalogToken, nativeToken } from "../shared/tokens.js";
+import { formatUnits, parseUnits } from "../shared/units.js";
 import { bridgeAmounts, isHubChain } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
-import { type Holding, readBalances } from "../swap/balance.js";
-import { checkRecipient } from "../swap/destination.js";
-import { ActionError } from "../swap/errors.js";
-import { type AddressField, EVM_BURN_ADDRESS, addressesNeeded, resolveSide } from "../swap/quote.js";
-import { checkAddress } from "../swap/resolver.js";
-import { sourceChainFor } from "../swap/source.js";
-import type { SwapBatch, SwapStep } from "../swap/sources/types.js";
-import { type SwapsApiToken, nativeToken } from "../swap/tokens.js";
-import { formatUnits, parseUnits } from "../swap/units.js";
 import type { BridgeRequest } from "./bridgeApi.js";
 import { buildEvmBridge, buildNonEvmBridge } from "./build.js";
 import { getBridgeCatalog } from "./catalog.js";
@@ -89,9 +89,9 @@ export interface BridgeQuote {
   /** The sender's balances on the source chain, in token units, when they could be read. */
   balance?: { token: string; native: string };
   warnings: BridgeWarning[];
-  steps: (SwapStep & { bridges?: BridgeStepSummary })[];
+  steps: (Step & { bridges?: BridgeStepSummary })[];
   /** From an EVM spoke with an approve: the approve and the bridge as one EIP-5792 batch, for a wallet that batches. */
-  batch?: SwapBatch;
+  batch?: Batch;
 }
 
 /** What a bridge would do, building and holding nothing: for showing it before the user is ready to sign. */
@@ -250,8 +250,8 @@ export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee)
 /** What the user should hear before signing: a balance short of the amount or of gas, or a token that changes. */
 function bridgeWarnings(
   balance: { token: Holding; native: Holding } | undefined,
-  sent: SwapsApiToken,
-  received: SwapsApiToken,
+  sent: CatalogToken,
+  received: CatalogToken,
   amount: bigint,
 ): BridgeWarning[] {
   const warnings: BridgeWarning[] = [];
@@ -266,6 +266,6 @@ function bridgeWarnings(
   return warnings;
 }
 
-function describe({ chain, token }: { chain: ChainInfo; token: SwapsApiToken }, baseUnits: bigint): Side {
+function describe({ chain, token }: { chain: ChainInfo; token: CatalogToken }, baseUnits: bigint): Side {
   return { chain, symbol: token.symbol, address: token.address, amount: formatUnits(baseUnits, token.decimals) };
 }

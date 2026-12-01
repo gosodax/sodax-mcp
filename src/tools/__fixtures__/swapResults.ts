@@ -1,10 +1,10 @@
 /** Swap tool results as the services return them, for decisions and the reference runtime to be tested on. */
 
+import { ActionError, type ActionErrorCode } from "../../services/shared/errors.js";
 import type { CancelResult } from "../../services/swap/cancel.js";
-import { ActionError, type ActionErrorCode } from "../../services/swap/errors.js";
 import type { SwapQuote } from "../../services/swap/quote.js";
 import type { TrackResult } from "../../services/swap/track.js";
-import type { SwapToolName } from "../nextAction.js";
+import type { ActionToolName } from "../nextAction.js";
 import { cancelDecision, errorDecision, quoteDecision, trackDecision } from "../swapDecisions.js";
 import type { ToolResult } from "./nextActionRuntime.js";
 
@@ -59,7 +59,7 @@ export const cancelled = (state: Record<string, unknown>, swap = ref()): ToolRes
 };
 export const failure = (
   code: ActionErrorCode,
-  tool: SwapToolName,
+  tool: ActionToolName,
   args: Record<string, unknown>,
   details?: Record<string, unknown>,
   retryable?: boolean,

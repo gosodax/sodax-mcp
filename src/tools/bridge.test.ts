@@ -1,6 +1,7 @@
 import { EvmHubProvider } from "@sodax/sdk";
 import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getBridge } from "../services/bridge/store.js";
+import { clearBalanceCache } from "../services/shared/balance.js";
 import {
   approveCalldata,
   bridgeLimit,
@@ -9,7 +10,6 @@ import {
   swapContractFor,
   walletBalance,
 } from "../services/sodax.js";
-import { clearBalanceCache } from "../services/swap/balance.js";
 import { bridgeClient, mcpClient } from "./__fixtures__/swapClient.js";
 
 // The hub reads are scripted; the builds, rebuilds and checks run on the real SDK.

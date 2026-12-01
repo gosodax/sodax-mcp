@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { BRIDGE_HELP } from "../constants.js";
 import type { BridgeTrack } from "../services/bridge/track.js";
-import type { BalanceResult } from "../services/swap/balance.js";
-import { ACTION_ERROR_CODES, ActionError } from "../services/swap/errors.js";
+import type { BalanceResult } from "../services/shared/balance.js";
+import { ACTION_ERROR_CODES, ActionError } from "../services/shared/errors.js";
 import {
   ARBITRUM,
   BASE,
@@ -28,11 +28,11 @@ import {
 import { actionsOf, contractBreaks, unboundedAnswers, unboundedTopCall } from "./__fixtures__/nextActionChecks.js";
 import type { ToolResult } from "./__fixtures__/nextActionRuntime.js";
 import { pairsDecision, prepareDecision, trackDecision } from "./bridgeDecisions.js";
-import type { CallTool, Decision, SwapToolName } from "./nextAction.js";
+import type { ActionToolName, CallTool, Decision } from "./nextAction.js";
 import { balanceDecision, errorDecision } from "./swapDecisions.js";
 
 const TRACK = "sodax_bridge_submit_and_track";
-const TOOLS: SwapToolName[] = ["sodax_bridge_tokens", "sodax_bridge_preview", "sodax_bridge_prepare", TRACK];
+const TOOLS: ActionToolName[] = ["sodax_bridge_tokens", "sodax_bridge_preview", "sodax_bridge_prepare", TRACK];
 const decided = (result: ToolResult) => result as unknown as Decision;
 type Refusal = Extract<BridgeTrack, { status: "not_submitted" }>["reason"];
 const REFUSALS: Record<Refusal, true> = {
@@ -173,7 +173,7 @@ const ALL: [string, Decision][] = [
 ];
 
 // The lookups that advance to another call: a pair to its preview, a chain to its pairs.
-const FORWARD: Record<string, SwapToolName> = { tokens: "sodax_bridge_preview", destinations: "sodax_bridge_tokens" };
+const FORWARD: Record<string, ActionToolName> = { tokens: "sodax_bridge_preview", destinations: "sodax_bridge_tokens" };
 
 describe("every bridge decision", () => {
   it.each(ALL)("%s keeps the contract", (_, decision) => {

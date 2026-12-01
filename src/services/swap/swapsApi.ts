@@ -9,20 +9,13 @@ import { EVM_ADDRESS_PATTERN, EVM_TX_HASH_PATTERN, SODAX_SWAPS_BASE_URL } from "
 import { HttpError, fetchJson, fetchJsonOrNull, routeOf } from "../http.js";
 import { logger, redact } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
-import { ActionError, type ActionErrorCode } from "./errors.js";
+import { ActionError, type ActionErrorCode } from "../shared/errors.js";
+import { type EvmTx, asEvmTx, evmTxSchema, withoutIds } from "../shared/evmTx.js";
 
 const TIMEOUT_MS = 15_000;
 const UINT = /^\d+$/;
 const HEX_DATA = /^0x[0-9a-fA-F]*$/;
 const evmAddress = z.string().regex(EVM_ADDRESS_PATTERN);
-
-const evmTxSchema = z.object({
-  from: evmAddress,
-  to: evmAddress,
-  value: z.string().regex(UINT),
-  data: z.string().regex(HEX_DATA),
-});
-export type EvmTx = z.infer<typeof evmTxSchema>;
 
 // The 14 intent fields `createIntent` takes, and nothing else: track submits the intent back, and
 // the backend refuses unknown keys.
@@ -51,12 +44,6 @@ const builtIntentSchema = z.object({
   relayData: z.object({ address: evmAddress, payload: z.string().regex(HEX_DATA) }),
 });
 export type BuiltIntent = z.infer<typeof builtIntentSchema>;
-
-/** The Swaps API's swap tx, if it's an EVM one. */
-export function asEvmTx(tx: unknown): EvmTx | undefined {
-  const parsed = evmTxSchema.safeParse(tx);
-  return parsed.success ? parsed.data : undefined;
-}
 
 /** The Swaps API's swap tx from an EVM source; any other shape is a swap it built wrong. */
 export function parseEvmTx(tx: unknown): EvmTx {
@@ -333,9 +320,6 @@ const REFUSALS = new Map<number | string, Refusal>([
     },
   ],
 ]);
-
-/** Hex values, and long runs of letters and digits (base58, bech32, NEAR implicit), as in a masked `url.template`. */
-export const withoutIds = (text: string) => text.replace(/0x[0-9a-f]{6,}|\b[a-z0-9]{24,}\b/gi, "*");
 
 // The route as the "Upstream call" record names it, so one query finds both.
 const urlTemplate = (path: string) => routeOf(new URL(`${SODAX_SWAPS_BASE_URL}${path}`).pathname);

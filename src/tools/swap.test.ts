@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { catalogFetch, fixtureCatalog } from "../services/shared/__fixtures__/catalog.js";
+import { resolveToken } from "../services/shared/resolver.js";
 import { clearCache } from "../services/sodaxApi.js";
-import { catalogFetch, fixtureCatalog } from "../services/swap/__fixtures__/catalog.js";
-import { resolveToken } from "../services/swap/resolver.js";
-import { clearSwapCatalogCache } from "../services/swap/tokens.js";
+import { clearSwapCatalogCache } from "../services/swap/catalog.js";
 import { swapClient } from "./__fixtures__/swapClient.js";
 import { resolveNextStep } from "./swapDecisions.js";
 

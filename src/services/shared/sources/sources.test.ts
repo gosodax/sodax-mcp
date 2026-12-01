@@ -3,7 +3,7 @@ import { spokeChainConfig } from "@sodax/types";
 import { beforeAll, describe, expect, it } from "vitest";
 import { type IntentJson, createIntentPayload, initSodax } from "../../sodax.js";
 import fixtures from "../__fixtures__/non-evm-txs.json" with { type: "json" };
-import { committedPayload } from "../source.js";
+import { committedPayload } from "../chain.js";
 import { checkDeposit, depositMessages, holdsCancel } from "../sourceTx.js";
 import { assetManagerSender, pinnedSourceOf } from "./index.js";
 import { injectiveEvidence } from "./injective.js";
