@@ -30,7 +30,7 @@ export type FollowState =
       arrival: Arrival;
       hubTxHash?: string;
       fillTxHash?: string;
-      /** The transaction on the destination chain, once `arrival` is confirmed there. */
+      /** The transaction on the destination chain: the arrival once `confirmed`, else the one to look up there. */
       dstTxHash?: string;
       /** With `final_hop`, while a later call can still confirm the arrival. */
       retryAfterSec?: number;

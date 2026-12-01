@@ -95,7 +95,8 @@ describe("trackSwap", () => {
     expect(await track(id)).toMatchObject({ status: "in_progress", stage: "posted_execution", hubTxHash: HUB_TX });
     expect(getSubmitTxStatus).toHaveBeenCalledWith(TX, "0xa4b1.arbitrum");
     expect(submitTx).not.toHaveBeenCalled();
-    expect(checkSent).not.toHaveBeenCalled();
+    // The row doesn't say whose it is yet: the deposit's own message does, by the quote's relay payload.
+    expect(checkSent).toHaveBeenCalledExactlyOnceWith(expect.anything(), TX, "swap", FROM_SPOKE.relayData.payload);
   });
 
   it("answers not_found for a quote that isn't here, reading and submitting nothing", async () => {
@@ -225,7 +226,7 @@ describe("trackSwap", () => {
     vi.mocked(getSubmitTxStatus).mockResolvedValue(other);
     await expect(track(id)).rejects.toMatchObject({
       code: "INVALID_TX_HASH",
-      details: { field: "txHash", reason: "other_swap" },
+      details: { field: "txHash", reason: "other" },
     });
     const own = { status: "relayed", result: { dstIntentTxHash: HUB_TX, intent_hash: intentHash(FROM_SPOKE.intent) } };
     vi.mocked(getSubmitTxStatus).mockResolvedValue(own);

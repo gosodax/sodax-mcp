@@ -86,6 +86,30 @@ describe("checkSent", () => {
     expect(await checkSent(SONIC, TX, "bridge")).toBe("no_log");
   });
 
+  describe("with what this record's own transaction must carry", () => {
+    const withData = (address: string, topic: string, data: string): EvmReceipt => ({
+      reverted: false,
+      logs: [{ address, topics: [topic], data }],
+    });
+    const PAYLOAD = "0xAbCd1234";
+
+    it("tells this record's deposit or cancel from another one's on a spoke", async () => {
+      vi.mocked(getEvmReceipt).mockResolvedValue(withData(connection, MESSAGE_TOPIC, "0x00ffabcd123400"));
+      expect(await checkSent(ARBITRUM, TX, "swap", PAYLOAD)).toBe("ok");
+      expect(await checkSent(ARBITRUM, TX, "cancel", "0xdeadbeef")).toBe("other");
+      // Carried by another contract's log, it proves nothing.
+      vi.mocked(getEvmReceipt).mockResolvedValue(withData(OTHER, MESSAGE_TOPIC, "0x00ffabcd123400"));
+      expect(await checkSent(ARBITRUM, TX, "swap", PAYLOAD)).toBe("no_log");
+    });
+
+    it("tells this intent's swap or cancel from another's on the hub", async () => {
+      const hash = `0x${"e".repeat(64)}`;
+      vi.mocked(getEvmReceipt).mockResolvedValue(withData(SONIC.swapContract, INTENT_CANCELLED_TOPIC, hash));
+      expect(await checkSent(SONIC, TX, "cancel", hash)).toBe("ok");
+      expect(await checkSent(SONIC, TX, "cancel", `0x${"f".repeat(64)}`)).toBe("other");
+    });
+  });
+
   it("fails as CHAIN_UNAVAILABLE when the chain can't be read", async () => {
     vi.mocked(getEvmReceipt).mockRejectedValue(new Error("rpc https://secret"));
     await expect(checkSent(ARBITRUM, TX, "swap")).rejects.toMatchObject({ code: "CHAIN_UNAVAILABLE" });

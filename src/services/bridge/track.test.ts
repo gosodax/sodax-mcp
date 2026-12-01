@@ -59,7 +59,7 @@ describe("trackBridge", () => {
     expect(result).toMatchObject({ status: "pending", reason: "submitted", txHash: TX, bridgeId: id });
     expect(result.chain?.key).toBe("0xa4b1.arbitrum");
     expect(result.toChain?.key).toBe("0x2105.base");
-    expect(checkSent).toHaveBeenCalledWith(expect.anything(), TX, "bridge");
+    expect(checkSent).toHaveBeenCalledWith(expect.anything(), TX, "bridge", RELAY_DATA.payload);
     expect(submitBridgeTx).toHaveBeenCalledExactlyOnceWith({
       txHash: TX,
       srcChainKey: "0xa4b1.arbitrum",

@@ -17,7 +17,7 @@ import type {
   CreateBridgeIntentResponseV2,
 } from "@sodax/types";
 import { z } from "zod";
-import { EVM_ADDRESS_PATTERN, EVM_TX_HASH_PATTERN, SODAX_BRIDGE_BASE_URL } from "../../constants.js";
+import { EVM_ADDRESS_PATTERN, SODAX_BRIDGE_BASE_URL } from "../../constants.js";
 import { HttpError, fetchJson, fetchJsonOrNull, routeOf } from "../http.js";
 import { logger, redact } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
@@ -54,11 +54,11 @@ const submitSchema = accepting<BridgeSubmitTxResponseV2>()(
   z.object({ success: z.boolean(), data: z.object({ status: z.enum(["inserted", "duplicate"]) }).optional() }),
 );
 
-// Only what tracking acts on: `userMessage` and `failureReason` are upstream text and stay out. A hash that doesn't
-// look like one is dropped, not passed on.
 // A transaction hash as any chain spells it: never free text.
 const DELIVERY_TX_HASH = /^[A-Za-z0-9:_-]{1,128}$/;
 
+// Only what tracking acts on: `userMessage` and `failureReason` are upstream text and stay out. A hash that doesn't
+// look like one is dropped, not passed on.
 const statusSchema = accepting<BridgeSubmitTxStatusResponseV2>()(
   z.object({
     success: z.boolean(),

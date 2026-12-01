@@ -33,6 +33,10 @@ export interface Followed<T extends StoredRecord, Row> {
   submit(sent: Sent<T>): Promise<void>;
   /** A way on after submit-tx refused the transaction for good, if the product has one. */
   refused?(sent: Sent<T>, now: number): Promise<FollowState | undefined>;
+  /** Hex this record's own transaction must carry in its log on an EVM chain (`checkSent`), where there is such a thing. */
+  mark?(sent: Sent<T>): string | undefined;
+  /** Whether the row is this record's, where the row itself says: the service keys a row on its transaction alone. */
+  belongs?(sent: Sent<T>, row: Row): boolean | undefined;
   /** The state the row says; it may ask the service one thing more (a filled swap's arrival). */
   toState(sent: Sent<T>, row: Row, now: number): FollowState | Promise<FollowState>;
   /** Epoch ms past which one still waiting is a person's to look at. */
@@ -56,6 +60,7 @@ const inFlight = new Map<string, Promise<unknown>>();
 export function clearSubmitMemo(): void {
   submitted.clear();
   unseenSince.clear();
+  verified.clear();
 }
 
 /**
@@ -97,32 +102,43 @@ const isRefusal = (error: unknown): error is ActionError =>
   error instanceof ActionError && !error.retryable && error.code !== "API_KEY_REQUIRED";
 
 /** Past a send, never "get a new key": only the key that prepared the record can track it. */
-function afterSend(error: unknown, product: Product): unknown {
+export function afterSend(error: unknown, product: Product): unknown {
   if (!(error instanceof ActionError) || error.code !== "API_KEY_REQUIRED") return error;
   return new ActionError("UPSTREAM_UNAVAILABLE", `The ${product} service refused this server's request for now.`, {
     details: { retryAfterSec: 60 },
   });
 }
 
-/** An EVM transaction that can't be the one to submit: the right hash is asked for. */
-function wrongTx(product: Product, chain: string, reason: "reverted" | "no_log" | "unseen"): ActionError {
+/**
+ * A transaction that can't be the one to submit: the right hash is asked for. What the user must not do comes from the
+ * decision, which knows a send came before (`errorDecision`).
+ */
+function wrongTx(product: Product, chain: string, reason: "reverted" | "no_log" | "unseen" | "other"): ActionError {
   const ask = `ask the user for the hash of the ${product} transaction their wallet sent on ${chain} (not the approve's; from a batch, the transaction hash wallet_getCallsStatus reports, not the batch id), and call again with it`;
+  const id = product === "bridge" ? "bridgeId" : "quoteId";
   const [message, nextStep] = {
     reverted: [
       `That transaction failed on ${chain}.`,
-      `If it is the ${product}'s transaction, nothing left the wallet but gas: tell the user, who can prepare a new ${product}. If it isn't, ${ask}.`,
+      `A transaction that failed moved nothing. Ask the user whether their wallet shows another transaction for this ${product} (a retry, or the ${product} step after an approve): if it does, call again with that one's hash. Only if the wallet shows no other may they prepare a new ${product}.`,
     ],
     no_log: [
       `That transaction on ${chain} isn't a SODAX ${product}.`,
-      `It succeeded but sent nothing to SODAX: ${ask}. The user must not send the ${product} again.`,
+      `It succeeded but sent nothing to SODAX: ${ask}.`,
     ],
     unseen: [
       `${chain}'s node doesn't have that transaction.`,
-      `Check that it is a transaction hash on ${chain}: ${ask}. Only if the wallet shows it was never sent was nothing sent; otherwise the user must not send the ${product} again.`,
+      `Check that it is a transaction hash on ${chain}: ${ask}. Only if the wallet shows it was never sent was nothing sent.`,
+    ],
+    other: [
+      `That transaction on ${chain} is another ${product}'s, not this ${id}'s.`,
+      `Either the hash or the ${id} is of another ${product}: ${ask}, or with the ${id} that transaction was prepared under.`,
     ],
   }[reason];
   return new ActionError("INVALID_TX_HASH", message, { nextStep, details: { field: "txHash", reason } });
 }
+
+// Transactions whose own log was read as this record's: not read again for an hour.
+const verified = new TtlCache(60 * 60 * 1000, 10_000);
 
 export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, sent: Sent<T>): Promise<FollowState> {
   const { record, source, txHash } = sent;
@@ -137,13 +153,25 @@ export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, 
     isWaiting(state) && !("stage" in state && state.stage === "cancelling") && now >= of.waitUntil(record, since)
       ? { status: "needs_support", reason: "stalled", alerted: false }
       : state;
-  if (row) return bounded(await of.toState(sent, row, now));
+  const memo = `${callerKeyHash()}:${record.id}:${source.chain.key}:${txHash}`;
+  const mark = of.mark?.(sent);
+  if (row) {
+    // The service keys a row on its transaction alone: whether it is this record's comes from the row where it says,
+    // else from the transaction's own log on an EVM chain, read once. Elsewhere only the service can tell.
+    const belongs = of.belongs?.(sent, row);
+    if (belongs === false) throw wrongTx(product, source.chain.name, "other");
+    if (belongs === undefined && mark && !verified.get<true>(memo)) {
+      const onChain = await checkSent(source, txHash, product, mark);
+      if (onChain === "other") throw wrongTx(product, source.chain.name, "other");
+      if (onChain === "ok") verified.set(memo, true);
+    }
+    return bounded(await of.toState(sent, row, now));
+  }
 
-  const memo = `${callerKeyHash()}:${source.chain.key}:${txHash}`;
   const queued: FollowState = { status: "pending", reason: "submitted", retryAfterSec: RETRY_AFTER_SEC };
   if (submitted.get<true>(memo)) return bounded(queued);
 
-  const onChain = await checkSent(source, txHash, product);
+  const onChain = await checkSent(source, txHash, product, mark);
   if (onChain === "not_mined")
     return bounded({ status: "pending", reason: "not_mined", retryAfterSec: RETRY_AFTER_SEC });
   if (onChain === "unseen") {
@@ -170,5 +198,6 @@ export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, 
     return { status: "needs_support", reason: differently ? "submitted_differently" : "submit_refused", alerted };
   }
   submitted.set(memo, true);
+  verified.set(memo, true);
   return queued;
 }

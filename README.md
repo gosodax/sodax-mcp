@@ -159,8 +159,10 @@ every transaction; the server never signs.
    Follow each result's `nextAction` (see [Next actions](#next-actions)) until it's `terminal`. Only the API key that
    prepared a quote can track it. Before submitting, a transaction from an EVM chain is read once: one that reverted,
    or that logged nothing a swap logs (an approve's hash, say), is refused with `INVALID_TX_HASH` and an ask for the
-   right hash, and one not mined yet is `pending`. Whether a transaction is the quote's deposit is the swap service's
-   to check; a transaction from a non-EVM chain is submitted as it is. The server bounds every wait by its own clock:
+   right hash, and one not mined yet is `pending`. Its own log must also carry what this quote's swap carries (the
+   quote's relay payload in the spoke's message, the intent's hash on Sonic): another swap's transaction is refused
+   the same way, as is a row the swap service followed for another intent. Nothing is decoded, and a transaction
+   from a non-EVM chain is submitted as it is: there only the swap service can tell whose it is. The server bounds every wait by its own clock:
    a swap still waiting 30 minutes past its deadline is `needs_support`. A deposit the swap service refuses past its
    deadline is relayed to the hub once, where the expired intent it creates is refunded (`failed`, `returning`); from
    Sonic the intent is on the hub already and is refunded without a relay. To another chain than Sonic, a filled
@@ -171,8 +173,10 @@ every transaction; the server never signs.
    Sonic it runs on the hub and needs none. The answer is then the swap service's: `cancelled` once it shows the swap
    cancelled, `cancelling` until then, and `cancel_unconfirmed` ten minutes on, when `sodax_get_balance` on the
    source address shows whether the funds came back. One cancel is taken per swap: once its hash was given, no other
-   is built. `not_cancellable` says why there is nothing to cancel (`not_submitted`, `not_on_hub_yet`, `solved`,
-   `cancelled`, `refunding`).
+   is built. A cancel sent from an EVM chain must carry this swap's cancel (its call in the spoke's message, the
+   intent's hash on Sonic); the swap's own transaction is refused as its cancel. `not_cancellable` says why there is
+   nothing to cancel (`not_submitted`, `not_on_hub_yet`, `solved`, `cancelled`, `refunding`, or `too_late`: 30
+   minutes past the deadline, when this server stops following the swap).
 
 `sodax_get_balance` reads a wallet's balance when the user isn't sure they hold enough (neither price nor prepare checks), and
 `sodax_resolve_token` looks a token up when another swap tool returns `UNKNOWN_TOKEN`. Swaps start on Sonic (the hub),

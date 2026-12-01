@@ -90,7 +90,9 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
       const onItsWay =
         what === "swap"
           ? `The swap is filled, and ${amount} is on its way to the recipient on ${to}`
-          : `The SODAX hub ran the bridge${result.hubTxHash ? ` (hub transaction ${result.hubTxHash})` : ""}, and the tokens are on their way to the recipient on ${to}`;
+          : result.dstTxHash
+            ? `The bridge was sent on to ${to} (transaction ${result.dstTxHash} there), where the tokens are on their way to the recipient`
+            : `The SODAX hub ran the bridge${result.hubTxHash ? ` (hub transaction ${result.hubTxHash})` : ""}, and the tokens are on their way to the recipient on ${to}`;
       if (result.retryAfterSec !== undefined) {
         return ongoing(
           `${onItsWay}; ${again(result.retryAfterSec)} to confirm they arrived. ${noResend}`,

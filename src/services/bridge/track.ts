@@ -45,6 +45,8 @@ const BRIDGE: Followed<BridgeRecord, BridgeTxStatus> = {
       "Submitted a bridge deposit",
     );
   },
+  // From a spoke the deposit's message carries the build's relay payload; from Sonic nothing names the build.
+  mark: ({ record, source }) => (source.kind === "spoke" ? record.relayData.payload : undefined),
   toState: ({ record }, row) => bridgeState(record, row),
   waitUntil: (_record, trackedSince) => trackedSince + BRIDGE_WAIT_MS,
 };

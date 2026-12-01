@@ -24,21 +24,39 @@ export type SentTx =
   | "unseen"
   | "reverted"
   /** Mined and succeeded, without the log its kind sends: another transaction's hash, an approve's for one. */
-  | "no_log";
+  | "no_log"
+  /** A SODAX transaction of its kind, but not the one named: its log doesn't carry what this one's must. */
+  | "other";
 
-/** `ok` for any chain family but EVM: only the backend checks those. */
-export async function checkSent(source: Source, txHash: string, kind: "swap" | "bridge" | "cancel"): Promise<SentTx> {
+/**
+ * `ok` for any chain family but EVM: only the backend checks those. `mark` is hex the transaction's own log must
+ * carry, whole: a deposit's relay payload or a cancel's call in its `Message`, an intent's hash in the intents
+ * contract's log. Nothing is decoded: those bytes sit in the log's data as they are.
+ */
+export async function checkSent(
+  source: Source,
+  txHash: string,
+  kind: "swap" | "bridge" | "cancel",
+  mark?: string,
+): Promise<SentTx> {
   if (source.adapter.family !== "EVM") return "ok";
   const { key } = source.chain;
   const receipt = await chainRead(source.chain, () => getEvmReceipt(key, txHash));
   if (!receipt) return (await chainRead(source.chain, () => isTxKnown(key, txHash))) ? "not_mined" : "unseen";
   if (receipt.reverted) return "reverted";
-  const logged = (topic: string, emitter?: string) =>
-    receipt.logs.some(log => same(log.topics[0] ?? "", topic) && (emitter === undefined || same(log.address, emitter)));
+  const carried = mark?.replace(/^0x/, "").toLowerCase();
+  /** Whether a log of that topic (from that emitter) is there, and whether one of them carries the mark. */
+  const logged = (topic: string, emitter?: string): SentTx => {
+    const logs = receipt.logs.filter(
+      log => same(log.topics[0] ?? "", topic) && (emitter === undefined || same(log.address, emitter)),
+    );
+    if (logs.length === 0) return "no_log";
+    return !carried || logs.some(log => log.data.toLowerCase().includes(carried)) ? "ok" : "other";
+  };
   // A spoke sends everything to the hub through its connection: a deposit and a cancel alike.
-  if (source.kind === "spoke") return logged(MESSAGE_TOPIC, source.connection) ? "ok" : "no_log";
+  if (source.kind === "spoke") return logged(MESSAGE_TOPIC, source.connection);
   // On the hub a swap creates its intent and a cancel cancels it there; a bridge sends the tokens on through the hub's
   // connection, which the SDK's config doesn't name, so any `Message` counts.
-  if (kind === "bridge") return logged(MESSAGE_TOPIC) ? "ok" : "no_log";
-  return logged(kind === "swap" ? INTENT_CREATED_TOPIC : INTENT_CANCELLED_TOPIC, source.swapContract) ? "ok" : "no_log";
+  if (kind === "bridge") return logged(MESSAGE_TOPIC);
+  return logged(kind === "swap" ? INTENT_CREATED_TOPIC : INTENT_CANCELLED_TOPIC, source.swapContract);
 }

@@ -7,14 +7,14 @@
 
 import { sourceTxHash } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
-import { stillAwaited } from "../shared/follow.js";
+import { afterSend, stillAwaited } from "../shared/follow.js";
 import { checkSent } from "../shared/sentTx.js";
 import type { CancelStep, Source } from "../shared/sources/types.js";
 import { RETRY_AFTER_SEC } from "../shared/states.js";
 import { cancelPayload, intentHash } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { type SwapRecord, sourceOf, swapRecord, swapRecords } from "./records.js";
-import { type NotCancellable, cancelWaited, whyNotCancellable } from "./status.js";
+import { type NotCancellable, cancelWaited, followedUntil, rowIsOf, whyNotCancellable } from "./status.js";
 import { type SubmitTxStatus, getSubmitTxStatus, relaySpokeTx } from "./swapsApi.js";
 
 export type CancelState =
@@ -40,7 +40,7 @@ function wrongCancel(chain: string, reason: "reverted" | "no_log" | "unseen" | "
       "Nothing was cancelled, only gas was spent: call sodax_swap_cancel again without cancelTxHash for a new cancel to send.",
     ],
     no_log: [
-      `That transaction on ${chain} isn't a SODAX cancel.`,
+      `That transaction on ${chain} isn't this swap's cancel.`,
       "Ask the user for the hash of the cancel transaction their wallet sent, and call again with it as cancelTxHash.",
     ],
     unseen: [
@@ -54,6 +54,14 @@ function wrongCancel(chain: string, reason: "reverted" | "no_log" | "unseen" | "
   }[reason];
   return new ActionError("INVALID_TX_HASH", message, { nextStep, details: { field: "cancelTxHash", reason } });
 }
+
+/** A row the swap service followed for another intent: this quote's swap is another transaction. */
+const otherSwap = (chain: string) =>
+  new ActionError("INVALID_TX_HASH", `That transaction on ${chain} is another swap's, not this quoteId's.`, {
+    nextStep:
+      "Either the hash or the quoteId is of another swap: ask the user for the hash of the swap they want cancelled and the quoteId it was prepared under, and call again with both.",
+    details: { field: "txHash", reason: "other" },
+  });
 
 /** What the swap service says of a swap whose cancel was sent: the row's own end first, as track reads it. */
 function afterCancel(record: SwapRecord, row: SubmitTxStatus | null, now: number): CancelState {
@@ -71,21 +79,30 @@ function afterCancel(record: SwapRecord, row: SubmitTxStatus | null, now: number
  * mined yet is `waiting`: nothing is kept until it ran, so a hash that never lands doesn't stand in the way of another.
  */
 async function takeCancel(record: SwapRecord, source: Source, cancelTxHash: string): Promise<SwapRecord | "waiting"> {
-  const sent = await checkSent(source, cancelTxHash, "cancel");
+  const payload = cancelPayload(record.intent);
+  if (!payload)
+    throw new ActionError("INTERNAL", "Couldn't work out the cancel this swap needs.", { retryable: false });
+  // This intent's cancel: its call in the spoke's message, its hash in the hub's log.
+  const sent = await checkSent(
+    source,
+    cancelTxHash,
+    "cancel",
+    source.kind === "spoke" ? payload : intentHash(record.intent),
+  );
   if (sent === "not_mined") return "waiting";
   // A hash its node doesn't know is waited for as a swap's is, then asked for again: it may never have been sent.
   if (sent === "unseen") {
     if (stillAwaited(source, cancelTxHash, Date.now())) return "waiting";
     throw wrongCancel(source.chain.name, "unseen");
   }
-  if (sent !== "ok") throw wrongCancel(source.chain.name, sent);
+  if (sent !== "ok") throw wrongCancel(source.chain.name, sent === "other" ? "no_log" : sent);
   // On the hub the cancel ran where the intent is; from a spoke the relay carries it there.
   if (source.kind === "spoke") {
-    const payload = cancelPayload(record.intent);
-    if (!payload)
-      throw new ActionError("INTERNAL", "Couldn't work out the cancel this swap needs.", { retryable: false });
     const data = source.adapter.commitsHash ? { address: record.intent.creator, payload } : undefined;
-    if (!(await relaySpokeTx(record.intent.srcChain, cancelTxHash, data))) {
+    const relayed = await relaySpokeTx(record.intent.srcChain, cancelTxHash, data).catch(error => {
+      throw afterSend(error, "swap");
+    });
+    if (!relayed) {
       throw new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX relay didn't take the cancel.");
     }
   }
@@ -99,7 +116,11 @@ export async function cancelSwap(input: CancelInput): Promise<CancelResult> {
   const source = sourceOf(found);
   const txHash = sourceTxHash(source, input.txHash, "swap");
   const base = { txHash, quoteId, chain: source.chain, intentHash: intentHash(found.intent) };
-  const row = await getSubmitTxStatus(txHash, source.chain.key);
+  // Past the swap's send, a key refusal is retried: only this key can use the quote.
+  const row = await getSubmitTxStatus(txHash, source.chain.key).catch(error => {
+    throw afterSend(error, "swap");
+  });
+  if (row && rowIsOf(found, row) === false) throw otherSwap(source.chain.name);
   let record = found;
   if (input.cancelTxHash && !found.cancelTxHash) {
     const cancelTxHash = sourceTxHash(source, input.cancelTxHash, "swap", "cancelTxHash");
@@ -110,7 +131,11 @@ export async function cancelSwap(input: CancelInput): Promise<CancelResult> {
     record = taken;
   }
   if (record.cancelTxHash) return { ...base, ...afterCancel(record, row, Date.now()) };
-  const reason = whyNotCancellable(row);
+  // Past the time a swap is followed, a cancel taken now would outlive the quote it is kept on.
+  const reason = whyNotCancellable(row) ?? (Date.now() >= followedUntil(record) ? "too_late" : undefined);
   if (reason) return { ...base, status: "not_cancellable", reason };
-  return { ...base, status: "ready", steps: [await source.adapter.cancelStep(source, record.intent)] };
+  const step = await source.adapter.cancelStep(source, record.intent).catch(error => {
+    throw afterSend(error, "swap");
+  });
+  return { ...base, status: "ready", steps: [step] };
 }

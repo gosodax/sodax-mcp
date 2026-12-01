@@ -1,8 +1,8 @@
 /** A swap's state from the record kept at prepare and the swap service's row for its transaction. Pure. */
 
-import { EVM_TX_HASH_PATTERN } from "../../constants.js";
+import { EVM_TX_HASH_PATTERN, sameHex as same } from "../../constants.js";
 import { type FollowState, RETRY_AFTER_SEC } from "../shared/states.js";
-import { isHubChain } from "../sodax.js";
+import { intentHash, isHubChain } from "../sodax.js";
 import type { SwapRecord } from "./records.js";
 import type { SubmitTxStatus } from "./swapsApi.js";
 
@@ -17,7 +17,7 @@ export const SWAP_KEEP_MS = SWAP_GRACE_MS + CANCEL_WAIT_MS;
 
 export const deadlineMs = (record: Pick<SwapRecord, "intent">) => Number(record.intent.deadline) * 1000;
 
-export type NotCancellable = "not_submitted" | "solved" | "cancelled" | "refunding" | "not_on_hub_yet";
+export type NotCancellable = "not_submitted" | "solved" | "cancelled" | "refunding" | "not_on_hub_yet" | "too_late";
 
 /**
  * Why a submitted swap can't be cancelled, or `undefined` if it can: only an intent on the hub that isn't solved,
@@ -29,6 +29,15 @@ export function whyNotCancellable(row: SubmitTxStatus | null): NotCancellable | 
   if (row.intentCancelled) return "cancelled";
   if (row.relayedForRefundAt) return "refunding";
   return row.result?.dstIntentTxHash ? undefined : "not_on_hub_yet";
+}
+
+/**
+ * Whether a row is this quote's, where the row says: the service keys a row on its transaction alone, and stamps the
+ * intent it followed once it posts the swap. `undefined` before that.
+ */
+export function rowIsOf(record: Pick<SwapRecord, "intent">, row: SubmitTxStatus): boolean | undefined {
+  const followed = row.result?.intent_hash;
+  return followed === undefined ? undefined : same(followed, intentHash(record.intent));
 }
 
 /** Whether a sent cancel is still worth waiting for: past it, a person looks. */
@@ -66,7 +75,10 @@ export function swapState(record: SwapRecord, row: SubmitTxStatus, now: number):
   }
   switch (row.status) {
     case "failed":
-      if (whyNotCancellable(row) === undefined) return { status: "failed", funds: "cancel_to_recover" };
+      // A cancel is offered while this server can still wait for it: past that the quote is about to go.
+      if (whyNotCancellable(row) === undefined && now < followedUntil(record)) {
+        return { status: "failed", funds: "cancel_to_recover" };
+      }
       return { status: "needs_support", reason: row.abandonedAt ? "abandoned" : "failed", alerted: false };
     case "pending":
       return { status: "pending", reason: "queued", retryAfterSec: RETRY_AFTER_SEC };

@@ -376,6 +376,10 @@ const NOT_CANCELLABLE: Record<Exclude<NotCancellable, "not_submitted" | "not_on_
   solved: ["The swap is already filled, so there's nothing to cancel.", "succeeded"],
   cancelled: ["The swap is already cancelled: its funds are returned to the user's source address.", "cancelled"],
   refunding: ["The swap is already being refunded to the user's source address, so no cancel is needed.", "refunding"],
+  too_late: [
+    `This server no longer follows this swap, so it can't take a cancel for it. Its funds aren't lost: tell the user to give the swap's transaction hash and this result's requestId to ${SODAX_HELP_DESK}.`,
+    "held",
+  ],
 };
 
 export function cancelDecision(result: CancelResult): Decision {

@@ -72,7 +72,7 @@ afterEach(() => vi.useRealTimers());
 describe("follow", () => {
   it("submits a transaction the backend doesn't have, once it looks sent", async () => {
     expect(await run()).toEqual({ status: "pending", reason: "submitted", retryAfterSec: 15 });
-    expect(checkSent).toHaveBeenCalledWith(SOURCE, TX, "swap");
+    expect(checkSent).toHaveBeenCalledWith(SOURCE, TX, "swap", undefined);
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
@@ -117,12 +117,41 @@ describe("follow", () => {
     expect(await run(`0x${"b".repeat(64)}`)).toMatchObject({ status: "pending", reason: "not_mined" });
   });
 
-  it.each(["reverted", "no_log"] as const)("refuses a %s transaction before any submit", async sent => {
+  it.each(["reverted", "no_log", "other"] as const)("refuses a %s transaction before any submit", async sent => {
     vi.mocked(checkSent).mockResolvedValue(sent);
     const error = await refusal(run());
     expect(error).toMatchObject({ code: "INVALID_TX_HASH", details: { field: "txHash", reason: sent } });
-    expect(error.nextStep).toContain("ask the user for the hash of the swap transaction");
+    expect(error.nextStep).toMatch(/hash/);
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  describe("with a row the service keys on the transaction alone", () => {
+    const relaying: FollowState = { status: "in_progress", stage: "relaying", retryAfterSec: 15 };
+    const marked: Followed<StoredRecord, Row> = { ...OF, mark: () => "0xabcd" };
+    const tracked = async (of = marked) => {
+      const record = (await asKey(() => records.get(kept.id))) as StoredRecord;
+      return asKey(() => follow(of, { record, source: SOURCE, txHash: TX }));
+    };
+    beforeEach(() => status.mockResolvedValue({ state: relaying }));
+
+    it("reads the transaction's own log once to tell it is this record's", async () => {
+      expect(await tracked()).toEqual(relaying);
+      expect(await tracked()).toEqual(relaying);
+      expect(checkSent).toHaveBeenCalledExactlyOnceWith(SOURCE, TX, "swap", "0xabcd");
+    });
+
+    it("refuses a row whose transaction carries another record's mark", async () => {
+      vi.mocked(checkSent).mockResolvedValue("other");
+      await expect(tracked()).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { reason: "other" } });
+    });
+
+    it("takes the row's own word where it says whose it is, and reads no chain", async () => {
+      expect(await tracked({ ...marked, belongs: () => true })).toEqual(relaying);
+      await expect(tracked({ ...marked, belongs: () => false })).rejects.toMatchObject({
+        details: { reason: "other" },
+      });
+      expect(checkSent).not.toHaveBeenCalled();
+    });
   });
 
   it("hands a refused submit to a person, with an alert", async () => {

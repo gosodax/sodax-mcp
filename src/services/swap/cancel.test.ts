@@ -5,6 +5,7 @@ import { ActionError } from "../shared/errors.js";
 import { clearSubmitMemo } from "../shared/follow.js";
 import { MemoryRecordBackend } from "../shared/recordStore.js";
 import { checkSent } from "../shared/sentTx.js";
+import { cancelPayload } from "../sodax.js";
 import { initSodax } from "../sodax.js";
 import { cancelSwap } from "./cancel.js";
 import { swapRecords } from "./records.js";
@@ -84,6 +85,31 @@ describe("cancelSwap", () => {
     expect(buildCancel).not.toHaveBeenCalled();
   });
 
+  it("refuses a row the swap service followed for another intent: the hash or the quoteId is another swap's", async () => {
+    const { id } = await prepare();
+    vi.mocked(getSubmitTxStatus).mockResolvedValue({
+      status: "failed",
+      result: { dstIntentTxHash: HUB_TX, intent_hash: `0x${"e".repeat(64)}` },
+    });
+    await expect(cancel(id)).rejects.toMatchObject({
+      code: "INVALID_TX_HASH",
+      details: { field: "txHash", reason: "other" },
+    });
+    expect(buildCancel).not.toHaveBeenCalled();
+  });
+
+  it("builds no cancel once the swap is no longer followed: the quote wouldn't outlive the wait for it", async () => {
+    const { id } = await prepare(FROM_HUB);
+    vi.setSystemTime(Number(FROM_HUB.intent.deadline) * 1000 + 30 * 60_000);
+    expect(await cancel(id)).toMatchObject({ status: "not_cancellable", reason: "too_late" });
+  });
+
+  it("retries a key refusal past the swap's send instead of asking for another key", async () => {
+    const { id } = await prepare();
+    vi.mocked(getSubmitTxStatus).mockRejectedValue(new ActionError("API_KEY_REQUIRED", "key"));
+    await expect(cancel(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE", retryable: true });
+  });
+
   it("refuses a cancel the swap service built for anything but the quote's intent", async () => {
     const { id } = await prepare();
     vi.mocked(buildCancel).mockResolvedValue({
@@ -108,7 +134,7 @@ describe("cancelSwap", () => {
     it("relays a spoke's cancel once, keeps it, and reports it on its way", async () => {
       const { id } = await prepare();
       expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
-      expect(checkSent).toHaveBeenCalledWith(expect.anything(), CANCEL_TX, "cancel");
+      expect(checkSent).toHaveBeenCalledWith(expect.anything(), CANCEL_TX, "cancel", cancelPayload(FROM_SPOKE.intent));
       expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(FROM_SPOKE.intent.srcChain, CANCEL_TX, undefined);
       expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling" });
       expect(await cancel(id)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
