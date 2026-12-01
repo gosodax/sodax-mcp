@@ -502,7 +502,7 @@ export function createHttpApp(swapToolsEnabled: boolean, bridgeToolsEnabled = fa
   const sseLimiter = new SseSessionLimiter();
   openSseSessions = () => sseLimiter.sessions;
   // context: from GET /sse (tool set, partner fee); each POST /messages runs with its own key only.
-  // swap: whether the session serves the swap tools, which a key the keyset fails loses mid-session.
+  // keyed: the keyed toolsets the session serves; once the keyset fails its key for any of them, its messages are refused.
   const sseSessions = new Map<
     string,
     {

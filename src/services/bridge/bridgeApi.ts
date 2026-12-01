@@ -17,7 +17,7 @@ import type {
   CreateBridgeIntentResponseV2,
 } from "@sodax/types";
 import { z } from "zod";
-import { ANY_TX_HASH_PATTERN, EVM_ADDRESS_PATTERN, SODAX_BRIDGE_BASE_URL } from "../../constants.js";
+import { EVM_ADDRESS_PATTERN, EVM_TX_HASH_PATTERN, SODAX_BRIDGE_BASE_URL } from "../../constants.js";
 import { HttpError, fetchJson, fetchJsonOrNull, routeOf } from "../http.js";
 import { logger, redact } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
@@ -63,9 +63,9 @@ const statusSchema = accepting<BridgeSubmitTxStatusResponseV2>()(
       status: z.string().max(64),
       failedAtStep: z.string().max(64).optional(),
       abandonedAt: z.string().max(64).optional(),
-      // The hub tx from a spoke, the destination chain's own tx from Sonic: any chain's hash format.
+      // The hub tx from a spoke, read only then (from Sonic the user's own tx is the hub tx).
       result: z
-        .object({ dstIntentTxHash: z.string().regex(ANY_TX_HASH_PATTERN).optional().catch(undefined) })
+        .object({ dstIntentTxHash: z.string().regex(EVM_TX_HASH_PATTERN).optional().catch(undefined) })
         .optional(),
     }),
   }),

@@ -14,7 +14,6 @@ import {
   clearQuoteCache,
   closeQuoteStore,
   getCachedQuote,
-  holdQuote,
   markHubOutcome,
   markRelayedForRefund,
   markSubmitFailed,
@@ -438,58 +437,20 @@ describe.each(STORES)("quoteCache in $kind", ({ open }) => {
     ]);
   }, 60_000);
 
-  it("makes a key with 1,000 open quotes wait until one passes its sign-by untracked, never dropping another's", async () => {
+  it("makes a key with 1,000 open quotes wait until one leaves the store, never dropping another key's", async () => {
     const other = await quoteDue(15, "b".repeat(64));
-    // Each a moment younger than the one before, so the one that frees first is known: the held one, unless held.
-    const tracked = await quoteDue(15);
-    vi.setSystemTime(NOW + 1);
-    const untracked = await quoteDue(15);
-    vi.setSystemTime(NOW + 2);
-    await quotesDue(998, 15, () => KEY);
+    await quotesDue(1_000, 15, () => KEY);
     const refused = await refusal(quoteDue(15));
-    // Every quote is still to be sent: the first gives way 5 minutes after it was made.
-    expect(refused).toMatchObject({ code: "RATE_LIMITED", details: { retryAfterSec: 5 * 60 } });
+    // A quote is kept 30 minutes past its deadline, so it counts until then.
+    expect(refused).toMatchObject({ code: "RATE_LIMITED", details: { retryAfterSec: 45 * 60 } });
     await expect(checkQuoteRoom(KEY)).rejects.toThrow(refused as Error);
-    vi.setSystemTime(NOW + 4 * MINUTE);
-    await holdQuote(tracked);
-
-    vi.setSystemTime(NOW + 5 * MINUTE + 1);
-    expect((await quoteDue(15)).quoteId).toEqual(expect.any(String));
-    // The first nobody holds went; the held one, and another key's, stay.
-    expect(await getCachedQuote(untracked.quoteId, KEY)).toBeUndefined();
-    expect(await getCachedQuote(tracked.quoteId, KEY)).toMatchObject({ quoteId: tracked.quoteId });
     expect(await getCachedQuote(other.quoteId, "b".repeat(64))).toMatchObject({ quoteId: other.quoteId });
+
+    vi.setSystemTime(NOW + 15 * MINUTE);
+    await expect(checkQuoteRoom(KEY)).rejects.toThrow("too many open swap quotes");
+    vi.setSystemTime(NOW + 45 * MINUTE);
+    expect((await quoteDue(15)).quoteId).toEqual(expect.any(String));
   }, 30_000);
-
-  it("keeps a quote a track call holds when the store is full, past its deadline too, until the hold ends", async () => {
-    const held = await quoteDue(15);
-    const unheld = await quoteDue(15);
-    await quotesDue(9_998, 60, i => `key-${i % 20}`);
-    vi.setSystemTime(NOW + 14 * MINUTE);
-    await holdQuote(held);
-
-    // Its deposit may land after the deadline and need relaying for refund, with the quote.
-    vi.setSystemTime(NOW + 16 * MINUTE);
-    await quoteDue(60);
-    expect(await getCachedQuote(unheld.quoteId, KEY)).toBeUndefined();
-    expect(await getCachedQuote(held.quoteId, KEY)).toMatchObject({ quoteId: held.quoteId });
-
-    // A track call holds it 5 minutes, not for good.
-    vi.setSystemTime(NOW + 19 * MINUTE);
-    await quoteDue(60);
-    expect(await getCachedQuote(held.quoteId, KEY)).toBeUndefined();
-  }, 60_000);
-
-  it("refuses a client at its cap of open quotes whatever keys it sends, and no other client", async () => {
-    const keyed = (i: number) => `${i}`.padStart(64, "d");
-    const [first] = await runWithRequestContext({ clientId: "busy" }, () => quotesDue(100, 15, keyed));
-    const refused = await refusal(runWithRequestContext({ clientId: "busy" }, () => quoteDue(15, keyed(500))));
-    expect(refused).toMatchObject({ code: "RATE_LIMITED", message: "This client has too many open swap quotes." });
-    await expect(runWithRequestContext({ clientId: "other" }, () => quoteDue(15, keyed(500)))).resolves.toBeDefined();
-    // A claimed quote frees its client's room as it frees its key's.
-    await claimDeposit(first, "0x01");
-    await expect(runWithRequestContext({ clientId: "busy" }, () => quoteDue(15, keyed(501)))).resolves.toBeDefined();
-  });
 
   it("counts as open, for /health, every quote not handed over and not expired, until the last one expires", async () => {
     expect(await openQuotes()).toEqual({ open: 0, openUntil: null });

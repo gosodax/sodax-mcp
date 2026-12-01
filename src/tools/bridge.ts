@@ -7,9 +7,9 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { listBridgeDestinations, listBridgePairs } from "../services/bridge/pair.js";
 import { prepareBridge, previewBridge } from "../services/bridge/prepare.js";
+import { SIGN_WINDOW_TEXT } from "../services/bridge/store.js";
 import { trackBridgeWaiting } from "../services/bridge/track.js";
 import { getRequestContext } from "../services/requestContext.js";
-import { SIGN_WINDOW_TEXT } from "../services/signWindow.js";
 import { amountText } from "../services/swap/units.js";
 import { type ActionModule, registerActionTool } from "./actionTool.js";
 import {

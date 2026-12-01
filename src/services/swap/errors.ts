@@ -87,8 +87,8 @@ const DEFAULT_NEXT_STEP: Record<ActionErrorCode, (what: Product) => string> = {
   QUOTE_NOT_FOUND: what =>
     `Call again with chain set to the ${what}'s source chain key, or with the ${what === "bridge" ? "bridgeId" : "quoteId"} from sodax_${what}_prepare.`,
   QUOTE_MISMATCH: () => "That quoteId is for another source chain: pass the quoteId this transaction was made from.",
-  QUOTE_KEY_MISMATCH: () =>
-    "This connection's SODAX API key has changed since the quote was made, and only that key can use it: tell the user.",
+  QUOTE_KEY_MISMATCH: what =>
+    `This connection's SODAX API key has changed since the ${what === "bridge" ? "bridge was prepared" : "quote was made"}, and only that key can use it: tell the user.`,
   API_KEY_REQUIRED: () => `Ask the user for a valid SODAX API key, sent as the x-api-key header. ${GET_A_KEY}`,
   RATE_LIMITED: () => "Wait retryAfterSec seconds, then try again.",
   // One chain's node, not the SODAX service: the other chains may still work.

@@ -5,7 +5,6 @@
 
 import { logger } from "../logger.js";
 import { runWithRequestContext, tagOf } from "../requestContext.js";
-import { releasable } from "../signWindow.js";
 import type { BuiltIntent, IntentRequest } from "./swapsApi.js";
 
 export type CachedQuote = IntentRequest & {
@@ -14,23 +13,10 @@ export type CachedQuote = IntentRequest & {
   relayData: BuiltIntent["relayData"];
   /** SHA-256 of the creator's API key. */
   keyHash: string;
-  /** The creator's hashed IP, over HTTP: keys cost nothing to make up, so a client's open quotes are capped too. */
-  clientId?: string;
   /** The least the recipient gets, as track reports it once the swap is solved. */
   minimumReceived: { amount: string; symbol: string; chainName: string };
   /** Epoch ms: the deadline plus a grace period, so a tx signed near expiry can still be tracked. */
   expiresAt: number;
-  /**
-   * Epoch ms: the steps are to be sent by then (`SIGN_WINDOW_MS` from preparing, or the deadline if sooner). Past it,
-   * a quote with no deposit and no track call holding it may give way to a new one when room runs out; the intent's
-   * own deadline is later.
-   */
-  signBy: number;
-  /**
-   * Epoch ms: a track or cancel call with a well-formed hash holds it this long, its deposit maybe on the way. Only a
-   * deposit claimed (`depositTxHash`) keeps it for good.
-   */
-  heldUntil?: number;
   /** The deposit checked as this quote's. One intent can only come from one deposit, so the claim stays. */
   depositTxHash?: string;
   /**
@@ -65,7 +51,7 @@ export const MAX_QUOTES_PER_KEY = 1_000;
 // With no backend row, the quote is the only record of what became of the swap.
 export const HANDED_OVER_RETENTION_MS = 24 * 60 * 60 * 1000;
 
-/** A quote gone without a deposit: expired, or evicted to make room (`QuoteStore.reserve`). */
+/** A quote gone without a deposit: expired, or evicted past its deadline from a full store. */
 export type UnusedQuote = Pick<CachedQuote, "quoteId" | "srcChainKey" | "dstChainKey" | "keyHash"> & {
   reason: "expired" | "evicted";
 };
@@ -73,8 +59,8 @@ export type UnusedQuote = Pick<CachedQuote, "quoteId" | "srcChainKey" | "dstChai
 /** Whether a new quote fits, and the unused quotes dropped to make room. */
 export type Room = { unused: UnusedQuote[] } & (
   | { full?: undefined }
-  /** The key or the client has its cap of open quotes; the first of them can give way at `retryAt` (epoch ms). */
-  | { full: "key" | "client"; retryAt: number }
+  /** The key has its cap of open quotes; the first of them expires at `retryAt` (epoch ms). */
+  | { full: "key"; retryAt: number }
   /** The store is full of quotes it can't drop. */
   | { full: "store" }
 );
@@ -91,15 +77,13 @@ export type OpenQuotes = { open: number; until: number };
 export interface QuoteStore {
   readonly kind: "memory" | "redis";
   /**
-   * Room for one more quote of `keyHash` (and `clientId`): at the key's or the client's cap, its open quote that frees
-   * first (`signWindow.ts`'s `freesAt`) gives way if it's `releasable`. A full store drops expired quotes, then, if still full, one past
-   * its deadline (memory: the oldest put; Redis: the earliest deadline). In that order: an unused, releasable quote; then
-   * a swap that ended or that the backend has (`submitted`); then a hub swap waiting for the canceller's refund, which
-   * loses only its early cancel here; last a releasable quote before its deadline. Never a quote still to be signed or
-   * held, nor a deposit claimed but not handed over or relayed for refund: its quote is its only record. With `quote`,
+   * Room for one more quote of `keyHash`: drops expired quotes, then, if still full, one past its deadline (memory:
+   * the oldest put; Redis: the earliest deadline). In that order: an unused quote; then a swap that ended or that the backend has (`submitted`); then a hub swap waiting for
+   * the canceller's refund, which loses only its early cancel here. Never a live quote, which may be signed already,
+   * nor a deposit claimed but not handed over or relayed for refund: its quote is its only record. With `quote`,
    * stores it in the same step, so two at once can't both take the last place.
    */
-  reserve(keyHash: string, clientId: string | undefined, now: number, quote?: CachedQuote): Promise<Room>;
+  reserve(keyHash: string, now: number, quote?: CachedQuote): Promise<Room>;
   get(quoteId: string): Promise<CachedQuote | undefined>;
   /** Drops a quote whose `reserve` failed: a Redis that answered too late may have stored it all the same. */
   discard(quoteId: string): Promise<void>;
@@ -124,8 +108,6 @@ export interface QuoteStore {
    * even one with the same deadline: a release that lands late, or one from a call that was told it's busy.
    */
   releaseRelay(quoteId: string, token: string): Promise<void>;
-  /** Holds a quote with no deposit until `until` (epoch ms): see `heldUntil`. */
-  hold(quoteId: string, until: number): Promise<void>;
   /** When `txHash` was first tracked for the quote: `now` the first time, `undefined` if the quote is gone. */
   trackedSince(quoteId: string, txHash: string, now: number): Promise<number | undefined>;
   open(now: number): Promise<OpenQuotes>;
@@ -161,18 +143,6 @@ export function logUnused(quotes: UnusedQuote[]): void {
 
 /** The quote's deadline in epoch ms: its intent's, which quote checked against the request's. */
 export const deadlineMs = (quote: Pick<CachedQuote, "intent">) => Number(quote.intent.deadline) * 1000;
-
-/**
- * The order quotes give way in a full store (`QuoteStore.reserve`); `undefined` never does. Ranks 0 to 2 are past
- * their deadline, 3 before it.
- */
-export function evictionRank(quote: CachedQuote, now: number): 0 | 1 | 2 | 3 | undefined {
-  const { depositTxHash, handedOver } = quote;
-  if (depositTxHash === undefined) return releasable(quote, now) ? (deadlineMs(quote) > now ? 3 : 0) : undefined;
-  if (deadlineMs(quote) > now) return undefined;
-  if (handedOver === "submitted" || handedOver === "cancelled" || handedOver === "closed") return 1;
-  return handedOver === "left_to_refund" ? 2 : undefined;
-}
 
 /** `REDIS_URL`: a `redis://` or `rediss://` URL, or unset. Anything else stops the server; never echoed, as it may hold a password. */
 export function parseRedisUrl(value: string | undefined): string | undefined {

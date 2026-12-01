@@ -35,8 +35,9 @@ import {
   intentClosed,
   isHubSource,
   readSourceTx,
-  resolveSentTx,
+  resolveSource,
   seenOnChain,
+  sourceTxHash,
   swapsIn,
   whyNotCancellable,
 } from "./source.js";
@@ -138,7 +139,8 @@ export function trackSwapWaiting(input: { txHash: string; quoteId?: string; chai
 }
 
 export async function trackSwap(input: { txHash: string; quoteId?: string; chain?: string }): Promise<TrackResult> {
-  const { source, txHash } = await resolveSentTx(input);
+  const source = await resolveSource(input);
+  const txHash = sourceTxHash(source, input.txHash, "swap");
   const key = JSON.stringify([callerKeyHash(), source.chain.key, txHash, input.quoteId ?? null]);
   let pending = inFlight.get(key);
   if (!pending) {

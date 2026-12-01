@@ -1,17 +1,16 @@
 /**
  * Prepared bridges, each bound to the API key that prepared it, for submit and track to use: in memory, or in Redis
- * when `REDIS_URL` is set (`useBridgeStore`). A build is offered for signing for 5 minutes and kept 30 more, as a swap
- * quote is kept 30 minutes past its deadline; one with no deposit, past its sign-by and not held by a track call, gives
- * way when a new one needs the room. Once its deposit is checked it's kept a day: track submits the deposit, and proves
- * a delivery to Sonic, only with it, and a bridge relayed by hand can take hours. Past `MAX_CLAIMED` the oldest one the
- * backend or an operator already has gives way. Without it (gone, or a restart in memory), a deposit the backend
- * doesn't have yet is left to the operator (`unknown_bridge`), and one it has is still followed.
+ * when `REDIS_URL` is set (`useBridgeStore`). A build is to be sent within 5 minutes and is kept 30 more, as a swap
+ * quote is kept 30 minutes past its deadline. Nothing on chain stops a later send, so a build not sent yet never gives
+ * way: a full store refuses new ones instead. Once its deposit is checked it's kept a day: track submits the deposit,
+ * and proves a delivery to Sonic, only with it, and a bridge relayed by hand can take hours. Past `MAX_CLAIMED` the
+ * oldest one the backend or an operator already has gives way. Without it (gone, or a restart in memory), a deposit the
+ * backend doesn't have yet is left to the operator (`unknown_bridge`), and one it has is still followed.
  */
 
 import { randomUUID } from "node:crypto";
 import { logger } from "../logger.js";
-import { callerKeyHash, getRequestContext, runWithRequestContext } from "../requestContext.js";
-import { SIGN_WINDOW_MS, SIGN_WINDOW_TEXT, holdForTrack, secondsUntil } from "../signWindow.js";
+import { callerKeyHash, runWithRequestContext } from "../requestContext.js";
 import { ActionError } from "../swap/errors.js";
 import {
   type BridgeHandOver,
@@ -25,6 +24,10 @@ import { MemoryBridgeStore } from "./memoryBridgeStore.js";
 
 export type { PreparedBridge } from "./bridgeStore.js";
 
+/** How long a build is offered for signing: the prepare result's `expiresAt`. */
+export const SIGN_WINDOW_MS = 5 * 60 * 1000;
+export const SIGN_WINDOW_TEXT = `${SIGN_WINDOW_MS / 60_000} minutes`;
+// Kept this long past it, as a swap quote past its deadline: a deposit sent near the end is still submitted.
 const GRACE_MS = 30 * 60 * 1000;
 const SWEEP_INTERVAL_MS = 60 * 1000;
 
@@ -51,29 +54,26 @@ export async function closeBridgeStore(): Promise<void> {
  * Makes room for a build, or refuses (`BridgeStore.reserve`). Checked before a bridge is built, so a refusal costs no
  * upstream call, and again when it's kept.
  */
-export async function checkBridgeRoom(keyHash = callerKeyHash(), clientId = getRequestContext().clientId) {
+export async function checkBridgeRoom() {
   const now = Date.now();
-  refuseIfFull(await store.reserve(keyHash, clientId, now), now);
+  refuseIfFull(await store.reserve(callerKeyHash(), now), now);
 }
 
 /** Keeps a build, or refuses as `checkBridgeRoom` does. */
 export async function putBridge(
-  entry: Omit<PreparedBridge, "bridgeId" | "keyHash" | "signBy" | "expiresAt">,
+  entry: Omit<PreparedBridge, "bridgeId" | "keyHash" | "expiresAt">,
 ): Promise<PreparedBridge> {
   const keyHash = callerKeyHash();
-  const { clientId } = getRequestContext();
   const now = Date.now();
   const bridge: PreparedBridge = {
     ...entry,
     bridgeId: randomUUID(),
     keyHash,
-    ...(clientId && { clientId }),
-    signBy: now + SIGN_WINDOW_MS,
     expiresAt: now + SIGN_WINDOW_MS + GRACE_MS,
   };
   let room: BridgeRoom;
   try {
-    room = await store.reserve(keyHash, clientId, now, bridge);
+    room = await store.reserve(keyHash, now, bridge);
   } catch (error) {
     // A call that timed out may store it all the same, and it would count toward the caps until it expires.
     if (error instanceof ActionError && error.code === "UPSTREAM_UNAVAILABLE") {
@@ -88,16 +88,16 @@ export async function putBridge(
 
 const FULL = {
   key: "This API key has too many open bridges.",
-  client: "This client has too many open bridges.",
   store: "This server holds too many open bridges right now.",
 };
 
-/** Room comes back when the first build holding it can give way: past its sign-by and any hold. */
+/** Room comes back when the first build holding it expires. */
 function refuseIfFull(room: BridgeRoom, now: number): void {
   if (!room.full) return;
   throw new ActionError("RATE_LIMITED", FULL[room.full], {
-    nextStep: `Tell the user too many bridges were prepared here and not yet sent, and wait retryAfterSec seconds before preparing again: a bridge no one sent gives way ${SIGN_WINDOW_TEXT} after it was prepared. sodax_bridge_preview still works meanwhile: it holds none.`,
-    details: { retryAfterSec: secondsUntil(Math.min(room.retryAt, now + SIGN_WINDOW_MS), now) },
+    nextStep:
+      "Tell the user too many bridges were prepared here and not yet sent, and wait retryAfterSec seconds before preparing again. sodax_bridge_preview still works meanwhile: it holds none.",
+    details: { retryAfterSec: Math.max(1, Math.ceil((room.retryAt - now) / 1000)) },
   });
 }
 
@@ -119,14 +119,6 @@ export async function claimBridge(bridge: PreparedBridge, txHash: string): Promi
     bridge.expiresAt = keepUntil;
   }
   return claim;
-}
-
-/**
- * Named by a track call with a well-formed hash: held a while (`holdForTrack`). Best-effort: a hold the store missed
- * only lets an unsent build give way sooner.
- */
-export async function holdBridge(bridge: PreparedBridge): Promise<void> {
-  await store.hold(bridge.bridgeId, holdForTrack(bridge)).catch(() => {});
 }
 
 /**

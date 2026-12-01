@@ -1,15 +1,14 @@
 /**
  * Prepared bridges in Redis (`REDIS_URL`), so a restart or deploy keeps them, as the swap quotes are kept.
  *
- * Each build is a hash, with sorted sets beside it for what the rules ask of all builds at once: the caps per key, per
- * client and in all, which one gives way, the claimed ones' cap and `/health`'s count. Every change that reads before it
- * writes is one Lua script, so it's atomic. Expiry follows this server's clock; Redis drops a build's hash an hour after
- * it expires, in case no server sweeps, and the indexes a day after their last write.
+ * Each build is a hash, with sorted sets beside it for what the rules ask of all builds at once: the caps per key and
+ * in all, the claimed ones' cap and `/health`'s count. Every change that reads before it writes is one Lua script, so
+ * it's atomic. Expiry follows this server's clock; Redis drops a build's hash an hour after it expires, in case no
+ * server sweeps, and the indexes a day after their last write.
  */
 
 import { SODAX_ENV } from "../../constants.js";
 import { type RedisClient, RedisStore, connectRedisStore } from "../redisStore.js";
-import { MAX_OPEN_PER_CLIENT } from "../signWindow.js";
 import {
   type BridgeHandOver,
   type BridgeRoom,
@@ -29,10 +28,9 @@ const EXPIRY_SLACK_MS = 60 * 60 * 1000;
 // Past the longest a build is kept (a day once claimed), so an index outlives every build written with it.
 const INDEX_TTL_MS = CLAIMED_RETENTION_MS + EXPIRY_SLACK_MS;
 
-// Shared by every script. ARGV[1..4]: prefix, now, expiry slack, index TTL. Indexes, by bridgeId: all (score:
-// expiresAt), pending (not handed over; expiresAt), unsent (not claimed; signWindow's freesAt), open:<keyHash> and
-// client:<clientId> (not claimed, per key and per client; freesAt), claimed (expiresAt), handed (claimed and handed
-// over; expiresAt).
+// Shared by every script. ARGV[1..4]: prefix, now, expiry slack, index TTL. Indexes, by bridgeId, each scored by
+// expiresAt: all, pending (not handed over), unsent (not claimed), open:<keyHash> (not claimed, per key), claimed,
+// handed (claimed and handed over).
 const LUA_COMMON = `
 local p, now, slack, indexTtl = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
 local function k(name) return p .. name end
@@ -43,20 +41,15 @@ end
 local function keep(id, expiresAt)
   redis.call('PEXPIRE', k('b:' .. id), math.max(expiresAt - now + slack, 1000))
 end
-local function freesAt(id)
-  local f = redis.call('HMGET', k('b:' .. id), 'signBy', 'heldUntil')
-  return math.max(tonumber(f[1]) or 0, tonumber(f[2]) or 0)
-end
-local function unopen(id, keyHash, clientId)
+local function unopen(id, keyHash)
   redis.call('ZREM', k('unsent'), id)
   if keyHash then redis.call('ZREM', k('open:' .. keyHash), id) end
-  if clientId then redis.call('ZREM', k('client:' .. clientId), id) end
 end
 local function drop(id)
-  local f = redis.call('HMGET', k('b:' .. id), 'keyHash', 'clientId')
+  local keyHash = redis.call('HGET', k('b:' .. id), 'keyHash')
   redis.call('DEL', k('b:' .. id))
   for _, name in ipairs({'all', 'pending', 'claimed', 'handed'}) do redis.call('ZREM', k(name), id) end
-  unopen(id, f[1], f[2])
+  unopen(id, keyHash)
 end
 local function sweep()
   for _, id in ipairs(redis.call('ZRANGEBYSCORE', k('all'), '-inf', now)) do drop(id) end
@@ -68,35 +61,29 @@ local function openBridges()
 end
 `;
 
-// ARGV[5..9]: keyHash, clientId ('' without one), MAX_BRIDGES, MAX_OPEN_PER_KEY, MAX_OPEN_PER_CLIENT; to store a build,
-// ARGV[10] its bridgeId and the hash's fields after. Returns {"ok"} or {"key" | "client" | "store", retryAt}.
+// ARGV[5..7]: keyHash, MAX_BRIDGES, MAX_OPEN_PER_KEY; to store a build, ARGV[8] its bridgeId and the hash's fields
+// after. Returns {"ok"} or {"key" | "store", retryAt}.
 const RESERVE = `${LUA_COMMON}
-local keyHash, clientId = ARGV[5], ARGV[6]
-local maxAll, maxPerKey, maxPerClient = tonumber(ARGV[7]), tonumber(ARGV[8]), tonumber(ARGV[9])
+local keyHash, maxAll, maxPerKey = ARGV[5], tonumber(ARGV[6]), tonumber(ARGV[7])
 sweep()
--- At a cap, the build there that frees first gives way if it can; otherwise who's full, and when it can.
-local function room(set, max, full)
+-- At a cap: who's full, and when the first build there expires.
+local function full(set, max, who)
+  -- Scored by expiry: an id whose hash Redis dropped before any sweep would otherwise count for good.
+  redis.call('ZREMRANGEBYSCORE', set, '-inf', now)
   if redis.call('ZCARD', set) < max then return nil end
-  local first = redis.call('ZRANGE', set, 0, 0, 'WITHSCORES')
-  if tonumber(first[2]) > now then return {full, first[2]} end
-  redis.call('ZREM', set, first[1])
-  drop(first[1])
-  return nil
+  return {who, redis.call('ZRANGE', set, 0, 0, 'WITHSCORES')[2]}
 end
-local full = room(k('open:' .. keyHash), maxPerKey, 'key')
-  or (clientId ~= '' and room(k('client:' .. clientId), maxPerClient, 'client'))
-  or room(k('unsent'), maxAll, 'store')
-if full then return full end
-if ARGV[10] then
-  local id = ARGV[10]
-  redis.call('HSET', k('b:' .. id), unpack(ARGV, 11))
-  local expiresAt, frees = tonumber(redis.call('HGET', k('b:' .. id), 'expiresAt')), freesAt(id)
+local refused = full(k('open:' .. keyHash), maxPerKey, 'key') or full(k('unsent'), maxAll, 'store')
+if refused then return refused end
+if ARGV[8] then
+  local id = ARGV[8]
+  redis.call('HSET', k('b:' .. id), unpack(ARGV, 9))
+  local expiresAt = tonumber(redis.call('HGET', k('b:' .. id), 'expiresAt'))
   keep(id, expiresAt)
   index('all', expiresAt, id)
   index('pending', expiresAt, id)
-  index('unsent', frees, id)
-  index('open:' .. keyHash, frees, id)
-  if clientId ~= '' then index('client:' .. clientId, frees, id) end
+  index('unsent', expiresAt, id)
+  index('open:' .. keyHash, expiresAt, id)
 end
 return {'ok'}
 `;
@@ -112,7 +99,7 @@ return 1
 const CLAIM = `${LUA_COMMON}
 local id, tx, keepUntil, maxClaimed = ARGV[5], ARGV[6], tonumber(ARGV[7]), tonumber(ARGV[8])
 local b = k('b:' .. id)
-local f = redis.call('HMGET', b, 'expiresAt', 'depositTxHash', 'keyHash', 'clientId', 'handedOver')
+local f = redis.call('HMGET', b, 'expiresAt', 'depositTxHash', 'keyHash', 'handedOver')
 if not f[1] or tonumber(f[1]) <= now then return 'gone' end
 if f[2] then
   if f[2] == tx then return 'claimed' end
@@ -124,27 +111,12 @@ while redis.call('ZCARD', k('claimed')) >= maxClaimed do
   drop(oldest)
 end
 redis.call('HSET', b, 'depositTxHash', tx, 'expiresAt', string.format('%d', keepUntil))
-unopen(id, f[3], f[4])
+unopen(id, f[3])
 keep(id, keepUntil)
 index('all', keepUntil, id)
 index('claimed', keepUntil, id)
-if f[5] then index('handed', keepUntil, id) else index('pending', keepUntil, id) end
+if f[4] then index('handed', keepUntil, id) else index('pending', keepUntil, id) end
 return 'claimed'
-`;
-
-// ARGV[5..6]: bridgeId, until. A build not yet claimed moves in the indexes that weigh when it can give way; XX: a
-// claimed one is in none of them.
-const HOLD = `${LUA_COMMON}
-local id = ARGV[5]
-local b = k('b:' .. id)
-if redis.call('EXISTS', b) == 0 then return 0 end
-redis.call('HSET', b, 'heldUntil', ARGV[6])
-local f = redis.call('HMGET', b, 'keyHash', 'clientId')
-local frees = freesAt(id)
-redis.call('ZADD', k('unsent'), 'XX', frees, id)
-redis.call('ZADD', k('open:' .. f[1]), 'XX', frees, id)
-if f[2] then redis.call('ZADD', k('client:' .. f[2]), 'XX', frees, id) end
-return 1
 `;
 
 // ARGV[5..7]: bridgeId, how, submittedAt ('' with none).
@@ -196,13 +168,10 @@ function fromFields(hash: Record<string, string>): PreparedBridge | undefined {
     ...fromJson(hash.bridge),
     bridgeId: hash.bridgeId,
     keyHash: hash.keyHash,
-    ...(hash.clientId && { clientId: hash.clientId }),
-    signBy: Number(hash.signBy),
     expiresAt: Number(hash.expiresAt),
     ...(hash.depositTxHash && { depositTxHash: hash.depositTxHash }),
     ...(hash.handedOver && { handedOver: hash.handedOver as BridgeHandOver }),
     ...(hash.submittedAt && { submittedAt: number("submittedAt") }),
-    ...(hash.heldUntil && { heldUntil: number("heldUntil") }),
   };
 }
 
@@ -218,16 +187,11 @@ export class RedisBridgeStore extends RedisStore implements BridgeStore {
     super(client, prefix, "bridge store", [EXPIRY_SLACK_MS, INDEX_TTL_MS]);
   }
 
-  async reserve(
-    keyHash: string,
-    clientId: string | undefined,
-    now: number,
-    bridge?: PreparedBridge,
-  ): Promise<BridgeRoom> {
+  async reserve(keyHash: string, now: number, bridge?: PreparedBridge): Promise<BridgeRoom> {
     const put = bridge ? [bridge.bridgeId, ...toFields(bridge)] : [];
-    const args = [keyHash, clientId ?? "", MAX_BRIDGES, MAX_OPEN_PER_KEY, MAX_OPEN_PER_CLIENT, ...put];
+    const args = [keyHash, MAX_BRIDGES, MAX_OPEN_PER_KEY, ...put];
     const [full, retryAt] = (await this.run(RESERVE, now, args)) as string[];
-    return full === "ok" ? {} : { full: full as "key" | "client" | "store", retryAt: Number(retryAt) };
+    return full === "ok" ? {} : { full: full as "key" | "store", retryAt: Number(retryAt) };
   }
 
   async get(bridgeId: string, now: number): Promise<PreparedBridge | undefined> {
@@ -241,10 +205,6 @@ export class RedisBridgeStore extends RedisStore implements BridgeStore {
 
   async claim(bridgeId: string, txHash: string, now: number, keepUntil: number) {
     return (await this.run(CLAIM, now, [bridgeId, txHash, keepUntil, MAX_CLAIMED])) as "claimed" | "taken" | "gone";
-  }
-
-  async hold(bridgeId: string, until: number): Promise<void> {
-    await this.run(HOLD, Date.now(), [bridgeId, until]);
   }
 
   async handOver(bridgeId: string, how: BridgeHandOver, submittedAt?: number): Promise<void> {

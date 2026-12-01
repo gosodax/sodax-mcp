@@ -3,7 +3,6 @@
  * Copies in and out, as Redis does, so callers see the same behaviour from both.
  */
 
-import { MAX_OPEN_PER_CLIENT, addOpen, freesAt, releasable, removeOpen } from "../signWindow.js";
 import {
   type BridgeHandOver,
   type BridgeRoom,
@@ -21,50 +20,28 @@ export class MemoryBridgeStore implements BridgeStore {
   // is expiry order, which the sweep relies on, and claim order, which `makeClaimedRoom` does.
   private readonly bridges = new Map<string, PreparedBridge>();
   private readonly claimed = new Map<string, PreparedBridge>();
-  // Per key, and per client, its builds not yet sent.
+  // Per key, its builds not yet sent, in the order they were kept.
   private readonly openByKey = new Map<string, Set<string>>();
-  private readonly openByClient = new Map<string, Set<string>>();
 
-  async reserve(
-    keyHash: string,
-    clientId: string | undefined,
-    now: number,
-    bridge?: PreparedBridge,
-  ): Promise<BridgeRoom> {
+  async reserve(keyHash: string, now: number, bridge?: PreparedBridge): Promise<BridgeRoom> {
     this.sweepNow(now);
     const byKey = this.openByKey.get(keyHash);
-    const byClient = clientId === undefined ? undefined : this.openByClient.get(clientId);
-    const full =
-      this.room(byKey, byKey?.size ?? 0, MAX_OPEN_PER_KEY, now, "key") ??
-      this.room(byClient, byClient?.size ?? 0, MAX_OPEN_PER_CLIENT, now, "client") ??
-      this.room(this.bridges.keys(), this.bridges.size, MAX_BRIDGES, now, "store");
-    if (full) return full;
+    if (byKey && byKey.size >= MAX_OPEN_PER_KEY) return { full: "key", retryAt: this.firstExpiry(byKey) };
+    if (this.bridges.size >= MAX_BRIDGES) return { full: "store", retryAt: this.firstExpiry(this.bridges.keys()) };
     if (bridge) {
       this.bridges.set(bridge.bridgeId, structuredClone(bridge));
-      addOpen(this.openByKey, keyHash, bridge.bridgeId);
-      if (bridge.clientId) addOpen(this.openByClient, bridge.clientId, bridge.bridgeId);
+      this.openByKey.set(keyHash, (byKey ?? new Set()).add(bridge.bridgeId));
     }
     return {};
   }
 
-  /** At `max` builds in `ids`, the one that frees first gives way if it can; otherwise the refusal. */
-  private room(
-    ids: Iterable<string> | undefined,
-    size: number,
-    max: number,
-    now: number,
-    full: "key" | "client" | "store",
-  ): BridgeRoom | undefined {
-    if (!ids || size < max) return undefined;
-    let first: PreparedBridge | undefined;
+  /** When the first of `ids` expires: every build not sent yet lives as long, so the first one kept goes first. */
+  private firstExpiry(ids: Iterable<string>): number {
     for (const bridgeId of ids) {
       const bridge = this.bridges.get(bridgeId);
-      if (bridge && (!first || freesAt(bridge) < freesAt(first))) first = bridge;
+      if (bridge) return bridge.expiresAt;
     }
-    if (!first) return undefined;
-    if (!releasable(first, now)) return { full, retryAt: freesAt(first) };
-    this.drop(first);
-    return undefined;
+    return 0;
   }
 
   async get(bridgeId: string, now: number): Promise<PreparedBridge | undefined> {
@@ -98,11 +75,6 @@ export class MemoryBridgeStore implements BridgeStore {
     }
   }
 
-  async hold(bridgeId: string, until: number): Promise<void> {
-    const bridge = this.bridges.get(bridgeId) ?? this.claimed.get(bridgeId);
-    if (bridge) bridge.heldUntil = until;
-  }
-
   async handOver(bridgeId: string, how: BridgeHandOver, submittedAt?: number): Promise<void> {
     const bridge = this.bridges.get(bridgeId) ?? this.claimed.get(bridgeId);
     if (!bridge) return;
@@ -134,7 +106,6 @@ export class MemoryBridgeStore implements BridgeStore {
     this.bridges.clear();
     this.claimed.clear();
     this.openByKey.clear();
-    this.openByClient.clear();
   }
 
   async close(): Promise<void> {}
@@ -162,8 +133,9 @@ export class MemoryBridgeStore implements BridgeStore {
     this.unopen(bridge);
   }
 
-  private unopen({ keyHash, clientId, bridgeId }: PreparedBridge): void {
-    removeOpen(this.openByKey, keyHash, bridgeId);
-    if (clientId) removeOpen(this.openByClient, clientId, bridgeId);
+  private unopen({ keyHash, bridgeId }: PreparedBridge): void {
+    const open = this.openByKey.get(keyHash);
+    open?.delete(bridgeId);
+    if (open?.size === 0) this.openByKey.delete(keyHash);
   }
 }

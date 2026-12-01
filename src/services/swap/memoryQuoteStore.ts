@@ -3,7 +3,6 @@
  * Operating the swap tools). Copies in and out, as Redis does, so callers see the same behaviour from both.
  */
 
-import { MAX_OPEN_PER_CLIENT, addOpen, freesAt, removeOpen } from "../signWindow.js";
 import {
   type CachedQuote,
   type HandedOver,
@@ -14,7 +13,7 @@ import {
   type RelayClaim,
   type Room,
   type UnusedQuote,
-  evictionRank,
+  deadlineMs,
   outranked,
 } from "./quoteStore.js";
 
@@ -26,63 +25,48 @@ const unused = (quote: CachedQuote, reason: UnusedQuote["reason"]): UnusedQuote 
   reason,
 });
 
+/** The order quotes give way in past their deadline (`QuoteStore.reserve`); `undefined` never does. */
+function evictionRank({ depositTxHash, handedOver }: CachedQuote): 0 | 1 | 2 | undefined {
+  if (depositTxHash === undefined) return 0;
+  if (handedOver === "submitted" || handedOver === "cancelled" || handedOver === "closed") return 1;
+  return handedOver === "left_to_refund" ? 2 : undefined;
+}
+
 export class MemoryQuoteStore implements QuoteStore {
   readonly kind = "memory";
   // Insertion order is age order, which eviction relies on.
   private readonly quotes = new Map<string, CachedQuote>();
-  // Per key, and per client, its unclaimed quotes.
-  private readonly openByKey = new Map<string, Set<string>>();
-  private readonly openByClient = new Map<string, Set<string>>();
+  // Per key, its unclaimed quotes' expiry in epoch ms, by quoteId.
+  private readonly openByKey = new Map<string, Map<string, number>>();
   // Until when a call's relay for refund runs, in epoch ms, and that call's token, by quoteId.
   private readonly relaying = new Map<string, { until: number; token: string }>();
 
-  async reserve(keyHash: string, clientId: string | undefined, now: number, quote?: CachedQuote): Promise<Room> {
+  async reserve(keyHash: string, now: number, quote?: CachedQuote): Promise<Room> {
+    const open = this.openByKey.get(keyHash);
+    if (open && open.size >= MAX_QUOTES_PER_KEY) {
+      for (const [quoteId, expiresAt] of open) if (expiresAt <= now) open.delete(quoteId);
+      if (open.size >= MAX_QUOTES_PER_KEY) return { full: "key", retryAt: Math.min(...open.values()), unused: [] };
+    }
     const dropped: UnusedQuote[] = [];
-    const keyRetry = this.ownerRoom(this.openByKey.get(keyHash), MAX_QUOTES_PER_KEY, now, dropped);
-    if (keyRetry !== undefined) return { full: "key", retryAt: keyRetry, unused: dropped };
-    const clientRetry = clientId && this.ownerRoom(this.openByClient.get(clientId), MAX_OPEN_PER_CLIENT, now, dropped);
-    if (clientRetry) return { full: "client", retryAt: clientRetry, unused: dropped };
     if (this.quotes.size >= MAX_QUOTES && !this.makeRoom(now, dropped)) return { full: "store", unused: dropped };
     if (quote) {
       this.quotes.set(quote.quoteId, structuredClone(quote));
-      addOpen(this.openByKey, keyHash, quote.quoteId);
-      if (quote.clientId) addOpen(this.openByClient, quote.clientId, quote.quoteId);
+      const keyOpen = this.openByKey.get(keyHash) ?? new Map<string, number>();
+      keyOpen.set(quote.quoteId, quote.expiresAt);
+      this.openByKey.set(keyHash, keyOpen);
     }
     return { unused: dropped };
   }
 
-  /**
-   * At `max` quotes in `open`, the one that frees first gives way if it can: undefined then, or when there's room;
-   * otherwise when it can (epoch ms).
-   */
-  private ownerRoom(
-    open: Set<string> | undefined,
-    max: number,
-    now: number,
-    dropped: UnusedQuote[],
-  ): number | undefined {
-    if (!open || open.size < max) return undefined;
-    let first: CachedQuote | undefined;
-    for (const quoteId of open) {
-      const quote = this.quotes.get(quoteId);
-      if (quote && (!first || freesAt(quote) < freesAt(first))) first = quote;
-    }
-    if (!first) return undefined;
-    if (freesAt(first) > now) return freesAt(first);
-    this.drop(first);
-    dropped.push(unused(first, first.expiresAt <= now ? "expired" : "evicted"));
-    return undefined;
-  }
-
-  /** Drops expired quotes, then if still full the oldest one in `evictionRank` order. */
+  /** Drops expired quotes, then if still full the oldest one past its deadline, in `evictionRank` order. */
   private makeRoom(now: number, dropped: UnusedQuote[]): boolean {
     dropped.push(...this.sweepNow(now));
     if (this.quotes.size < MAX_QUOTES) return true;
     // The oldest quote of each rank, in one pass.
     const oldest: (CachedQuote | undefined)[] = [];
     for (const cached of this.quotes.values()) {
-      const rank = evictionRank(cached, now);
-      if (rank === undefined || oldest[rank]) continue;
+      const rank = evictionRank(cached);
+      if (rank === undefined || oldest[rank] || deadlineMs(cached) > now) continue;
       oldest[rank] = cached;
       if (rank === 0) break;
     }
@@ -109,10 +93,11 @@ export class MemoryQuoteStore implements QuoteStore {
     this.release(quote);
   }
 
-  /** No longer counts toward its key's or its client's cap: claimed, or gone. */
+  /** No longer counts toward its key's cap: claimed, or gone. */
   private release(quote: CachedQuote): void {
-    removeOpen(this.openByKey, quote.keyHash, quote.quoteId);
-    if (quote.clientId) removeOpen(this.openByClient, quote.clientId, quote.quoteId);
+    const open = this.openByKey.get(quote.keyHash);
+    open?.delete(quote.quoteId);
+    if (open?.size === 0) this.openByKey.delete(quote.keyHash);
   }
 
   async get(quoteId: string): Promise<CachedQuote | undefined> {
@@ -170,11 +155,6 @@ export class MemoryQuoteStore implements QuoteStore {
     if (this.relaying.get(quoteId)?.token === token) this.relaying.delete(quoteId);
   }
 
-  async hold(quoteId: string, until: number): Promise<void> {
-    const quote = this.quotes.get(quoteId);
-    if (quote) quote.heldUntil = until;
-  }
-
   async trackedSince(quoteId: string, txHash: string, now: number): Promise<number | undefined> {
     const quote = this.quotes.get(quoteId);
     if (!quote) return undefined;
@@ -204,7 +184,6 @@ export class MemoryQuoteStore implements QuoteStore {
   async clear(): Promise<void> {
     this.quotes.clear();
     this.openByKey.clear();
-    this.openByClient.clear();
     this.relaying.clear();
   }
 

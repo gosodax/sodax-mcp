@@ -13,7 +13,6 @@ import {
   claimBridge,
   clearBridgeStore,
   getBridge,
-  holdBridge,
   markHandedOver,
   openBridges,
   putBridge,
@@ -52,7 +51,6 @@ const entry = {
   delivered: 1n,
 };
 const asKey = <T>(apiKey: string, fn: () => T) => runWithRequestContext({ apiKey }, fn);
-const asClient = <T>(clientId: string, apiKey: string, fn: () => T) => runWithRequestContext({ apiKey, clientId }, fn);
 /** What `call` threw. */
 const refusal = (call: Promise<unknown>) =>
   call.then(
@@ -108,8 +106,11 @@ describe.each(STORES)("prepared bridges in $kind", ({ kind, open }) => {
     const kept = await builds(1_000, () => asKey("full", () => putBridge(entry)));
     const refused = await refusal(asKey("full", () => checkBridgeRoom()));
     expect(refused.code).toBe("RATE_LIMITED");
-    // Room comes back when the first one, never sent nor tracked, passes its 5-minute sign-by.
-    expect(refused.details?.retryAfterSec).toBe(5 * 60);
+    // Room comes back when the first one expires, 35 minutes after it was prepared.
+    expect(refused.details?.retryAfterSec).toBe(35 * 60);
+    // Past its sign window a build not sent yet still stays: its deposit may be on the way.
+    vi.setSystemTime(NOW + 10 * MINUTE);
+    await expect(refusal(asKey("full", () => checkBridgeRoom()))).resolves.toMatchObject({ code: "RATE_LIMITED" });
     // Another key still has room.
     await expect(asKey("other", () => checkBridgeRoom())).resolves.toBeUndefined();
     const [first] = kept as [PreparedBridge];
@@ -121,53 +122,31 @@ describe.each(STORES)("prepared bridges in $kind", ({ kind, open }) => {
     expect((await openBridges()).open).toBe(999);
   }, 30_000);
 
-  it("refuses a client at its cap of open builds whatever keys it sends, and no other client", async () => {
-    await builds(100, i => asClient("busy", `sodax_key${i}`, () => putBridge(entry)));
-    const refused = await refusal(asClient("busy", "sodax_fresh", () => checkBridgeRoom()));
-    expect(refused).toMatchObject({ code: "RATE_LIMITED", message: "This client has too many open bridges." });
-    await expect(asClient("other", "sodax_fresh", () => checkBridgeRoom())).resolves.toBeUndefined();
-    // Over stdio there's no client to count.
-    await expect(asKey("sodax_fresh", () => checkBridgeRoom())).resolves.toBeUndefined();
-    vi.setSystemTime(NOW + 40 * MINUTE);
-    await expect(asClient("busy", "sodax_fresh", () => checkBridgeRoom())).resolves.toBeUndefined();
-  });
-
-  it("makes room when full by dropping the unsent build that passed its sign window first, never a sent one", async () => {
-    const sent = await asClient("c-sent", "sodax_k0", () => putBridge(entry));
-    const unsent = await asClient("c-unsent", "sodax_k1", () => putBridge(entry));
-    // The rest a moment younger, so the one that frees first is known.
+  it("refuses new builds when the store is full of ones not sent yet, dropping none until the first expires", async () => {
+    const sent = await asKey("sodax_k0", () => putBridge(entry));
+    const first = await asKey("sodax_k1", () => putBridge(entry));
+    // The rest a moment younger, so the one that expires first is known.
     vi.setSystemTime(NOW + 1);
-    await builds(9_998, i => asClient(`c${i}`, `sodax_k${i % 20}`, () => putBridge(entry)));
+    await builds(9_998, i => asKey(`sodax_k${i % 20}`, () => putBridge(entry)));
     expect(await claimBridge(sent, TX)).toBe("claimed");
     // A sent build is kept apart from the unsent ones it no longer counts among: one more fills them.
-    await asClient("c-extra", "sodax_k0", () => putBridge(entry));
-    // Every build still signable: nothing gives way.
-    const full = await refusal(asClient("late", "sodax_late", () => checkBridgeRoom()));
-    expect(full).toMatchObject({ message: "This server holds too many open bridges right now." });
+    await asKey("sodax_k0", () => putBridge(entry));
+    const full = await refusal(asKey("sodax_late", () => checkBridgeRoom()));
+    expect(full).toMatchObject({
+      message: "This server holds too many open bridges right now.",
+      details: { retryAfterSec: 35 * 60 },
+    });
+    // Past its sign window an unsent build still stays: nothing gives way.
     vi.setSystemTime(NOW + 11 * MINUTE);
-    await asClient("late", "sodax_late", () => putBridge(entry));
+    await expect(refusal(asKey("sodax_late", () => checkBridgeRoom()))).resolves.toMatchObject({
+      code: "RATE_LIMITED",
+    });
+    expect(await getBridge(first.bridgeId)).toBeDefined();
+    vi.setSystemTime(NOW + 35 * MINUTE);
+    await asKey("sodax_late", () => putBridge(entry));
+    expect(await getBridge(first.bridgeId)).toBeUndefined();
     expect(await getBridge(sent.bridgeId)).toBeDefined();
-    expect(await getBridge(unsent.bridgeId)).toBeUndefined();
   }, 60_000);
-
-  it("gives a capped key's room to the unheld build that frees first, and a held one once its hold ends", async () => {
-    const tracked = await asKey("busy", () => putBridge(entry));
-    const untracked = await asKey("busy", () => putBridge(entry));
-    vi.setSystemTime(NOW + 4 * MINUTE);
-    await holdBridge(tracked);
-    vi.setSystemTime(NOW + 4.5 * MINUTE);
-    const [next] = (await builds(998, () => asKey("busy", () => putBridge(entry)))) as [PreparedBridge];
-    vi.setSystemTime(NOW + 5 * MINUTE);
-    const fresh = await asKey("busy", () => putBridge(entry));
-    expect(await getBridge(fresh.bridgeId)).toBeDefined();
-    expect(await getBridge(untracked.bridgeId)).toBeUndefined();
-    expect(await getBridge(tracked.bridgeId)).toBeDefined();
-    // A track call holds it 5 minutes, not for good: once the hold ends, it gives way as an unsent one.
-    vi.setSystemTime(NOW + 9 * MINUTE);
-    await asKey("busy", () => putBridge(entry));
-    expect(await getBridge(tracked.bridgeId)).toBeUndefined();
-    expect(await getBridge(next.bridgeId)).toBeDefined();
-  }, 30_000);
 
   it("keeps a build a day once its deposit is checked, counting it open until the deposit is handed over", async () => {
     const build = await asKey("claiming", () => putBridge(entry));

@@ -36,6 +36,10 @@ const TOKENS = "sodax_bridge_tokens";
 const TRACK = "sodax_bridge_submit_and_track";
 const PREVIEW = "sodax_bridge_preview";
 const PREPARE = "sodax_bridge_prepare";
+// From Sonic track checks the bridge step as the tx itself (no relay message to check it by): one a Safe or a smart
+// account wraps never matches, so it's never submitted.
+const SONIC_PLAIN_TX =
+  " Their own wallet at fromAddress must send the bridge step directly, not through a Safe or a smart account: this server can't match a wrapped transaction to the bridge.";
 
 type Sides = { from: { symbol: string }; to: { symbol: string } };
 
@@ -128,7 +132,7 @@ function prepareNextStep(quote: BridgeQuote): string {
   const send =
     "chainType" in first
       ? `Once they confirm, have their ${from.chain.name} wallet send the bridge step: ${SIGN_NON_EVM_TX[first.chainType]}.`
-      : `Their wallet must be on ${from.chain.name} (chain id ${first.chainId}); switch it there first if it isn't.${approve} Once they confirm, have their wallet send ${steps}${quote.batch ? SEND_BATCH : ""}.`;
+      : `Their wallet must be on ${from.chain.name} (chain id ${first.chainId}); switch it there first if it isn't.${approve} Once they confirm, have their wallet send ${steps}${quote.batch ? SEND_BATCH : ""}.${isHubChain(from.chain.key) ? SONIC_PLAIN_TX : ""}`;
   return [
     `Show the user they send ${from.amount} ${from.symbol} on ${from.chain.name}${feeText(quote.partnerFee)} and receive ${to.amount} ${to.symbol} on ${to.chain.name}${tokenChange(quote)} at ${quote.toAddress}${sameAddress}.`,
     balanceText(quote),
@@ -242,7 +246,13 @@ export function trackDecision(result: BridgeTrack): Decision {
         "unknown",
       );
     case "relaying":
-      return pollOr(20, "The bridge is on its way to the SODAX hub.", stillMoving);
+      return pollOr(
+        20,
+        isHubChain(chain.key)
+          ? "The bridge is on its way to its destination chain."
+          : "The bridge is on its way to the SODAX hub.",
+        stillMoving,
+      );
     case "relay_failed":
       return final(
         `${

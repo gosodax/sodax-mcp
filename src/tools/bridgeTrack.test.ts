@@ -462,17 +462,11 @@ describe("sodax_bridge_submit_and_track", () => {
 
   it("waits for a tx not mined yet, and ends a failed one", async () => {
     const { bridgeId } = await prepared();
-    // A hash no chain can have holds nothing.
-    const malformed = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: "0x1234" });
-    expect(malformed.error).toMatchObject({ code: "INVALID_TX_HASH" });
-    expect((await getBridge(bridgeId))?.heldUntil).toBeUndefined();
     vi.mocked(getEvmReceipt).mockResolvedValueOnce(null);
     expect(await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX })).toMatchObject({
       status: "awaiting_source",
       terminal: false,
     });
-    // Named by a track call: its deposit may be on its way, so it's held from giving way to a new build for a while.
-    expect((await getBridge(bridgeId))?.heldUntil).toBeGreaterThan(Date.now());
     // With the build, the backend's row waits for the deposit check: no Bridge API call while the tx isn't mined.
     expect(fetchSpy.mock.calls.filter(([url]) => String(url).includes("/submit-tx"))).toEqual([]);
     vi.mocked(getEvmReceipt).mockResolvedValueOnce({ reverted: true, blockNumber: 1n, txIndex: 0, logs: [] });

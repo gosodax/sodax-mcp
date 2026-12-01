@@ -10,8 +10,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { logger } from "../logger.js";
-import { getRequestContext, runWithRequestContext } from "../requestContext.js";
-import { SIGN_WINDOW_MS, SIGN_WINDOW_TEXT, holdForTrack, secondsUntil } from "../signWindow.js";
+import { runWithRequestContext } from "../requestContext.js";
 import { ActionError } from "./errors.js";
 import { MemoryQuoteStore } from "./memoryQuoteStore.js";
 import {
@@ -67,29 +66,18 @@ export async function flushQuoteWrites(): Promise<void> {
 }
 
 /**
- * Makes room for a quote, or refuses: a key or a client at its cap of unclaimed quotes first drops the one that frees
- * first if it can, a full store one in `QuoteStore.reserve`'s order. Checked before a quote is built, and again when
- * it's put.
+ * Refuses a key with too many open quotes, or any key while the store is full of quotes it can't drop;
+ * checked before a quote is built, and again when it's put.
  */
-export async function checkQuoteRoom(keyHash: string, clientId = getRequestContext().clientId): Promise<void> {
-  refuseIfFull(await store.reserve(keyHash, clientId, Date.now()));
+export async function checkQuoteRoom(keyHash: string): Promise<void> {
+  refuseIfFull(await store.reserve(keyHash, Date.now()));
 }
 
-export async function putQuote(
-  quote: Omit<CachedQuote, "quoteId" | "expiresAt" | "signBy" | "clientId">,
-): Promise<CachedQuote> {
-  const { clientId } = getRequestContext();
-  const now = Date.now();
-  const entry: CachedQuote = {
-    ...quote,
-    ...(clientId && { clientId }),
-    quoteId: randomUUID(),
-    expiresAt: deadlineMs(quote) + GRACE_MS,
-    signBy: Math.min(now + SIGN_WINDOW_MS, deadlineMs(quote)),
-  };
+export async function putQuote(quote: Omit<CachedQuote, "quoteId" | "expiresAt">): Promise<CachedQuote> {
+  const entry = { ...quote, quoteId: randomUUID(), expiresAt: deadlineMs(quote) + GRACE_MS };
   let room: Room;
   try {
-    room = await store.reserve(entry.keyHash, clientId, now, entry);
+    room = await store.reserve(entry.keyHash, Date.now(), entry);
   } catch (error) {
     // A call that timed out may store it all the same, and it would count toward the caps until it expires.
     if (error instanceof ActionError && error.code === "UPSTREAM_UNAVAILABLE") {
@@ -104,11 +92,11 @@ export async function putQuote(
 
 function refuseIfFull(room: Room): void {
   logUnused(room.unused);
-  if (room.full === "key" || room.full === "client") {
-    const who = room.full === "key" ? "This API key" : "This client";
-    throw new ActionError("RATE_LIMITED", `${who} has too many open swap quotes.`, {
-      nextStep: `Tell the user too many swaps were prepared here and not yet sent, and wait retryAfterSec seconds before preparing again: a quote no one sent gives way ${SIGN_WINDOW_TEXT} after it was made. To watch a price meanwhile, use sodax_swap_price, which holds none.`,
-      details: { retryAfterSec: secondsUntil(room.retryAt, Date.now()) },
+  if (room.full === "key") {
+    throw new ActionError("RATE_LIMITED", "This API key has too many open swap quotes.", {
+      nextStep:
+        "Wait retryAfterSec seconds for a quote to expire, then try again. To watch a price meanwhile, use sodax_swap_price, which holds none.",
+      details: { retryAfterSec: Math.max(1, Math.ceil((room.retryAt - Date.now()) / 1000)) },
     });
   }
   if (room.full === "store") {
@@ -291,15 +279,6 @@ export async function claimRefundRelay(quote: CachedQuote, until: number, token:
  */
 export async function releaseRefundRelay(quote: CachedQuote, token: string): Promise<void> {
   await store.releaseRelay(quote.quoteId, token).catch(() => {});
-}
-
-/**
- * Named by a track or cancel call with a well-formed hash: held for a while (`holdForTrack`). Best-effort: a hold the
- * store missed only lets an unsent quote give way sooner.
- */
-export async function holdQuote(quote: CachedQuote): Promise<void> {
-  const until = holdForTrack(quote);
-  await store.hold(quote.quoteId, until).catch(() => {});
 }
 
 /** Since when track has been called for this quote with `txHash`: now, the first time. */

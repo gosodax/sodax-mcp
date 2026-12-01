@@ -12,7 +12,6 @@
 
 import { SODAX_ENV } from "../../constants.js";
 import { type RedisClient, RedisStore, connectRedisStore } from "../redisStore.js";
-import { MAX_OPEN_PER_CLIENT } from "../signWindow.js";
 import {
   type CachedQuote,
   HANDED_OVER_RETENTION_MS,
@@ -38,19 +37,14 @@ const EXPIRY_SLACK_MS = 60 * 60 * 1000;
 const INDEX_TTL_MS = HANDED_OVER_RETENTION_MS + EXPIRY_SLACK_MS;
 
 // Shared by every script. ARGV[1..4]: prefix, now, expiry slack, index TTL. Indexes, by quoteId:
-// all (score: expiresAt), pending (not handed over; expiresAt), unclaimed (deadline), unsent (unclaimed; when it can
-// give way, signWindow's freesAt), open:<keyHash> and client:<clientId> (unclaimed, per key and per client; freesAt),
-// ended (submitted, cancelled or closed; deadline), hubRefund (left to the hub's refund; deadline). `unclaimed`,
-// `ended`, `hubRefund` and `unsent` are the eviction ranks, in that order.
+// all (score: expiresAt), pending (not handed over; expiresAt), unclaimed (deadline), open:<keyHash> (unclaimed, per
+// key; expiresAt), ended (submitted, cancelled or closed; deadline), hubRefund (left to the hub's refund; deadline).
+// `unclaimed`, `ended` and `hubRefund` are the eviction ranks, in that order.
 const LUA_COMMON = `
 local p, now, slack, indexTtl = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
 local RANK = {submitted = 'ended', cancelled = 'ended', closed = 'ended', left_to_refund = 'hubRefund'}
-local STATE_INDEXES = {'pending', 'unclaimed', 'unsent', 'ended', 'hubRefund'}
+local STATE_INDEXES = {'pending', 'unclaimed', 'ended', 'hubRefund'}
 local function k(name) return p .. name end
-local function freesAt(id)
-  local f = redis.call('HMGET', k('q:' .. id), 'signBy', 'heldUntil')
-  return math.max(tonumber(f[1]) or 0, tonumber(f[2]) or 0)
-end
 local function index(name, score, id)
   redis.call('ZADD', k(name), score, id)
   redis.call('PEXPIRE', k(name), indexTtl)
@@ -59,13 +53,12 @@ local function expireAt(id, expiresAt)
   redis.call('PEXPIRE', k('q:' .. id), math.max(expiresAt - now + slack, 1000))
 end
 local function drop(id)
-  local f = redis.call('HMGET', k('q:' .. id), 'keyHash', 'src', 'dst', 'clientId')
+  local f = redis.call('HMGET', k('q:' .. id), 'keyHash', 'src', 'dst')
   local unused = redis.call('ZSCORE', k('unclaimed'), id)
   redis.call('DEL', k('q:' .. id))
   redis.call('ZREM', k('all'), id)
   for _, name in ipairs(STATE_INDEXES) do redis.call('ZREM', k(name), id) end
   if f[1] then redis.call('ZREM', k('open:' .. f[1]), id) end
-  if f[4] then redis.call('ZREM', k('client:' .. f[4]), id) end
   return unused, f
 end
 local function record(out, id, reason, f)
@@ -86,7 +79,6 @@ local function setRank(id, how)
   local rank = RANK[how]
   if not f[2] then rank = 'unclaimed' end
   if rank then index(rank, f[1], id) end
-  if not f[2] then index('unsent', freesAt(id), id) end
 end
 -- How many quotes are open (not handed over, not expired), and when the last of them expires.
 local function openQuotes()
@@ -95,65 +87,45 @@ local function openQuotes()
 end
 `;
 
-// ARGV[5..9]: keyHash, clientId ('' without one), MAX_QUOTES, MAX_QUOTES_PER_KEY, MAX_OPEN_PER_CLIENT; to store a quote,
-// ARGV[10] its quoteId and the hash's fields after. Returns {"ok" | "key" | "client" | "store", retryAt, ...unused
-// quotes, 5 values each}.
+// ARGV[5..7]: keyHash, MAX_QUOTES, MAX_QUOTES_PER_KEY; to store a quote, ARGV[8] its quoteId and the hash's fields
+// after. Returns {"ok" | "key" | "store", retryAt, ...unused quotes, 5 values each}.
 const RESERVE = `${LUA_COMMON}
-local keyHash, clientId = ARGV[5], ARGV[6]
-local maxQuotes, maxPerKey, maxPerClient = tonumber(ARGV[7]), tonumber(ARGV[8]), tonumber(ARGV[9])
+local keyHash, maxQuotes, maxPerKey = ARGV[5], tonumber(ARGV[6]), tonumber(ARGV[7])
+local open = k('open:' .. keyHash)
+if redis.call('ZCARD', open) >= maxPerKey then
+  redis.call('ZREMRANGEBYSCORE', open, '-inf', now)
+  if redis.call('ZCARD', open) >= maxPerKey then
+    return {'key', redis.call('ZRANGE', open, 0, 0, 'WITHSCORES')[2]}
+  end
+end
 local out = {'ok', '0'}
--- At an owner's cap, its open quote that frees first gives way if it can; false, and when it can, if it can't yet.
-local function ownerRoom(set, max, full)
-  if redis.call('ZCARD', set) < max then return true end
-  local first = redis.call('ZRANGE', set, 0, 0, 'WITHSCORES')
-  if tonumber(first[2]) > now then
-    out[1], out[2] = full, first[2]
-    return false
-  end
-  local expiresAt = tonumber(redis.call('HGET', k('q:' .. first[1]), 'expiresAt') or '0')
-  redis.call('ZREM', set, first[1])
-  local unused, f = drop(first[1])
-  if unused and f[1] then record(out, first[1], expiresAt <= now and 'expired' or 'evicted', f) end
-  return true
-end
--- What a full store drops: unclaimed past its deadline and releasable (of the first 100, held ones skipped); one that
--- ended; one left to the hub's refund; last one unclaimed and releasable before its deadline.
-local function evictable()
-  for _, id in ipairs(redis.call('ZRANGEBYSCORE', k('unclaimed'), '-inf', now, 'LIMIT', 0, 100)) do
-    if freesAt(id) <= now then return id end
-  end
-  for _, rank in ipairs({'ended', 'hubRefund', 'unsent'}) do
-    local id = redis.call('ZRANGEBYSCORE', k(rank), '-inf', now, 'LIMIT', 0, 1)[1]
-    if id then return id end
-  end
-end
-if not ownerRoom(k('open:' .. keyHash), maxPerKey, 'key') then return out end
-if clientId ~= '' and not ownerRoom(k('client:' .. clientId), maxPerClient, 'client') then return out end
 if redis.call('ZCARD', k('all')) >= maxQuotes then
   sweep(out)
   if redis.call('ZCARD', k('all')) >= maxQuotes then
-    local id = evictable()
-    if not id then
-      out[1] = 'store'
-      return out
+    out[1] = 'store'
+    for _, rank in ipairs({'unclaimed', 'ended', 'hubRefund'}) do
+      local id = redis.call('ZRANGEBYSCORE', k(rank), '-inf', now, 'LIMIT', 0, 1)[1]
+      if id then
+        local _, f = drop(id)
+        if rank == 'unclaimed' then record(out, id, 'evicted', f) end
+        out[1] = 'ok'
+        break
+      end
     end
-    local unused, f = drop(id)
-    if unused and f[1] then record(out, id, 'evicted', f) end
+    if out[1] == 'store' then return out end
   end
 end
-if ARGV[10] then
-  local id = ARGV[10]
+if ARGV[8] then
+  local id = ARGV[8]
   local q = k('q:' .. id)
-  redis.call('HSET', q, unpack(ARGV, 11))
+  redis.call('HSET', q, unpack(ARGV, 9))
   local f = redis.call('HMGET', q, 'expiresAt', 'deadlineMs')
-  local expiresAt, frees = tonumber(f[1]), freesAt(id)
+  local expiresAt = tonumber(f[1])
   expireAt(id, expiresAt)
   index('all', expiresAt, id)
   index('pending', expiresAt, id)
   index('unclaimed', f[2], id)
-  index('unsent', frees, id)
-  index('open:' .. keyHash, frees, id)
-  if clientId ~= '' then index('client:' .. clientId, frees, id) end
+  index('open:' .. keyHash, expiresAt, id)
 end
 return out
 `;
@@ -171,12 +143,9 @@ local q = k('q:' .. id)
 if redis.call('EXISTS', q) == 0 then return 'gone' end
 local held = redis.call('HGET', q, 'depositTxHash')
 if not held then
-  local f = redis.call('HMGET', q, 'keyHash', 'clientId')
   redis.call('HSET', q, 'depositTxHash', tx)
-  redis.call('ZREM', k('open:' .. f[1]), id)
-  if f[2] then redis.call('ZREM', k('client:' .. f[2]), id) end
+  redis.call('ZREM', k('open:' .. redis.call('HGET', q, 'keyHash')), id)
   redis.call('ZREM', k('unclaimed'), id)
-  redis.call('ZREM', k('unsent'), id)
   return 'claimed'
 end
 if held == tx then return 'claimed' end
@@ -241,21 +210,6 @@ if redis.call('HGET', q, 'relayToken') == ARGV[6] then redis.call('HDEL', q, 're
 return 1
 `;
 
-// ARGV[5..6]: quoteId, until. A quote still unclaimed moves in the indexes that weigh when it can give way; XX: one
-// claimed is in none of them.
-const HOLD = `${LUA_COMMON}
-local id = ARGV[5]
-local q = k('q:' .. id)
-if redis.call('EXISTS', q) == 0 then return 0 end
-redis.call('HSET', q, 'heldUntil', ARGV[6])
-local f = redis.call('HMGET', q, 'keyHash', 'clientId')
-local frees = freesAt(id)
-redis.call('ZADD', k('unsent'), 'XX', frees, id)
-redis.call('ZADD', k('open:' .. f[1]), 'XX', frees, id)
-if f[2] then redis.call('ZADD', k('client:' .. f[2]), 'XX', frees, id) end
-return 1
-`;
-
 // ARGV[5..6]: quoteId, txHash. Returns when that tx was first tracked, or nil if the quote is gone.
 const TRACKED_SINCE = `${LUA_COMMON}
 local q = k('q:' .. ARGV[5])
@@ -284,9 +238,6 @@ type Stored = Omit<
   | "inputAmount"
   | "minOutputAmount"
   | "keyHash"
-  | "clientId"
-  | "signBy"
-  | "heldUntil"
   | "srcChainKey"
   | "dstChainKey"
   | "expiresAt"
@@ -300,9 +251,6 @@ type Stored = Omit<
 function toFields(quote: CachedQuote): string[] {
   const {
     keyHash,
-    clientId,
-    signBy,
-    heldUntil,
     srcChainKey,
     dstChainKey,
     expiresAt,
@@ -321,13 +269,10 @@ function toFields(quote: CachedQuote): string[] {
   const fields: Record<string, string | undefined> = {
     quote: JSON.stringify(stored),
     keyHash,
-    clientId,
     src: srcChainKey,
     dst: dstChainKey,
     deadlineMs: String(deadlineMs(quote)),
     expiresAt: String(expiresAt),
-    signBy: String(signBy),
-    heldUntil: heldUntil?.toString(),
     depositTxHash,
     handedOver,
     submitRefused: submitRefused && "1",
@@ -346,12 +291,9 @@ function fromFields(hash: Record<string, string>): CachedQuote | undefined {
     inputAmount: BigInt(stored.inputAmount),
     minOutputAmount: BigInt(stored.minOutputAmount),
     keyHash: hash.keyHash,
-    ...(hash.clientId && { clientId: hash.clientId }),
     srcChainKey: hash.src,
     dstChainKey: hash.dst,
     expiresAt: Number(hash.expiresAt),
-    signBy: Number(hash.signBy ?? 0),
-    ...(hash.heldUntil && { heldUntil: Number(hash.heldUntil) }),
     ...(hash.depositTxHash && { depositTxHash: hash.depositTxHash }),
     ...(hash.handedOver && { handedOver: hash.handedOver as HandedOver }),
     ...(hash.submitRefused && { submitRefused: true as const }),
@@ -381,12 +323,12 @@ export class RedisQuoteStore extends RedisStore implements QuoteStore {
     super(client, prefix, "swap quote store", [EXPIRY_SLACK_MS, INDEX_TTL_MS]);
   }
 
-  async reserve(keyHash: string, clientId: string | undefined, now: number, quote?: CachedQuote): Promise<Room> {
+  async reserve(keyHash: string, now: number, quote?: CachedQuote): Promise<Room> {
     const put = quote ? [quote.quoteId, ...toFields(quote)] : [];
-    const args = [keyHash, clientId ?? "", MAX_QUOTES, MAX_QUOTES_PER_KEY, MAX_OPEN_PER_CLIENT, ...put];
+    const args = [keyHash, MAX_QUOTES, MAX_QUOTES_PER_KEY, ...put];
     const reply = (await this.run(RESERVE, now, args, logLateUnused)) as string[];
+    if (reply[0] === "key") return { full: "key", retryAt: Number(reply[1]), unused: [] };
     const unused = unusedFrom(reply, 2);
-    if (reply[0] === "key" || reply[0] === "client") return { full: reply[0], retryAt: Number(reply[1]), unused };
     return reply[0] === "store" ? { full: "store", unused } : { unused };
   }
 
@@ -425,10 +367,6 @@ export class RedisQuoteStore extends RedisStore implements QuoteStore {
 
   async releaseRelay(quoteId: string, token: string): Promise<void> {
     await this.run(RELEASE_RELAY, Date.now(), [quoteId, token]);
-  }
-
-  async hold(quoteId: string, until: number): Promise<void> {
-    await this.run(HOLD, Date.now(), [quoteId, until]);
   }
 
   async trackedSince(quoteId: string, txHash: string, now: number): Promise<number | undefined> {

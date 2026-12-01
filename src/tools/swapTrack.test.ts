@@ -25,7 +25,6 @@ import {
   TX,
   USER,
   cacheQuote,
-  cachedQuote,
   callTool,
   claimQuote,
   stubBackend,
@@ -214,15 +213,8 @@ describe("sodax_swap_submit_and_track", () => {
     const calls = stubBackend();
     vi.mocked(getEvmReceipt).mockResolvedValue(null);
     vi.mocked(isTxKnown).mockResolvedValue(seen);
-    const quote = await cacheQuote();
-    // A hash no chain can have holds nothing.
-    const malformed = await track({ txHash: "0x1234", quoteId: quote.quoteId });
-    expect(malformed.out.error).toMatchObject({ code: "INVALID_TX_HASH" });
-    expect((await cachedQuote(quote.quoteId)).heldUntil).toBeUndefined();
-    const { out } = await track({ txHash: TX, quoteId: quote.quoteId });
+    const { out } = await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId });
     expect(out).toMatchObject({ status: "awaiting_source_confirmation", seenOnChain: seen, retryAfterSec: 15 });
-    // Named by a track call: its deposit may be on its way, so it's held from giving way to a new quote for a while.
-    expect((await cachedQuote(quote.quoteId)).heldUntil).toBeGreaterThan(Date.now());
     expect(out.nextStep).toContain("don't resend it");
     expect(out.nextStep).toContain(hint);
     expect(out.nextStep.includes("if it was never sent, stop tracking it")).toBe(!seen);

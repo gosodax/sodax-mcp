@@ -8,7 +8,6 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { getBridgeCatalog } from "../services/bridge/catalog.js";
 import { getRequestContext } from "../services/requestContext.js";
-import { SIGN_WINDOW_TEXT } from "../services/signWindow.js";
 import { readBalances } from "../services/swap/balance.js";
 import { cancelSwap } from "../services/swap/cancel.js";
 import { ActionError } from "../services/swap/errors.js";
@@ -96,7 +95,7 @@ export function registerSwapTools(server: McpServer): void {
   registerActionTool(
     server,
     "sodax_swap_prepare",
-    `Prepare a cross-chain swap for the user's wallet to sign: the transactions in order (approve if needed, then the swap) and the quoteId sodax_swap_submit_and_track needs. Its steps are to be sent within ${SIGN_WINDOW_TEXT} (expiresAt), so call it once the user has seen the price and is ready to sign, with a wallet tool that can sign and send on the source chain; to show or watch a price, use sodax_swap_price. This server never signs or moves funds.`,
+    "Prepare a cross-chain swap for the user's wallet to sign: the transactions in order (approve if needed, then the swap) and the quoteId sodax_swap_submit_and_track needs. It holds the quote until its deadline (expiresAt), so call it once the user has seen the price and is ready to sign, with a wallet tool that can sign and send on the source chain; to show or watch a price, use sodax_swap_price. This server never signs or moves funds.",
     {
       ...pairArgs(),
       fromAddress: addressArg().describe(
@@ -121,7 +120,7 @@ export function registerSwapTools(server: McpServer): void {
         .max(60)
         .default(DEFAULT_DEADLINE_MINUTES)
         .describe(
-          `The swap's on-chain deadline, in minutes: past it, a swap no solver filled is refunded. The steps are still to be sent within ${SIGN_WINDOW_TEXT} (expiresAt).`,
+          "Minutes the user has to send the swap before the quote expires (expiresAt): past it, a swap no solver filled is refunded.",
         ),
     },
     { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },

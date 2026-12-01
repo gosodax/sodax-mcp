@@ -93,10 +93,7 @@ export type SwapQuote =
       quoteId: string;
       /** The hub's id of the intent, for `GET /intent/:intentHash` and the logs. */
       intentHash: string;
-      /**
-       * ISO time to send the steps by: 5 minutes from preparing, or the intent's deadline if sooner. Track the swap
-       * even if sent later; a quote nobody tracked by then may give way to a new one.
-       */
+      /** ISO time; the swap step must be mined, and tracked, before it. */
       expiresAt: string;
       /** Seconds from now to `expiresAt`, for agents that can't do time arithmetic. */
       expiresInSec: number;
@@ -304,7 +301,7 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
     throw new ActionError("DEADLINE_TOO_SHORT", "Preparing the swap left too little time to send it.");
   }
 
-  const { quoteId, signBy } = await putQuote({
+  const { quoteId } = await putQuote({
     ...request,
     intent: built.intent,
     relayData: built.relayData,
@@ -318,8 +315,8 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
     slippageBps,
     quoteId,
     intentHash: intentHash(built.intent),
-    expiresAt: new Date(signBy).toISOString(),
-    expiresInSec: Math.max(0, Math.floor((signBy - Date.now()) / 1000)),
+    expiresAt: new Date(Number(deadline) * 1000).toISOString(),
+    expiresInSec: Math.max(0, Math.floor(Number(deadline) - Date.now() / 1000)),
     fromAddress,
     toAddress,
     checks: { balance: "not_checked", recipient },

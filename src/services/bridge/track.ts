@@ -3,9 +3,8 @@
  * followed to the hub and on. Track trusts only the build kept here and the chains: a backend row is read for its
  * progress, never as proof that a tx is this bridge's deposit.
  *
- * Without the build (a restart, or 35 minutes past a prepare never tracked), a bridge the backend already has is still
- * followed; one it hasn't is left to the operator, as the swap tools do with a deposit whose quote is gone. Track runs
- * right after the wallet broadcasts, so that's a bridge signed and never tracked in time.
+ * Without the build (a restart, or 35 minutes past its prepare, tracked or not), a bridge the backend already has is
+ * still followed; one it hasn't is left to the operator, as the swap tools do with a deposit whose quote is gone.
  */
 
 import { HUB_CHAIN_KEY, hubConfig, isBitcoinChainKey, isInjectiveChainKey, spokeChainConfig } from "@sodax/types";
@@ -48,7 +47,7 @@ import { readWhileWaiting } from "../trackWait.js";
 import { TtlCache } from "../ttlCache.js";
 import { type BridgeTxStatus, getBridgeTxStatus, submitBridgeTx } from "./bridgeApi.js";
 import { getBridgeCatalog } from "./catalog.js";
-import { type PreparedBridge, claimBridge, getBridge, holdBridge, markHandedOver } from "./store.js";
+import { type PreparedBridge, claimBridge, getBridge, markHandedOver } from "./store.js";
 
 interface BridgeRef {
   txHash: string;
@@ -172,8 +171,6 @@ export function clearPollClock(): void {
 
 async function follow(base: BridgeRef, source: SwapSource, bridge: PreparedBridge | undefined): Promise<BridgeTrack> {
   const { txHash } = base;
-  // Only once the hash is one the chain can have: a malformed one holds nothing.
-  if (bridge) await holdBridge(bridge);
   // A row is this build's only once the tx was checked as its deposit; until then it may be anyone's, so it's read
   // only after that check, and a deposit not mined yet costs no Bridge API call.
   const trusted = !bridge || bridge.depositTxHash === txHash;

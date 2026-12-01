@@ -22,7 +22,7 @@ import type { BridgeRequest } from "./bridgeApi.js";
 import { buildEvmBridge, buildNonEvmBridge } from "./build.js";
 import { getBridgeCatalog } from "./catalog.js";
 import { chainToken, checkBridgeLimit, checkBridgePair } from "./pair.js";
-import { checkBridgeRoom, putBridge } from "./store.js";
+import { SIGN_WINDOW_MS, checkBridgeRoom, putBridge } from "./store.js";
 
 /** A bridge as a preview takes it: what is sent and received, no addresses. */
 export interface BridgePairInput {
@@ -220,14 +220,16 @@ export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee)
         deposit: { to: built.deposit.to, data: built.deposit.data, value: built.deposit.value },
       }),
   });
+  // What the agent is told; the build itself is kept 30 minutes past it.
+  const sendBy = Date.now() + SIGN_WINDOW_MS;
   const read = await reading;
   // The token sent, or the native coin when that's the one.
   const balance = read && { token: read.token ?? read.native, native: read.native };
   return {
     status: "ready",
     bridgeId: kept.bridgeId,
-    expiresAt: new Date(kept.signBy).toISOString(),
-    expiresInSec: Math.round((kept.signBy - Date.now()) / 1000),
+    expiresAt: new Date(sendBy).toISOString(),
+    expiresInSec: Math.round((sendBy - Date.now()) / 1000),
     from: describe(from, amount),
     to: describe(to, delivered),
     partnerFee: fee,
