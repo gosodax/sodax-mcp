@@ -21,7 +21,15 @@ function fakeRes() {
 /** Resolves a connection, by default with the switch on and no key check. */
 function resolve(req: Request, swapToolsEnabled = true, keyChecker?: KeyChecker) {
   const res = fakeRes();
-  return { connection: resolveConnection(req, res as unknown as Response, swapToolsEnabled, false, keyChecker), res };
+  return {
+    connection: resolveConnection(
+      req,
+      res as unknown as Response,
+      { swap: swapToolsEnabled, bridge: false },
+      keyChecker,
+    ),
+    res,
+  };
 }
 
 let warn: ReturnType<typeof vi.spyOn>;
@@ -208,7 +216,10 @@ describe("with a key check", () => {
     const connect = (query: Record<string, string>, keyChecker: KeyChecker) => {
       const res = fakeRes();
       const req = fakeReq(query, { "x-api-key": KEY });
-      return { connection: resolveConnection(req, res as unknown as Response, true, true, keyChecker), res };
+      return {
+        connection: resolveConnection(req, res as unknown as Response, { swap: true, bridge: true }, keyChecker),
+        res,
+      };
     };
 
     it("refuses a bridge connection whose key lacks them, as a key minted before bridges does", () => {
@@ -236,7 +247,7 @@ describe("with a key check", () => {
       const res = fakeRes();
       const req = fakeReq({}, { "x-api-key": KEY });
       const keyChecker = checker("enforce", { scopes: ["bridge:read", "bridge:write"] });
-      const connection = resolveConnection(req, res as unknown as Response, false, true, keyChecker);
+      const connection = resolveConnection(req, res as unknown as Response, { swap: false, bridge: true }, keyChecker);
       expect(connection?.toolsets).toMatchObject({ swap: false, bridge: true });
       expect(res.locals.keyCheck).toEqual(OK);
     });

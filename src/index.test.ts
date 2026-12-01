@@ -48,7 +48,7 @@ const upstreamStub = (...args: Parameters<typeof fetch>) =>
     : Promise.resolve(new Response("[]", { status: 200 }));
 
 beforeAll(async () => {
-  server = createHttpApp(true).listen(0, "127.0.0.1");
+  server = createHttpApp({ swap: true, bridge: false }).listen(0, "127.0.0.1");
   await once(server, "listening");
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   local.push(base);
@@ -563,7 +563,7 @@ describe("the records about the server itself", () => {
   it("names how it was started: overridden RPCs by chain only, never a URL", () => {
     const config = bootConfig(
       { solana: { rpcUrl: "https://rpc.example/KEY" }, "0xa4b1.arbitrum": { rpcUrl: "x" } },
-      true,
+      { swap: true, bridge: false },
     );
     expect(config).toMatchObject({
       "app.version": expect.any(String),
@@ -575,7 +575,7 @@ describe("the records about the server itself", () => {
       "log.level": expect.any(String),
     });
     expect(JSON.stringify(config)).not.toContain("rpc.example");
-    expect(bootConfig({}, false)["rpc_overrides.chains"]).toBeUndefined();
+    expect(bootConfig({}, { swap: false, bridge: false })["rpc_overrides.chains"]).toBeUndefined();
   });
 });
 
@@ -607,7 +607,7 @@ describe("with a key check", () => {
   let keyBase: string;
 
   beforeAll(async () => {
-    keyServer = createHttpApp(true, false, keyChecker).listen(0, "127.0.0.1");
+    keyServer = createHttpApp({ swap: true, bridge: false }, keyChecker).listen(0, "127.0.0.1");
     await once(keyServer, "listening");
     keyBase = `http://127.0.0.1:${(keyServer.address() as AddressInfo).port}`;
     local.push(keyBase);
@@ -738,7 +738,7 @@ describe("with a key check", () => {
   });
 
   it("names the mode on the boot record", () => {
-    expect(bootConfig({}, true, false, "enforce")["key_check.mode"]).toBe("enforce");
-    expect(bootConfig({}, true)["key_check.mode"]).toBeUndefined();
+    expect(bootConfig({}, { swap: true, bridge: false }, "enforce")["key_check.mode"]).toBe("enforce");
+    expect(bootConfig({}, { swap: true, bridge: false })["key_check.mode"]).toBeUndefined();
   });
 });

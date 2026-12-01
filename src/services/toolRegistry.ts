@@ -17,18 +17,27 @@
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { AnySchema, ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import { KEYED_TOOLSETS, type KeyedToolset } from "./toolsets.js";
 
-/** Landing-page / `/api` module a tool belongs to. */
-export type ToolModule =
-  | "config"
-  | "intents"
-  | "relay"
-  | "amm"
-  | "moneyMarket"
-  | "partnersAndToken"
-  | "sdkDocs"
-  | "swap"
-  | "bridge";
+// The builder toolset's modules, in the order `/api` lists them. `sdkDocs` holds the docs_* meta-tools only.
+const BUILDER_MODULES = ["config", "intents", "relay", "amm", "moneyMarket", "partnersAndToken", "sdkDocs"] as const;
+
+/** Landing-page / `/api` module a tool belongs to. A keyed toolset's tools are one module, under its name. */
+export type ToolModule = (typeof BUILDER_MODULES)[number] | KeyedToolset;
+
+/** A module whose tools are static: counted and listed from the registry. */
+type StaticModule = Exclude<ToolModule, "sdkDocs">;
+const STATIC_MODULES = [...BUILDER_MODULES, ...KEYED_TOOLSETS].filter(
+  (module): module is StaticModule => module !== "sdkDocs",
+);
+
+type ToolGroup = "api" | "relay" | KeyedToolset | "sdkDocs";
+type StaticGroup = Exclude<ToolGroup, "sdkDocs">;
+const STATIC_GROUPS: readonly StaticGroup[] = ["api", "relay", ...KEYED_TOOLSETS];
+const STANDALONE_GROUPS: readonly ToolModule[] = ["relay", "sdkDocs", ...KEYED_TOOLSETS];
+
+const perStaticModule = <T>(value: () => T) =>
+  Object.fromEntries(STATIC_MODULES.map(module => [module, value()])) as Record<StaticModule, T>;
 
 export interface RegisteredToolInfo {
   name: string;
@@ -84,17 +93,8 @@ export function getToolModule(toolName: string): ToolModule | undefined {
  * Tool names grouped by module, in registration order — feeds the `/api`
  * route. `sdkDocs` is excluded (the caller appends the live SDK docs list).
  */
-export function getToolNamesByModule(): Record<Exclude<ToolModule, "sdkDocs">, string[]> {
-  const groups: Record<Exclude<ToolModule, "sdkDocs">, string[]> = {
-    config: [],
-    intents: [],
-    relay: [],
-    amm: [],
-    moneyMarket: [],
-    partnersAndToken: [],
-    swap: [],
-    bridge: [],
-  };
+export function getToolNamesByModule(): Record<StaticModule, string[]> {
+  const groups = perStaticModule<string[]>(() => []);
   for (const tool of registry) {
     if (tool.module === "sdkDocs") continue;
     groups[tool.module].push(tool.name);
@@ -105,17 +105,8 @@ export function getToolNamesByModule(): Record<Exclude<ToolModule, "sdkDocs">, s
 /** Per-module counts for the landing-page badges (sdkDocs counted at runtime).
  * Counts in a single pass rather than materializing name arrays just to read
  * their length. */
-export function getToolCountsByModule(): Record<Exclude<ToolModule, "sdkDocs">, number> {
-  const counts: Record<Exclude<ToolModule, "sdkDocs">, number> = {
-    config: 0,
-    intents: 0,
-    relay: 0,
-    amm: 0,
-    moneyMarket: 0,
-    partnersAndToken: 0,
-    swap: 0,
-    bridge: 0,
-  };
+export function getToolCountsByModule(): Record<StaticModule, number> {
+  const counts = perStaticModule(() => 0);
   for (const tool of registry) {
     if (tool.module === "sdkDocs") continue;
     counts[tool.module]++;
@@ -125,12 +116,12 @@ export function getToolCountsByModule(): Record<Exclude<ToolModule, "sdkDocs">, 
 
 /**
  * The group a module reports under, in `/health` and in analytics: `relay`,
- * `swap`, `bridge` and `sdkDocs` stand alone; every other module is `api`. Deriving `api`
+ * `sdkDocs` and each keyed toolset stand alone; every other module is `api`. Deriving `api`
  * as "everything else" means a newly added module is counted automatically
  * rather than silently dropped by an allowlist.
  */
-export function toolGroup(module: ToolModule): "api" | "relay" | "swap" | "bridge" | "sdkDocs" {
-  return module === "relay" || module === "swap" || module === "bridge" || module === "sdkDocs" ? module : "api";
+export function toolGroup(module: ToolModule): ToolGroup {
+  return STANDALONE_GROUPS.includes(module) ? (module as ToolGroup) : "api";
 }
 
 /**
@@ -138,11 +129,11 @@ export function toolGroup(module: ToolModule): "api" | "relay" | "swap" | "bridg
  * (module "sdkDocs") are excluded — the sdkDocs total is counted at runtime from
  * the live SDK docs tool list, so callers add it to `total`.
  */
-export function getStaticToolCounts(): { api: number; relay: number; swap: number; bridge: number; total: number } {
-  const counts = { api: 0, relay: 0, swap: 0, bridge: 0 };
+export function getStaticToolCounts(): Record<StaticGroup | "total", number> {
+  const counts = Object.fromEntries(STATIC_GROUPS.map(group => [group, 0])) as Record<StaticGroup, number>;
   for (const tool of registry) {
     const group = toolGroup(tool.module);
     if (group !== "sdkDocs") counts[group]++;
   }
-  return { ...counts, total: counts.api + counts.relay + counts.swap + counts.bridge };
+  return { ...counts, total: STATIC_GROUPS.reduce((sum, group) => sum + counts[group], 0) };
 }

@@ -10,6 +10,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { BRIDGE_HELP, SWAP_HELP } from "./constants.js";
 import { withAnalytics } from "./services/analytics.js";
 import type { ToolSelection, Toolsets } from "./services/profiles.js";
+import { KEYED_TOOLSETS, TOOLSET_NAMES, type ToolsetName } from "./services/toolsets.js";
 import { registerBridgeTools } from "./tools/bridge.js";
 import { registerDocsProxyTools } from "./tools/docsProxy.js";
 import { NEXT_ACTION_JSON_SCHEMA, NEXT_ACTION_SCHEMA_URI, NEXT_ACTION_URI } from "./tools/nextActionSchema.js";
@@ -99,43 +100,61 @@ const BRIDGE_INSTRUCTIONS = [
   BRIDGE_HELP,
 ].join(" ");
 
-const INSTRUCTIONS: Record<keyof Toolsets, string> = {
-  builder: BUILDER_INSTRUCTIONS,
-  swap: SWAP_INSTRUCTIONS,
-  bridge: BRIDGE_INSTRUCTIONS,
+type Registrar = (server: McpServer) => void;
+
+/**
+ * What each toolset is made of: its static tools in registration order, its block of the instructions, and
+ * `withBuilder`, said when the builder tools are on too, since those that relay, quote and look up intents compete
+ * with its own. createServer registers the tools on a real server and seedToolRegistry records them for the counts,
+ * so the two can't drift.
+ */
+const COMPOSITION: Record<ToolsetName, { registrars: Registrar[]; instructions: string; withBuilder?: string }> = {
+  builder: {
+    registrars: [registerSodaxApiTools, registerSolverRelayTools],
+    instructions: BUILDER_INSTRUCTIONS,
+  },
+  swap: {
+    registrars: [registerSwapTools],
+    instructions: SWAP_INSTRUCTIONS,
+    withBuilder:
+      "For a user's swap use the `sodax_swap_*` tools, not `sodax_relay_submit_tx`, `sodax_get_transaction` or `sodax_get_solver_quote`.",
+  },
+  bridge: {
+    registrars: [registerBridgeTools],
+    instructions: BRIDGE_INSTRUCTIONS,
+    withBuilder:
+      "For a user's bridge use the `sodax_bridge_*` tools, not `sodax_relay_submit_tx` or `sodax_get_transaction`.",
+  },
 };
 
-// With both toolsets, builder tools that relay, quote and look up intents compete with the swap tools.
-const BOTH_INSTRUCTIONS =
-  "For a user's swap use the `sodax_swap_*` tools, not `sodax_relay_submit_tx`, `sodax_get_transaction` or `sodax_get_solver_quote`.";
-const BOTH_BRIDGE_INSTRUCTIONS =
-  "For a user's bridge use the `sodax_bridge_*` tools, not `sodax_relay_submit_tx` or `sodax_get_transaction`.";
+/** The toolsets that are on, in table order. */
+const enabled = (toolsets: Toolsets): ToolsetName[] => TOOLSET_NAMES.filter(toolset => toolsets[toolset]);
 
-// The token lookup and balance tools serve swap and bridge alike: registered once, for whichever are on.
-const registerSwapTokenTools = (server: McpServer) => registerTokenTools(server, ["swap"]);
-const registerBridgeTokenTools = (server: McpServer) => registerTokenTools(server, ["bridge"]);
-const registerBothTokenTools = (server: McpServer) => registerTokenTools(server, ["swap", "bridge"]);
+const anyKeyed = (toolsets: Toolsets): boolean => KEYED_TOOLSETS.some(toolset => toolsets[toolset]);
 
-// The static tools of each toolset, in registration order. createServer registers them on a real
-// server and seedToolRegistry records them for the counts, so the two can't drift.
-const STATIC_REGISTRARS: Record<keyof Toolsets, ((server: McpServer) => void)[]> = {
-  builder: [registerSodaxApiTools, registerSolverRelayTools],
-  swap: [registerSwapTokenTools, registerSwapTools],
-  bridge: [registerBridgeTokenTools, registerBridgeTools],
-};
-
-/** Every static registrar of the toolsets that are on; the token tools once, for both when both are on. */
-function registrarsFor(toolsets: Toolsets): ((server: McpServer) => void)[] {
-  const registrars = enabled(toolsets, STATIC_REGISTRARS).flat();
-  if (!toolsets.swap || !toolsets.bridge) return registrars;
-  return registrars
-    .filter(register => register !== registerBridgeTokenTools)
-    .map(register => (register === registerSwapTokenTools ? registerBothTokenTools : register));
+/**
+ * Every static registrar of the toolsets that are on. The token lookup and balance tools serve the keyed toolsets
+ * alike: registered once, ahead of the first one's own tools, for whichever are on.
+ */
+function registrarsFor(toolsets: Toolsets): Registrar[] {
+  const [first, ...rest] = KEYED_TOOLSETS.filter(toolset => toolsets[toolset]);
+  return enabled(toolsets).flatMap(toolset => [
+    ...(toolset === first ? [(server: McpServer) => registerTokenTools(server, [first, ...rest])] : []),
+    ...COMPOSITION[toolset].registrars,
+  ]);
 }
 
-/** The entries of a per-toolset map for the toolsets that are on, in map order. */
-function enabled<T>(toolsets: Toolsets, perToolset: Record<keyof Toolsets, T>): T[] {
-  return (Object.keys(perToolset) as (keyof Toolsets)[]).filter(toolset => toolsets[toolset]).map(t => perToolset[t]);
+/** One block per toolset, then what the keyed ones share, then what each says beside the builder tools. */
+function instructionsFor(toolsets: ToolSelection): string {
+  const on = enabled(toolsets);
+  return [
+    ...on.map(toolset => COMPOSITION[toolset].instructions),
+    anyKeyed(toolsets) ? ACTION_RULES : undefined,
+    ...(toolsets.builder ? on.map(toolset => COMPOSITION[toolset].withBuilder) : []),
+    toolsets.keyHint,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /**
@@ -150,15 +169,7 @@ export async function createServer(toolsets: ToolSelection, clientId?: string): 
       version: SERVER_VERSION,
     },
     {
-      instructions: [
-        ...enabled(toolsets, INSTRUCTIONS),
-        toolsets.swap || toolsets.bridge ? ACTION_RULES : undefined,
-        toolsets.builder && toolsets.swap ? BOTH_INSTRUCTIONS : undefined,
-        toolsets.builder && toolsets.bridge ? BOTH_BRIDGE_INSTRUCTIONS : undefined,
-        toolsets.keyHint,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
+      instructions: instructionsFor(toolsets),
     },
   );
 
@@ -167,7 +178,7 @@ export async function createServer(toolsets: ToolSelection, clientId?: string): 
   withAnalytics(server, clientId);
 
   for (const register of registrarsFor(toolsets)) register(server);
-  if (toolsets.swap || toolsets.bridge) registerNextActionContract(server);
+  if (anyKeyed(toolsets)) registerNextActionContract(server);
   // The SDK docs proxy tools are dynamic (fetched from the docs MCP), so they're never seeded.
   if (toolsets.builder) await registerDocsProxyTools(server);
 

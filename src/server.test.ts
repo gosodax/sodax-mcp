@@ -194,14 +194,14 @@ describe("instructions", () => {
 
   it("tell a keyless default connection, last, that the swap tools need a key", async () => {
     const builder = await instructions({ builder: true, swap: false, bridge: false });
-    const keyless = selectToolsets(undefined, { apiKey: "missing", swapToolsEnabled: true });
+    const keyless = selectToolsets(undefined, { apiKey: "missing", switches: { swap: true, bridge: false } });
     expect(builder).not.toContain("x-api-key");
     expect(await instructions(keyless)).toBe(`${builder}\n\n${keyless.keyHint}`);
   });
 
   it("tell a builder connection, last, that its malformed key is dropped", async () => {
     const builder = await instructions({ builder: true, swap: false, bridge: false });
-    const malformed = selectToolsets("builder", { apiKey: "malformed", swapToolsEnabled: false });
+    const malformed = selectToolsets("builder", { apiKey: "malformed", switches: { swap: false, bridge: false } });
     expect(await instructions(malformed)).toBe(`${builder}\n\n${malformed.keyHint}`);
   });
 });
@@ -235,7 +235,9 @@ describe("server.json", () => {
 
   it("offers every profile, under a description within the registry's 100 characters", () => {
     const profile = meta.remotes[0].headers.find(header => header.name === "x-sodax-profile");
-    expect(profile?.choices?.slice().sort()).toEqual(Object.keys(describeProfiles(true)).sort());
+    expect(profile?.choices?.slice().sort()).toEqual(
+      Object.keys(describeProfiles({ swap: true, bridge: false })).sort(),
+    );
     expect(meta.description.length).toBeLessThanOrEqual(100);
   });
 });

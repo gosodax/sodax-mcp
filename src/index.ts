@@ -65,11 +65,10 @@ import { partnerFeeFromEnv } from "./services/partnerFee.js";
 import {
   KEYED_TOOLSETS,
   type KeyedToolset,
+  type Switches,
   apiKeyStatus,
   describeProfiles,
-  parseBridgeToolsEnabled,
   parseProfile,
-  parseSwapToolsEnabled,
   profileFromArgs,
   profileFromRequest,
   selectToolsets,
@@ -98,6 +97,7 @@ import {
 } from "./services/swap/quoteCache.js";
 import { parseRedisUrl } from "./services/swap/quoteStore.js";
 import { getStaticToolCounts, getToolNamesByModule } from "./services/toolRegistry.js";
+import { readSwitches } from "./services/toolsets.js";
 import { getCachedDocsToolNames } from "./tools/docsProxy.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -150,11 +150,7 @@ async function warmDocsCache(retryCount = 0): Promise<boolean> {
 }
 
 /** `rpcOverrides`: the RPC overrides the swap tools read through, already checked. */
-async function runStdio(
-  rpcOverrides: Record<string, RpcOverride>,
-  swapToolsEnabled: boolean,
-  bridgeToolsEnabled: boolean,
-): Promise<void> {
+async function runStdio(rpcOverrides: Record<string, RpcOverride>, switches: Switches): Promise<void> {
   // stdout carries the JSON-RPC, and the SDK logs some failures with console.log (Solana's IDL fetch).
   console.log = console.info = console.debug = console.error;
   const apiKey = parseApiKey(process.env.SODAX_API_KEY);
@@ -169,10 +165,9 @@ async function runStdio(
   // Before the docs warm-up, so a refused profile or partner fee fails fast.
   const toolsets = selectToolsets(profileFromArgs(process.argv.slice(2), process.env), {
     apiKey: keyStatus,
-    swapToolsEnabled,
-    bridgeToolsEnabled,
+    switches,
   });
-  const keyedTools = toolsets.swap || toolsets.bridge;
+  const keyedTools = KEYED_TOOLSETS.some(toolset => toolsets[toolset]);
   // The SDK only for the swap and bridge tools, and before the partner fee: its checksum check needs it.
   if (toolsets.swap) await openQuoteStore(process.env.REDIS_URL);
   if (toolsets.bridge) await openBridgeStore(process.env.REDIS_URL);
@@ -197,7 +192,7 @@ async function runStdio(
   logger.info(
     {
       // The SDK, and so the overrides, load only with the swap or bridge tools.
-      ...bootConfig(keyedTools ? rpcOverrides : {}, swapToolsEnabled, bridgeToolsEnabled),
+      ...bootConfig(keyedTools ? rpcOverrides : {}, switches),
       "mcp.transport": "stdio",
       "partner_fee.set": !!partnerFee,
     },
@@ -205,11 +200,7 @@ async function runStdio(
   );
 }
 
-async function runHTTP(
-  rpcOverrides: Record<string, RpcOverride>,
-  swapToolsEnabled: boolean,
-  bridgeToolsEnabled: boolean,
-): Promise<void> {
+async function runHTTP(rpcOverrides: Record<string, RpcOverride>, switches: Switches): Promise<void> {
   if (profileFromArgs(process.argv.slice(2), process.env) !== undefined) {
     logger.warn(
       "--profile and MCP_PROFILE are ignored over HTTP: each client picks its profile with ?profile= or x-sodax-profile",
@@ -224,21 +215,21 @@ async function runHTTP(
   // Before the warm-up, so a missing verifier token fails fast.
   const keyCheckConfig = parseKeyCheckConfig(process.env);
   // Warm the SDK docs cache, and load the SDK while the swap or bridge tools are on: any keyed connection can get them.
-  const keyedTools = swapToolsEnabled || bridgeToolsEnabled;
+  const keyedTools = KEYED_TOOLSETS.some(toolset => switches[toolset]);
   logger.info("Initializing SODAX docs proxy...");
   const [keyChecker] = await Promise.all([
     keyCheckConfig && startKeyCheck(keyCheckConfig),
-    swapToolsEnabled ? openQuoteStore(process.env.REDIS_URL) : undefined,
-    bridgeToolsEnabled ? openBridgeStore(process.env.REDIS_URL) : undefined,
+    switches.swap ? openQuoteStore(process.env.REDIS_URL) : undefined,
+    switches.bridge ? openBridgeStore(process.env.REDIS_URL) : undefined,
     keyedTools ? initSodax(rpcOverrides) : undefined,
     warmDocsCache(),
   ]);
 
-  seedToolRegistry({ builder: true, swap: swapToolsEnabled, bridge: bridgeToolsEnabled });
+  seedToolRegistry({ builder: true, ...switches });
 
   listen(
-    createHttpApp(swapToolsEnabled, bridgeToolsEnabled, keyChecker),
-    bootConfig(keyedTools ? rpcOverrides : {}, swapToolsEnabled, bridgeToolsEnabled, keyChecker?.mode ?? "off"),
+    createHttpApp(switches, keyChecker),
+    bootConfig(keyedTools ? rpcOverrides : {}, switches, keyChecker?.mode ?? "off"),
   );
 }
 
@@ -344,7 +335,7 @@ function logMcpRequests(req: Request, res: Response, next: NextFunction): void {
  * The routes and their guards, without the docs warm-up or a listener, so a test can serve them.
  * `keyChecker`: the running API key check; none while API_KEY_ENFORCEMENT is off.
  */
-export function createHttpApp(swapToolsEnabled: boolean, bridgeToolsEnabled = false, keyChecker?: KeyChecker): Express {
+export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Express {
   const app = express();
   readKeyCheck = () => keyChecker?.stats();
 
@@ -430,7 +421,7 @@ export function createHttpApp(swapToolsEnabled: boolean, bridgeToolsEnabled = fa
     // Per-group breakdown derived from the tool registry. `api` covers backend
     // + solver tools; `relay` the intent-relay tools; `swap` the swap profile;
     // `sdkDocs` the dynamic SDK docs proxy.
-    const staticToolCounts = getStaticToolCounts();
+    const { total: staticToolCount, ...staticToolCounts } = getStaticToolCounts();
     const sdkDocsToolCount = docsToolNames.length;
     // Live integrated-networks count (ICON filtered out), mirroring the
     // frontend. Best-effort: a backend hiccup must not fail the health check,
@@ -455,11 +446,8 @@ export function createHttpApp(swapToolsEnabled: boolean, bridgeToolsEnabled = fa
       uptime_seconds: Math.floor(process.uptime()),
       networks,
       tools: {
-        total: staticToolCounts.total + sdkDocsToolCount,
-        api: staticToolCounts.api,
-        relay: staticToolCounts.relay,
-        swap: staticToolCounts.swap,
-        bridge: staticToolCounts.bridge,
+        total: staticToolCount + sdkDocsToolCount,
+        ...staticToolCounts,
         sdkDocs: sdkDocsToolCount,
       },
       sdkDocsProxy: {
@@ -482,7 +470,7 @@ export function createHttpApp(swapToolsEnabled: boolean, bridgeToolsEnabled = fa
     "/mcp",
     mcpLimiter,
     asyncHandler(async (req: Request, res: Response) => {
-      const connection = resolveConnection(req, res, swapToolsEnabled, bridgeToolsEnabled, keyChecker);
+      const connection = resolveConnection(req, res, switches, keyChecker);
       if (!connection) return;
       const requestServer = await createServer(connection.toolsets, getRequestContext().clientId);
       const transport = new StreamableHTTPServerTransport({
@@ -519,7 +507,7 @@ export function createHttpApp(swapToolsEnabled: boolean, bridgeToolsEnabled = fa
     mcpLimiter,
     asyncHandler(async (req: Request, res: Response) => {
       // Before taking a slot, so a refused connection never holds one.
-      const connection = resolveConnection(req, res, swapToolsEnabled, bridgeToolsEnabled, keyChecker);
+      const connection = resolveConnection(req, res, switches, keyChecker);
       if (!connection) return;
       // express.static's fs.stat can yield before this handler; a disconnect in
       // that gap already fired the response's one-shot 'close', so a listener
@@ -626,12 +614,12 @@ export function createHttpApp(swapToolsEnabled: boolean, bridgeToolsEnabled = fa
     res.json({
       name: "SODAX MCP Server",
       version: SERVER_VERSION,
-      description: `Live cross-network DeFi API data, AMM analytics, money market insights, ${swapToolsEnabled ? "swap tools, " : ""}${bridgeToolsEnabled ? "bridge tools, " : ""}and auto-updating SDK docs for ${formatNetworkCount(networks)} networks`,
+      description: `Live cross-network DeFi API data, AMM analytics, money market insights, ${KEYED_TOOLSETS.map(toolset => (switches[toolset] ? `${toolset} tools, ` : "")).join("")}and auto-updating SDK docs for ${formatNetworkCount(networks)} networks`,
       endpoints: { mcp: "/mcp", sse: "/sse", messages: "/messages", health: "/health", api: "/api" },
       profiles: {
         default: "all",
         select: "?profile=<name> or the x-sodax-profile header",
-        ...describeProfiles(swapToolsEnabled, bridgeToolsEnabled),
+        ...describeProfiles(switches),
       },
       // Tool lists derived from the tool registry; sdkDocs reflects the live
       // SDK docs proxy list.
@@ -697,19 +685,14 @@ function apiKeyVerificationHealth(keyChecker: KeyChecker) {
  * How this server was started (#110): what a record can't otherwise say. Names only, never a URL or a key.
  * `keyCheckMode`: HTTP only; stdio checks a key's shape alone.
  */
-export function bootConfig(
-  rpcOverrides: Record<string, RpcOverride>,
-  swapToolsEnabled: boolean,
-  bridgeToolsEnabled = false,
-  keyCheckMode?: KeyCheckMode,
-) {
+export function bootConfig(rpcOverrides: Record<string, RpcOverride>, switches: Switches, keyCheckMode?: KeyCheckMode) {
   return {
     "app.version": SERVER_VERSION,
     "sodax.env": SODAX_ENV,
-    "swap_tools.enabled": swapToolsEnabled,
-    "bridge_tools.enabled": bridgeToolsEnabled,
-    "swap_quotes.store": swapToolsEnabled ? quoteStoreKind() : undefined,
-    "bridges.store": bridgeToolsEnabled ? bridgeStoreKind() : undefined,
+    "swap_tools.enabled": switches.swap,
+    "bridge_tools.enabled": switches.bridge,
+    "swap_quotes.store": switches.swap ? quoteStoreKind() : undefined,
+    "bridges.store": switches.bridge ? bridgeStoreKind() : undefined,
     "key_check.mode": keyCheckMode,
     "rpc_overrides.chains": Object.keys(rpcOverrides).sort().join(",") || undefined,
     "posthog.enabled": POSTHOG_ENABLED,
@@ -807,14 +790,13 @@ async function main(): Promise<void> {
   }
   if (SODAX_ENV_ERROR) throw new Error(SODAX_ENV_ERROR);
   if (SWAP_USD_WARN_ERROR) throw new Error(SWAP_USD_WARN_ERROR);
-  const swapToolsEnabled = parseSwapToolsEnabled(process.env.SODAX_SWAP_TOOLS_ENABLED);
-  const bridgeToolsEnabled = parseBridgeToolsEnabled(process.env.SODAX_BRIDGE_TOOLS_ENABLED);
+  const switches = readSwitches(process.env);
   const rpcOverrides = parseRpcOverrides(process.env);
   const transport = process.env.TRANSPORT || "http";
   if (transport === "stdio") {
-    await runStdio(rpcOverrides, swapToolsEnabled, bridgeToolsEnabled);
+    await runStdio(rpcOverrides, switches);
   } else {
-    await runHTTP(rpcOverrides, swapToolsEnabled, bridgeToolsEnabled);
+    await runHTTP(rpcOverrides, switches);
   }
 }
 
