@@ -50,12 +50,12 @@ const readSpoke = vi.fn<(chainKey: string, txHash: string, sender?: string) => P
 /** Whether a Solana or NEAR node knows a tx it has no evidence for yet: by default, it doesn't. */
 const seenSpoke = vi.fn<(chainKey: string, txHash: string, sender?: string) => Promise<boolean>>();
 
-const connection = (chainKey: string) =>
-  (spokeChainConfig as Record<string, { addresses: { connection: string } }>)[chainKey].addresses.connection;
+type NonEvmKey = "solana" | "stellar" | "sui" | "near" | "injective-1";
+const connection = (chainKey: NonEvmKey) => spokeChainConfig[chainKey].addresses.connection;
 const base64 = (text: string) => new Uint8Array(Buffer.from(text, "base64"));
 
 interface RealSwap {
-  chainKey: string;
+  chainKey: NonEvmKey;
   txHash: string;
   intent: IntentJson;
   /** What its family's reader made of the real tx. */

@@ -188,12 +188,16 @@ describe("HTTP routes", () => {
     expect(fields["client.ip_hash"]).toBeUndefined();
     expect(contextIds.get("Tool call")).toBe(fields["request.id"]);
     expect(
-      info.mock.calls.filter(([f, msg]) => msg === "HTTP request" && f["mcp.method.name"] === "tools/call"),
+      info.mock.calls.filter(
+        ([f, msg]) => msg === "HTTP request" && (f as Record<string, unknown>)["mcp.method.name"] === "tools/call",
+      ),
     ).toHaveLength(1);
     // /health is not an MCP request.
-    expect(info.mock.calls.some(([fields, msg]) => msg === "HTTP request" && fields["http.route"] === "/health")).toBe(
-      false,
-    );
+    expect(
+      info.mock.calls.some(
+        ([fields, msg]) => msg === "HTTP request" && (fields as Record<string, unknown>)["http.route"] === "/health",
+      ),
+    ).toBe(false);
   });
 
   it("gives a swap tool's result the request id the response header carries", async () => {

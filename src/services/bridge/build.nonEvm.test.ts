@@ -1,5 +1,5 @@
 import { spokeChainConfig } from "@sodax/types";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { type MockInstance, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { base58Bytes } from "../../constants.js";
 import { SdkRefusal, initSodax, sdkBridge } from "../sodax.js";
 // The SDK's own deposit builds, recorded live: the program a bridge deposit calls is a swap deposit's.
@@ -34,7 +34,7 @@ const requestFrom = (srcChainKey: string): BridgeRequest => ({
 });
 const RELAY = { address: `0x${"c".repeat(40)}`, payload: "0x0102" };
 
-let fetchSpy: ReturnType<typeof vi.spyOn<typeof globalThis, "fetch">>;
+let fetchSpy: MockInstance<typeof fetch>;
 
 beforeEach(() => {
   fetchSpy = vi.spyOn(globalThis, "fetch");
@@ -56,7 +56,8 @@ function bridgeApi(intents: { tx: unknown; relayData: unknown }, allowance = tru
 }
 
 async function refusal(chainKey: string): Promise<ActionError> {
-  return buildNonEvmBridge(requestFrom(chainKey), sourceOf(chainKey), "TKN").catch((error: ActionError) => error);
+  const built = buildNonEvmBridge(requestFrom(chainKey), sourceOf(chainKey), "TKN");
+  return built.catch((error: ActionError) => error) as Promise<ActionError>;
 }
 
 describe("buildNonEvmBridge", () => {

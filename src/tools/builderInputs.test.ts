@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearCache } from "../services/sodaxApi.js";
 import { clearSolverCache } from "../services/solver.js";
 import { mcpClient } from "./__fixtures__/swapClient.js";
 
-type FetchSpy = ReturnType<typeof vi.spyOn<typeof globalThis, "fetch">>;
+type FetchSpy = MockInstance<typeof fetch>;
 
 let fetchSpy: FetchSpy;
 
@@ -31,7 +31,7 @@ const relayParams = () =>
     .map(([, init]) => JSON.parse(String((init as RequestInit).body)).params);
 
 async function call(name: string, args: Record<string, unknown>) {
-  const client = await mcpClient({ builder: true, swap: false });
+  const client = await mcpClient({ builder: true, swap: false, bridge: false });
   try {
     const result = await client.callTool({ name, arguments: args });
     const [first] = result.content as { text: string }[];

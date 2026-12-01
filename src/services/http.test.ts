@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SODAX_API_BASE_URL,
   SODAX_API_ORIGIN,
@@ -16,7 +16,7 @@ import "./sodaxApi.js";
 import { logger } from "./logger.js";
 import { runWithRequestContext } from "./requestContext.js";
 
-type FetchSpy = ReturnType<typeof vi.spyOn<typeof globalThis, "fetch">>;
+type FetchSpy = MockInstance<typeof fetch>;
 
 let fetchSpy: FetchSpy;
 
@@ -58,7 +58,9 @@ describe("fetchJson", () => {
 
   it("names a 2xx body that isn't JSON a bad response, keeping the parser's message", async () => {
     fetchSpy.mockResolvedValueOnce(jsonResponse("<html>", { status: 200 }));
-    const error = await fetchJson("http://example.com/x").catch(e => e);
+    const error = await fetchJson<never>("http://example.com/x").catch(
+      (e: BadResponseError & { cause: SyntaxError }) => e,
+    );
     expect(error).toBeInstanceOf(BadResponseError);
     expect(error.cause).toBeInstanceOf(SyntaxError);
     expect(error.message).toBe(error.cause.message);

@@ -1,7 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { SWAP_HELP } from "../constants.js";
 import { withAnalytics } from "../services/analytics.js";
@@ -18,7 +18,7 @@ import { type Decision, NONE, final } from "./nextAction.js";
  */
 async function callTool(
   value: string,
-  run: () => Promise<never | ({ status: string } & Decision)>,
+  run: () => Promise<never | (Record<string, unknown> & { status: string } & Decision)>,
   { analytics = true } = {},
 ) {
   const server = new McpServer({ name: "test", version: "0.0.0" });
@@ -49,7 +49,7 @@ const callFailingTool = (error: unknown) =>
 /** A result that keeps the contract. */
 const DONE = { status: "ok", ...final("Done.", NONE) };
 
-let errors: ReturnType<typeof vi.spyOn>;
+let errors: MockInstance<(fields: Record<string, unknown>, msg?: string) => void>;
 
 beforeEach(() => {
   clearAlerts();

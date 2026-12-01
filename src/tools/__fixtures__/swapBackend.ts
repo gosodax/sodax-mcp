@@ -6,7 +6,7 @@
 import { vi } from "vitest";
 import { SODAX_SWAPS_BASE_URL } from "../../constants.js";
 import { callerKeyHash } from "../../services/requestContext.js";
-import type { EvmReceipt } from "../../services/sodax.js";
+import type { EvmReceipt, IntentJson } from "../../services/sodax.js";
 import { catalogFetch } from "../../services/swap/__fixtures__/catalog.js";
 import {
   CREATOR,
@@ -95,7 +95,7 @@ export interface Backend {
   status?: () => Response;
   submit?: () => Response;
   relay?: () => Response | Promise<Response>;
-  hubIntent?: Record<string, unknown>;
+  hubIntent?: IntentJson | Record<string, unknown>;
   cancelTx?: Record<string, unknown>;
 }
 

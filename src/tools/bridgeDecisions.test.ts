@@ -148,7 +148,7 @@ const FOR_BRIDGE = (["sodax_resolve_token", "sodax_get_balance"] as const).flatM
   ),
 );
 const NATIVE = { symbol: "ETH", address: "0x0", amount: "1", baseUnits: "1" };
-const ALL = [
+const ALL: [string, Decision][] = [
   ...LOOKUPS,
   ...TRACKED,
   ...ERRORS,

@@ -62,7 +62,7 @@ const NOW = (Number(DEADLINE) - 900) * 1000;
 const ASSET_MANAGER = "0x348BE44F63A458be9C1b13D6fD8e99048F297Bc3";
 const ZERO = `0x${"0".repeat(40)}`;
 // The user's hub wallet (the intent's creator), as the mocked lookup returns it.
-const HUB_WALLET = `0x${"c".repeat(40)}`;
+const HUB_WALLET = `0x${"c".repeat(40)}` as const;
 /** A 32-byte ABI word: a number, or a hex value left-padded. */
 const word = (value: bigint | string) =>
   (typeof value === "bigint" ? value.toString(16) : value.replace(/^0x/, "")).toLowerCase().padStart(64, "0");
@@ -78,6 +78,7 @@ function decodedApprove({ tx }: EvmStep) {
 }
 /** A quote's steps from an EVM source. */
 const evmSteps = (steps: SwapStep[] = []) => steps.filter((step): step is EvmStep => "chainId" in step);
+const evmTx = (step?: SwapStep) => (step && "chainId" in step ? step.tx : undefined);
 
 const USDC_TO_SONIC = { fromChain: "0xa4b1.arbitrum", fromToken: ARB_USDC, toChain: "sonic", toToken: SONIC_USDC };
 const SUI_USER = `0x${"5".repeat(64)}`;
@@ -141,7 +142,9 @@ interface SwapsStub {
 const builder = new Sodax();
 
 /** The intent the SDK builds for an `/intents` body, with its numbers as the API's strings. */
-async function sdkIntent(body: Record<string, string> & { partnerFee?: { address: string; percentage: number } }) {
+async function sdkIntent(
+  body: Record<string, string> & { partnerFee?: { address: `0x${string}`; percentage: number } },
+) {
   const params = {
     ...body,
     inputAmount: BigInt(body.inputAmount),
@@ -285,7 +288,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     });
     expect(out.steps?.[0].tx).toMatchObject({ to: ARB_USDC, value: "0x0", data: approveData(ASSET_MANAGER, 5000000n) });
     // In each tx too: Arbitrum, Base, Optimism and Polygon share the asset manager these steps call.
-    expect(out.steps?.map(step => step.tx.chainId)).toEqual(["0xa4b1", "0xa4b1"]);
+    expect(out.steps?.map(step => evmTx(step)?.chainId)).toEqual(["0xa4b1", "0xa4b1"]);
     const intents = calls.find(call => call.path === "/intents");
     expect(intents?.body).toMatchObject({
       inputAmount: "5000000",
@@ -442,7 +445,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     const calls = stubSwaps({ valid: false });
     const { out } = await quote({ ...USDC_TO_SONIC, fromToken: "native", amount: "0.01", fromAddress: USER });
     expect(out.steps?.map(step => step.kind)).toEqual(["swap"]);
-    expect(out.steps?.[0].tx.value).toBe("0x2386f26fc10000");
+    expect(evmTx(out.steps?.[0])?.value).toBe("0x2386f26fc10000");
     expect(out.batch).toBeUndefined();
     expect(out.nextStep).not.toContain("batch");
     expect(out.nextStep).not.toContain("the approve lets");
@@ -1065,9 +1068,9 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     const sonic = { fromChain: "sonic", fromToken: SONIC_USDC, toChain: "0xa4b1.arbitrum", toToken: ARB_USDC };
     const { out } = await quote({ ...sonic, amount: "5", fromAddress: USER });
     expect(out.status).toBe("ready");
-    expect(out.steps.map((step: { kind: string }) => step.kind)).toEqual(["approve", "swap"]);
-    expect(out.steps[0].tx.data).toBe(approveData(intents, 5_000_000n));
-    expect(out.steps[1].tx).toMatchObject({ to: intents, value: "0x0", chainId: "0x92" });
+    expect(out.steps?.map(step => step.kind)).toEqual(["approve", "swap"]);
+    expect(evmTx(out.steps?.[0])?.data).toBe(approveData(intents, 5_000_000n));
+    expect(out.steps?.[1].tx).toMatchObject({ to: intents, value: "0x0", chainId: "0x92" });
   });
 
   it("refuses a swap from a chain that can't start one, naming those that can", async () => {
@@ -1094,7 +1097,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     const { out } = await quote({ ...sonic, amount: "5", fromAddress: USER });
     expect(out.status).toBe("ready");
     expect(out.steps).toHaveLength(1);
-    expect(out.steps[0].tx).toMatchObject({
+    expect(out.steps?.[0].tx).toMatchObject({
       to: solverConfig.intentsContract,
       value: `0x${(5n * 10n ** 18n).toString(16)}`,
     });
@@ -1114,7 +1117,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     const { out } = await quote({ ...hbar, amount: "5", fromAddress: USER });
     expect(out.status).toBe("ready");
     // 5 HBAR is 5e8 tinybars; the deposit's msg.value is in weibars (x 10^10).
-    expect(out.steps?.at(-1)?.tx.value).toBe(`0x${(5n * 10n ** 18n).toString(16)}`);
+    expect(evmTx(out.steps?.at(-1))?.value).toBe(`0x${(5n * 10n ** 18n).toString(16)}`);
   });
 
   it("refuses a source chain the SDK config doesn't know", async () => {
@@ -1283,7 +1286,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
     expect(out.batch).toBeUndefined();
     const relayData = (await calls.find(call => call.path === "/intents")) as { body: Record<string, unknown> };
     expect(relayData.body).toMatchObject({ srcChainKey: "sui", srcAddress: SUI_USER });
-    const cached = await getCachedQuote(out.quoteId, callerKeyHash());
+    const cached = await getCachedQuote(out.quoteId as string, callerKeyHash());
     expect(buildNonEvmDeposit).toHaveBeenCalledWith({
       srcChainKey: "sui",
       srcAddress: SUI_USER,

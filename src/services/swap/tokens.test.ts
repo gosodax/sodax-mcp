@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.js";
 import { getRequestContext, runWithRequestContext } from "../requestContext.js";
 import { clearCache } from "../sodaxApi.js";
 import { catalogFetch, fixtureText } from "./__fixtures__/catalog.js";
 import { clearSwapCatalogCache, expireSwapCatalog, getSwapCatalog, swapCatalogAgeSec } from "./tokens.js";
 
-let fetchSpy: ReturnType<typeof vi.spyOn<typeof globalThis, "fetch">>;
+let fetchSpy: MockInstance<typeof fetch>;
 
 const isConfigCall = (input: unknown) => String(input).endsWith("/v1/be/config/spoke/all-chains-configs");
 

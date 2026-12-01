@@ -1,5 +1,5 @@
 import { EvmHubProvider } from "@sodax/sdk";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getBridge } from "../services/bridge/store.js";
 import {
   approveCalldata,
@@ -28,12 +28,12 @@ await initSodax();
 
 const USER = "0x1234567890123456789012345678901234567890";
 const ICON_USER = `hx${"1".repeat(40)}`;
-const HUB_WALLET = `0x${"c".repeat(40)}`;
+const HUB_WALLET = `0x${"c".repeat(40)}` as const;
 const ARB_USDC = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
 const BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const ARB_TO_BASE = { fromChain: "arbitrum", fromToken: "USDC", toChain: "base", toToken: "USDC", amount: "5" };
 
-let fetchSpy: ReturnType<typeof vi.spyOn<typeof globalThis, "fetch">>;
+let fetchSpy: MockInstance<typeof fetch>;
 
 beforeEach(() => {
   clearBalanceCache();

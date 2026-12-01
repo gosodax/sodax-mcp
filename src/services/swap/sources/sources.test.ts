@@ -21,9 +21,9 @@ beforeAll(() => initSodax());
 
 const sourceOf = (chainKey: string) => pinnedSourceOf(chainKey) as SourceChain;
 
-const addresses = (chainKey: string) =>
-  (spokeChainConfig as Record<string, { addresses: { connection: string; assetManager: string } }>)[chainKey].addresses;
-const connection = (chainKey: string) => addresses(chainKey).connection;
+type NonEvmKey = "solana" | "stellar" | "sui" | "near" | "injective-1";
+const addresses = (chainKey: NonEvmKey) => spokeChainConfig[chainKey].addresses;
+const connection = (chainKey: NonEvmKey) => addresses(chainKey).connection;
 const base64 = (text: string) => new Uint8Array(Buffer.from(text, "base64"));
 const suiRaw = (tx: typeof fixtures.sui.tx) => ({
   ...tx,
@@ -243,7 +243,9 @@ describe("NEAR's evidence", () => {
   const outcome = fixtures.near.tx;
   const receipts = outcome.receipts_outcome;
   const connectionReceipt = receipts.find(receipt => receipt.outcome.executor_id === conn) as (typeof receipts)[0];
-  const withReceipts = (receipts_outcome: typeof receipts) => ({ ...outcome, receipts_outcome });
+  const withReceipts = (
+    receipts_outcome: { id: string; outcome: { executor_id: string; logs: string[]; status: unknown } }[],
+  ) => ({ ...outcome, receipts_outcome });
   const failure = { Failure: { ActionError: { index: 0, kind: { FunctionCallError: {} } } } };
 
   it("takes only the connection's logs: the same JSON logged by another account isn't a message", () => {

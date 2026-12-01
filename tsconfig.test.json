@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["src/**/*"],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/tools/swapTrack.test.ts",
+    "src/tools/swapTrack.contract.test.ts",
+    "src/tools/bridgeTrack.test.ts",
+    "src/tools/swapCancel.test.ts",
+    "src/tools/nextActionRuntime.test.ts",
+    "src/tools/bridgeNextActionRuntime.test.ts",
+    "src/services/swap/quoteCache.test.ts",
+    "src/services/swap/sourceTx.test.ts",
+    "src/services/bridge/store.test.ts",
+    "src/tools/__fixtures__/nextActionRuntime.ts",
+    "src/tools/__fixtures__/nextActionHarness.ts",
+    "src/tools/__fixtures__/nextActionChecks.ts"
+  ]
+}

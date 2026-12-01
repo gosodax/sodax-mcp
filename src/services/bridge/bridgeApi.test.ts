@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { type MockInstance, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SODAX_BRIDGE_BASE_URL } from "../../constants.js";
 import { initSodax } from "../sodax.js";
 import { ActionError } from "../swap/errors.js";
@@ -33,7 +33,7 @@ const request: BridgeRequest = {
 const evmTx = (data: string) => ({ from: USER, to: USDC_ARB, value: "0", data });
 const relayData = { address: HUB_WALLET, payload: "0xdeadbeef" };
 
-let fetchSpy: ReturnType<typeof vi.spyOn<typeof globalThis, "fetch">>;
+let fetchSpy: MockInstance<typeof fetch>;
 
 /** Answers the next call with `body` as JSON. */
 function answer(body: unknown, init: ResponseInit = { status: 200 }): void {

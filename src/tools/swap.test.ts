@@ -105,7 +105,11 @@ describe("resolveNextStep", () => {
     if (!usdc) throw new Error("fixture lacks Sonic USDC");
     const ask = (...twins: Partial<typeof usdc>[]) =>
       resolveNextStep(
-        resolveToken({ tokens: { sonic: twins.map(twin => ({ ...usdc, ...twin })) }, chains: {} }, "sonic", "USDC"),
+        resolveToken(
+          { product: catalog.product, tokens: { sonic: twins.map(twin => ({ ...usdc, ...twin })) }, chains: {} },
+          "sonic",
+          "USDC",
+        ),
       );
 
     it("labels each candidate with its address head and tail, never the name", () => {

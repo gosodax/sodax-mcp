@@ -61,7 +61,7 @@ export function messageReceipt(
 export function hubReceipt(
   topic: string,
   hashes: string[],
-  address = solverConfig.intentsContract,
+  address: string = solverConfig.intentsContract,
   blockNumber = topic === INTENT_CANCELLED_TOPIC ? 101n : 100n,
 ): EvmReceipt {
   return {

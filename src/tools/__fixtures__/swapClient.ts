@@ -6,6 +6,7 @@ import { createServer } from "../../server.js";
 import type { ToolSelection } from "../../services/profiles.js";
 import { initSodax } from "../../services/sodax.js";
 import type { SwapQuote } from "../../services/swap/quote.js";
+import type { Decision } from "../nextAction.js";
 
 export const swapClient = () => mcpClient({ builder: false, swap: true, bridge: false });
 export const bridgeClient = () => mcpClient({ builder: false, swap: false, bridge: true });
@@ -23,7 +24,8 @@ export async function mcpClient(toolsets: ToolSelection): Promise<Client> {
 
 /** Any quote outcome's fields, so a test can assert on whichever one it expects. */
 export type QuoteOut = Partial<Extract<SwapQuote, { status: "ready" }>> &
-  Partial<Extract<SwapQuote, { status: "price" }>> & {
+  Partial<Extract<SwapQuote, { status: "price" }>> &
+  Partial<Decision> & {
     nextStep: string;
     error: { code: string } & Record<string, unknown>;
   };
