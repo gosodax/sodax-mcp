@@ -3,6 +3,14 @@
 import type { CallTool, Decision, NextAction } from "../nextAction.js";
 import { nextActionSchema } from "../nextActionSchema.js";
 
+/** A tool's structured content: its result with the decision it carries. */
+export type ToolResult = Record<string, unknown> & {
+  status?: string;
+  nextAction?: NextAction;
+  terminal?: boolean;
+  outcome?: string;
+};
+
 /** Every way `decision` breaks the contract; empty when it keeps it. */
 export function contractBreaks(decision: Decision): string[] {
   const breaks: string[] = [];

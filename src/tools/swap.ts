@@ -64,15 +64,12 @@ const pairArgs = () => ({
     .describe('Amount the user sends, in token units, as a plain decimal string: "0.5", not "1,000" or "1e6".'),
 });
 
-// What track and cancel take to find the swap. The quote is bound to the API key that made it.
+// What track and cancel take to find the swap: its transaction and its quote, which only the API key that made it can use.
 const swapArgs = {
   txHash: txHashArg().describe(
     "Hash of the swap step's transaction on the source chain, as the wallet shows it (EVM: 0x and 64 hex characters), not the approve's. From a batch, the transaction hash wallet_getCallsStatus reports, not the batch id.",
   ),
-  quoteId: quoteIdArg().optional().describe("The quoteId from sodax_swap_prepare."),
-  chain: chainArg()
-    .optional()
-    .describe('Source chain name, key or EVM chain id ("42161"); needed only without quoteId.'),
+  quoteId: quoteIdArg().describe("The quoteId from sodax_swap_prepare: the swap is followed with what that call kept."),
 };
 const swapActionHints = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 
@@ -142,7 +139,7 @@ export function registerSwapTools(server: McpServer): void {
   registerActionTool(
     server,
     "sodax_swap_submit_and_track",
-    "Submit and track a swap once the user's wallet has sent its swap transaction. Call it right after sending, then follow each result's nextAction until terminal is true (a call to make again waits up to 20 seconds for the swap to move on), or its nextStep. Repeated calls never resubmit. It checks the transaction on chain before submitting. This server never signs or moves funds.",
+    "Submit and track a swap once the user's wallet has sent its swap transaction. Call it right after sending, since its first call is what hands the swap to the SODAX swap service; then follow each result's nextAction until terminal is true (a call to make again waits up to 20 seconds for the swap to move on), or its nextStep. It reports that service's own status of the swap, and a repeat does no harm. This server never signs or moves funds.",
     swapArgs,
     swapActionHints,
     async args => {
@@ -154,7 +151,7 @@ export function registerSwapTools(server: McpServer): void {
   registerActionTool(
     server,
     "sodax_swap_cancel",
-    "Cancel a swap that hasn't been filled: once it's submitted, or for a swap from Sonic quoted here, as soon as its tx is mined. The first call returns the cancel transaction for the user's wallet to sign; once it's sent, call again with cancelTxHash and this server relays it, or for a swap from Sonic confirms it on the hub. This server never signs or moves funds.",
+    "Cancel a submitted swap that hasn't been filled. The first call returns the cancel transaction for the user's wallet to sign, checked against the quote's swap; once the wallet has sent it, call again with cancelTxHash: this server hands it to the relay where the source chain needs one, then reports whether the swap service shows the swap cancelled. One cancel per swap. This server never signs or moves funds.",
     {
       ...swapArgs,
       cancelTxHash: txHashArg()

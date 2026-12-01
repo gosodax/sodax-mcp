@@ -1,93 +1,34 @@
 import { describe, expect, it } from "vitest";
 import { BRIDGE_HELP } from "../constants.js";
-import type { BridgeTrack } from "../services/bridge/track.js";
 import type { BalanceResult } from "../services/shared/balance.js";
 import { ACTION_ERROR_CODES, ActionError } from "../services/shared/errors.js";
 import {
   ARBITRUM,
   BASE,
-  BRIDGE_ID,
   DESTINATIONS,
-  HUB_TX,
-  LATER,
   NON_EVM_READY,
   PAIRS,
   PREVIEW,
   READY,
-  SONIC,
-  TX,
-  type TrackState,
   failure,
   listed,
   prepared,
   previewed,
   reached,
-  ref,
-  tracked,
 } from "./__fixtures__/bridgeResults.js";
-import { actionsOf, contractBreaks, unboundedAnswers, unboundedTopCall } from "./__fixtures__/nextActionChecks.js";
-import type { ToolResult } from "./__fixtures__/nextActionRuntime.js";
-import { pairsDecision, prepareDecision, trackDecision } from "./bridgeDecisions.js";
-import type { ActionToolName, CallTool, Decision } from "./nextAction.js";
+import {
+  type ToolResult,
+  contractBreaks,
+  unboundedAnswers,
+  unboundedTopCall,
+} from "./__fixtures__/nextActionChecks.js";
+import { pairsDecision, prepareDecision } from "./bridgeDecisions.js";
+import type { ActionToolName, Decision } from "./nextAction.js";
 import { balanceDecision, errorDecision } from "./swapDecisions.js";
 
 const TRACK = "sodax_bridge_submit_and_track";
 const TOOLS: ActionToolName[] = ["sodax_bridge_tokens", "sodax_bridge_preview", "sodax_bridge_prepare", TRACK];
 const decided = (result: ToolResult) => result as unknown as Decision;
-type Refusal = Extract<BridgeTrack, { status: "not_submitted" }>["reason"];
-const REFUSALS: Record<Refusal, true> = {
-  not_this_bridge: true,
-  other_sender: true,
-  deposit_mismatch: true,
-  unverified: true,
-  unknown_bridge: true,
-  bridge_used: true,
-  other_bridge: true,
-  submitted_differently: true,
-  submit_refused: true,
-  multiple_messages: true,
-  failed_tx_deposit: true,
-  failed_tx_other_deposit: true,
-};
-// A new service status must have at least one decision case here.
-const STATES: { [Status in TrackState["status"]]: Extract<TrackState, { status: Status }>[] } = {
-  // Each waiting stage while polled, and once this server has polled it long enough.
-  awaiting_source: [true, false, null].flatMap(seenOnChain => [
-    { status: "awaiting_source" as const, seenOnChain, pollUntil: LATER },
-    { status: "awaiting_source" as const, seenOnChain },
-  ]),
-  source_failed: [{ status: "source_failed" }],
-  not_submitted: (Object.keys(REFUSALS) as Refusal[]).flatMap(reason =>
-    [true, false].map(alerted => ({ status: "not_submitted" as const, reason, alerted })),
-  ),
-  relaying: [{ status: "relaying", pollUntil: LATER }, { status: "relaying" }],
-  relay_failed: [true, false].map(alerted => ({ status: "relay_failed", alerted })),
-  in_transit: [
-    { status: "in_transit", hubTxHash: HUB_TX, pollUntil: LATER },
-    { status: "in_transit", hubTxHash: HUB_TX },
-  ],
-  delivered: [
-    { status: "delivered", dstTxHash: HUB_TX, delivery: "delivered" },
-    { status: "delivered", dstTxHash: "destination-tx", delivery: "sent" },
-  ],
-  held_on_hub: [
-    { status: "held_on_hub", hubTxHash: HUB_TX, alerted: false },
-    {
-      status: "held_on_hub",
-      hubTxHash: HUB_TX,
-      alerted: true,
-      recovery: { srcChainKey: ARBITRUM.key, srcAddress: READY.fromAddress, token: READY.from.address },
-    },
-  ],
-};
-const TRACKED: [string, Decision][] = Object.values(STATES).flatMap(states =>
-  states.flatMap((state, i) =>
-    [ARBITRUM, SONIC].map((chain): [string, Decision] => [
-      `track ${state.status} ${i} ${chain.key}`,
-      decided(tracked(state, ref(chain))),
-    ]),
-  ),
-);
 const LOOKUPS: [string, Decision][] = [
   ["tokens", decided(listed())],
   ["tokens empty", decided(listed({ ...PAIRS, pairs: [] }))],
@@ -150,7 +91,6 @@ const FOR_BRIDGE = (["sodax_resolve_token", "sodax_get_balance"] as const).flatM
 const NATIVE = { symbol: "ETH", address: "0x0", amount: "1", baseUnits: "1" };
 const ALL: [string, Decision][] = [
   ...LOOKUPS,
-  ...TRACKED,
   ...ERRORS,
   ...TOOLS.flatMap(tool =>
     SPECIAL_ERRORS.map(([name, error]): [string, Decision] => [
@@ -198,39 +138,6 @@ describe("every bridge decision", () => {
   it.each(ALL)("%s never names a swap", (_, decision) => {
     expect(decision.nextStep.replace(BRIDGE_HELP, "")).not.toMatch(/\bswaps?\b/i);
   });
-
-  // Not mined is never "send it again": the wrong hash is the likelier reason, and a resend bridges twice.
-  it.each(TRACKED.filter(([name]) => name.includes("awaiting_source")))(
-    "%s tells the user not to send the bridge again",
-    (_: string, decision: Decision) => {
-      expect(decision.nextStep).toMatch(/must not send (it|the bridge) again/);
-    },
-  );
-
-  it.each(TRACKED)("%s keeps the canonical bridge when it calls again", (_, decision) => {
-    const { nextAction } = decision;
-    // Asked for the bridgeId the tx was prepared under: the same tx, under the build the user names.
-    const asksBridgeId = nextAction.type === "provide" && nextAction.fields.some(field => field.name === "bridgeId");
-    for (const action of actionsOf(nextAction)) {
-      if (action.type !== "call_tool" || action.tool !== TRACK) continue;
-      if (action.sameArgs) continue;
-      if (asksBridgeId) {
-        expect(action.args).toEqual({ txHash: TX, chain: expect.stringMatching(/^(sonic|0xa4b1.arbitrum)$/) });
-        continue;
-      }
-      // Another bridge's deposit: the same tx, under its own bridgeId or none, never the one named.
-      if (action.retryKey?.endsWith(":otherBridge")) {
-        expect(action.args).toMatchObject({ txHash: TX, chain: expect.stringMatching(/^(sonic|0xa4b1.arbitrum)$/) });
-        expect(action.args?.bridgeId).not.toBe(BRIDGE_ID);
-        continue;
-      }
-      expect(action.args).toMatchObject({
-        bridgeId: BRIDGE_ID,
-        chain: expect.stringMatching(/^(sonic|0xa4b1.arbitrum)$/),
-      });
-      expect(action.args).not.toHaveProperty("txHash");
-    }
-  });
 });
 
 describe("bridge choices", () => {
@@ -266,51 +173,6 @@ describe("bridge choices", () => {
     expect(action.options[1].args.fromToken).toBe("0xother");
   });
 
-  it("asks for the bridge's hash before handing off a tx whose events can't be read, to the help desk unless alerted", () => {
-    for (const [alerted, onDecline] of [
-      [false, { type: "external", reason: "help_desk" }],
-      [true, { type: "none" }],
-    ] as const) {
-      const decision = trackDecision({ ...ref(), status: "not_submitted", reason: "unverified", alerted });
-      expect(decision.terminal).toBe(false);
-      expect(decision.nextAction).toMatchObject({
-        type: "provide",
-        fields: [{ name: "txHash" }],
-        onDecline: { nextAction: onDecline, terminal: true, outcome: "unknown" },
-      });
-    }
-  });
-
-  it("asks for the bridgeId the user's deposit for another build was prepared under, the same tx kept", () => {
-    const decision = trackDecision({ ...ref(), status: "not_submitted", reason: "deposit_mismatch", alerted: false });
-    expect(decision.nextAction).toMatchObject({
-      type: "provide",
-      fields: [{ name: "bridgeId" }],
-      next: { type: "call_tool", tool: TRACK, args: { txHash: TX, chain: ARBITRUM.key } },
-      onDecline: { nextAction: { type: "external", reason: "help_desk" }, terminal: true, outcome: "held" },
-    });
-  });
-
-  it("keeps the hash-correction budget stable when the answers change", () => {
-    const first = trackDecision({ ...ref(), status: "not_submitted", reason: "not_this_bridge", alerted: false });
-    const other = trackDecision({
-      ...ref(SONIC, HUB_TX),
-      status: "not_submitted",
-      reason: "not_this_bridge",
-      alerted: false,
-    });
-    const retry = (decision: Decision) =>
-      actionsOf(decision.nextAction).find((action): action is CallTool => action.type === "call_tool");
-    expect(retry(first)).toMatchObject({
-      args: { bridgeId: BRIDGE_ID, chain: ARBITRUM.key },
-      maxAttempts: 3,
-      retryKey: `${TRACK}:ask:txHash`,
-      onExhausted: { nextAction: { type: "external", reason: "help_desk" }, terminal: false },
-    });
-    expect(retry(other)?.retryKey).toBe(retry(first)?.retryKey);
-    expect(JSON.stringify(first.nextAction)).not.toContain(TX);
-  });
-
   it("says a pair arrives as another token when its symbols differ", () => {
     const vault = { ...PAIRS.pairs[0], to: { symbol: "sodaUSDC", address: "0xvault" } };
     const action = pairsDecision({ ...PAIRS, pairs: [...PAIRS.pairs, vault] }).nextAction;
@@ -325,17 +187,5 @@ describe("bridge choices", () => {
     const decision = prepareDecision({ ...READY, steps: READY.steps.slice(-1), batch: undefined });
     expect(decision.nextStep).toContain("send the bridge step");
     expect(decision.nextStep).not.toMatch(/approve/);
-  });
-
-  it("sends a user whose tokens are held on the hub to the SODAX team first", () => {
-    const { nextStep } = trackDecision({
-      ...ref(),
-      status: "held_on_hub",
-      hubTxHash: HUB_TX,
-      alerted: true,
-      recovery: { srcChainKey: ARBITRUM.key, srcAddress: READY.fromAddress, token: READY.from.address },
-    });
-    expect(nextStep.indexOf("SODAX team")).toBeGreaterThan(-1);
-    expect(nextStep.indexOf("SODAX team")).toBeLessThan(nextStep.indexOf("RecoveryService"));
   });
 });

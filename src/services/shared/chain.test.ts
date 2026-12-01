@@ -40,8 +40,6 @@ describe("sourceChainFor", () => {
       adapter: SUI,
       swapContract: assetManager,
       connection,
-      // As its deposits' messages name it: the UTF-8 of `<package>::asset_manager::<object>`.
-      depositor: `0x${Buffer.from(assetManager).toString("hex")}`,
     });
   });
 
@@ -83,7 +81,7 @@ describe("sourceChainFor", () => {
     );
   });
 
-  // The swap tx itself creates the intent there: track checks the intents contract's log, no connection.
+  // The swap tx itself creates the intent there: no connection carries it.
   it("takes sonic, the hub, with the intents contract and no connection", () => {
     expect(sourceChainFor(fixtureCatalog(), toChain("sonic"))).toEqual({
       kind: "hub",
@@ -96,15 +94,14 @@ describe("sourceChainFor", () => {
 
 // The chain support tool says from this whether a swap can start on a chain.
 describe("pinnedSourceOf", () => {
-  // Each non-EVM family's tx reader uses the SDK's one service for it: a second chain of a family would be read on
-  // the first one's, so it isn't a source until its reader learns to pick (and this test says so).
+  // Each non-EVM family's adapter uses the SDK's one service for it: a second chain of a family would be built on
+  // the first one's, so it isn't a source until its adapter learns to pick (and this test says so).
   it.each(NON_EVM_SOURCE_TYPES)("finds one %s chain in the SDK config, which a swap can start from", type => {
     const chains = Object.entries(spokeChainConfig).filter(([, config]) => config.chain.type === type);
     expect(chains).toHaveLength(1);
-    // With the sender track proves its deposits by: a chain without one is never a source.
     const source = pinnedSourceOf(chains[0][0]);
     expect(source?.adapter.family).toBe(type);
-    expect(source).toMatchObject({ kind: "spoke", depositor: expect.stringMatching(/^0x/) });
+    expect(source).toMatchObject({ kind: "spoke" });
   });
 
   it.each([

@@ -1,22 +1,15 @@
-/** Bridge service results, wrapped in their real decisions for contract and runtime tests. */
+/** Bridge service results, wrapped in their real decisions for contract tests. */
 
 import type { BridgeDestinations, BridgePairs } from "../../services/bridge/pair.js";
 import type { BridgePreview, BridgeQuote } from "../../services/bridge/prepare.js";
-import type { BridgeTrack } from "../../services/bridge/track.js";
 import { ActionError, type ActionErrorCode } from "../../services/shared/errors.js";
-import {
-  destinationsDecision,
-  pairsDecision,
-  prepareDecision,
-  previewDecision,
-  trackDecision,
-} from "../bridgeDecisions.js";
+import { destinationsDecision, pairsDecision, prepareDecision, previewDecision } from "../bridgeDecisions.js";
 import type { ActionToolName } from "../nextAction.js";
 import { errorDecision } from "../swapDecisions.js";
-import type { ToolResult } from "./nextActionRuntime.js";
-import { ARBITRUM, LATER, SONIC, TX } from "./swapResults.js";
+import type { ToolResult } from "./nextActionChecks.js";
+import { ARBITRUM, LATER, SONIC } from "./swapResults.js";
 
-export { ARBITRUM, LATER, NOW, SONIC, TX } from "./swapResults.js";
+export { ARBITRUM } from "./swapResults.js";
 
 /** A bridge tool's failure as it returns it, with its decision. */
 export const failure = (
@@ -31,7 +24,6 @@ export const failure = (
 };
 export const BASE = { key: "0x2105.base", name: "Base" };
 export const BRIDGE_ID = "3e1a8620-798c-4dfa-8149-b803fad31f3a";
-export const HUB_TX = `0x${"b".repeat(64)}`;
 export const USER = `0x${"1".repeat(40)}`;
 const FROM_TOKEN = `0x${"2".repeat(40)}`;
 const TO_TOKEN = `0x${"3".repeat(40)}`;
@@ -101,15 +93,6 @@ export const NON_EVM_READY: BridgeQuote = {
   batch: undefined,
 };
 
-export type TrackState = {
-  [Status in BridgeTrack["status"]]: Omit<Extract<BridgeTrack, { status: Status }>, "txHash" | "chain" | "bridgeId">;
-}[BridgeTrack["status"]];
-
-export const ref = (chain = ARBITRUM, txHash = TX, bridgeId: string | undefined = BRIDGE_ID) => ({
-  chain,
-  txHash,
-  ...(bridgeId && { bridgeId }),
-});
 /** As the tool returns them: the pairs only as the decision's options. */
 export const listed = (pairs = PAIRS): ToolResult => ({
   status: pairs.status,
@@ -123,7 +106,3 @@ export const reached = (destinations = DESTINATIONS): ToolResult => ({
 });
 export const previewed = (preview = PREVIEW): ToolResult => ({ ...preview, ...previewDecision(preview) });
 export const prepared = (quote = READY): ToolResult => ({ ...quote, ...prepareDecision(quote) });
-export const tracked = (state: TrackState, bridge = ref()): ToolResult => {
-  const result = { ...bridge, ...state } as BridgeTrack;
-  return { ...result, ...trackDecision(result) };
-};

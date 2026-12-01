@@ -1,0 +1,165 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runWithRequestContext } from "../requestContext.js";
+import { initSodax } from "../sodax.js";
+import { clearAlerts } from "./alerts.js";
+import { ActionError } from "./errors.js";
+import { type Followed, clearSubmitMemo, follow } from "./follow.js";
+import { MemoryRecordBackend, Records, type StoredRecord } from "./recordStore.js";
+import { toChain } from "./resolver.js";
+import { checkSent } from "./sentTx.js";
+import { pinnedSourceOf } from "./sources/index.js";
+import type { Source } from "./sources/types.js";
+import type { FollowState } from "./states.js";
+
+vi.mock("./sentTx.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("./sentTx.js")>()),
+  checkSent: vi.fn(),
+}));
+
+await initSodax();
+
+const NOW = Date.parse("2026-12-01T12:00:00Z");
+const MINUTE = 60_000;
+const TX = `0x${"a".repeat(64)}`;
+const SOURCE = { ...pinnedSourceOf("0xa4b1.arbitrum"), chain: toChain("0xa4b1.arbitrum") } as Source;
+const WAIT_MS = 30 * MINUTE;
+
+type Row = { state: FollowState };
+const records = new Records<StoredRecord>("swap");
+const status = vi.fn<() => Promise<Row | null>>();
+const submit = vi.fn<() => Promise<void>>();
+const refused = vi.fn<() => Promise<FollowState | undefined>>();
+const OF: Followed<StoredRecord, Row> = {
+  product: "swap",
+  records,
+  status,
+  submit,
+  refused,
+  toState: (_sent, row) => row.state,
+  waitUntil: (_record, since) => since + WAIT_MS,
+};
+
+const asKey = <T>(fn: () => T) => runWithRequestContext({ apiKey: "sodax_a" }, fn);
+let kept: StoredRecord;
+/** One track call: the record as a call reads it, with the facts earlier calls set. */
+const run = async (txHash = TX) => {
+  const record = (await asKey(() => records.get(kept.id))) as StoredRecord;
+  return asKey(() => follow(OF, { record, source: SOURCE, txHash }));
+};
+const refusal = (call: Promise<unknown>) =>
+  call.then(
+    () => {
+      throw new Error("not refused");
+    },
+    (error: unknown) => error as ActionError,
+  );
+const PENDING: FollowState = { status: "pending", reason: "queued", retryAfterSec: 15 };
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  records.use(new MemoryRecordBackend());
+  kept = await asKey(() => records.put({}, NOW + 60 * MINUTE));
+  clearSubmitMemo();
+  clearAlerts();
+  status.mockResolvedValue(null);
+  submit.mockResolvedValue(undefined);
+  refused.mockResolvedValue(undefined);
+  vi.mocked(checkSent).mockResolvedValue("ok");
+});
+afterEach(() => vi.useRealTimers());
+
+describe("follow", () => {
+  it("submits a transaction the backend doesn't have, once it looks sent", async () => {
+    expect(await run()).toEqual({ status: "pending", reason: "submitted", retryAfterSec: 15 });
+    expect(checkSent).toHaveBeenCalledWith(SOURCE, TX, "swap");
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports the backend's row without submitting or reading the chain", async () => {
+    status.mockResolvedValue({ state: { status: "in_progress", stage: "relaying", retryAfterSec: 15 } });
+    expect(await run()).toEqual({ status: "in_progress", stage: "relaying", retryAfterSec: 15 });
+    expect(checkSent).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("doesn't submit again within a minute while the row isn't readable yet, then does", async () => {
+    await run();
+    expect(await run()).toMatchObject({ status: "pending", reason: "submitted" });
+    expect(submit).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(NOW + MINUTE + 1);
+    await run();
+    expect(submit).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for a transaction that isn't mined, and submits nothing", async () => {
+    vi.mocked(checkSent).mockResolvedValue("not_mined");
+    expect(await run()).toEqual({ status: "pending", reason: "not_mined", retryAfterSec: 15 });
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("waits two minutes for a transaction its node doesn't know, then asks for the hash", async () => {
+    vi.mocked(checkSent).mockResolvedValue("unseen");
+    expect(await run()).toMatchObject({ status: "pending", reason: "not_mined" });
+    vi.setSystemTime(NOW + 2 * MINUTE - 1);
+    expect(await run()).toMatchObject({ status: "pending" });
+    vi.setSystemTime(NOW + 2 * MINUTE);
+    const error = await refusal(run());
+    expect(error).toMatchObject({ code: "INVALID_TX_HASH", details: { field: "txHash", reason: "unseen" } });
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each(["reverted", "no_log"] as const)("refuses a %s transaction before any submit", async sent => {
+    vi.mocked(checkSent).mockResolvedValue(sent);
+    const error = await refusal(run());
+    expect(error).toMatchObject({ code: "INVALID_TX_HASH", details: { field: "txHash", reason: sent } });
+    expect(error.nextStep).toContain("ask the user for the hash of the swap transaction");
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("hands a refused submit to a person, with an alert", async () => {
+    submit.mockRejectedValue(new ActionError("SWAP_REJECTED", "refused", { details: { reason: "rejected" } }));
+    expect(await run()).toEqual({ status: "needs_support", reason: "submit_refused", alerted: true });
+    submit.mockRejectedValue(
+      new ActionError("SWAP_REJECTED", "conflict", { details: { reason: "submitted_differently" } }),
+    );
+    expect(await run(`0x${"b".repeat(64)}`)).toEqual({
+      status: "needs_support",
+      reason: "submitted_differently",
+      alerted: true,
+    });
+  });
+
+  it("takes the product's own way on after a refusal", async () => {
+    submit.mockRejectedValue(new ActionError("SWAP_REJECTED", "refused"));
+    refused.mockResolvedValue({ status: "failed", funds: "returning" });
+    expect(await run()).toEqual({ status: "failed", funds: "returning" });
+  });
+
+  it.each([
+    ["RATE_LIMITED", "RATE_LIMITED"],
+    ["UPSTREAM_UNAVAILABLE", "UPSTREAM_UNAVAILABLE"],
+    // Past a send a key refusal never tells the agent to get a new key: only this key can track the record.
+    ["API_KEY_REQUIRED", "UPSTREAM_UNAVAILABLE"],
+  ] as const)("rethrows a submit failure that may pass (%s) and asks nobody else", async (thrown, code) => {
+    submit.mockRejectedValue(new ActionError(thrown, "later"));
+    expect(await refusal(run())).toMatchObject({ code, retryable: true });
+    expect(refused).not.toHaveBeenCalled();
+  });
+
+  it("turns a key refusal of the status read into a retry too", async () => {
+    status.mockRejectedValue(new ActionError("API_KEY_REQUIRED", "key"));
+    expect(await refusal(run())).toMatchObject({ code: "UPSTREAM_UNAVAILABLE", details: { retryAfterSec: 60 } });
+  });
+
+  it("bounds a wait from the first track call, and never a state that ended", async () => {
+    status.mockResolvedValue({ state: PENDING });
+    expect(await run()).toEqual(PENDING);
+    vi.setSystemTime(NOW + WAIT_MS - 1);
+    expect(await run()).toEqual(PENDING);
+    vi.setSystemTime(NOW + WAIT_MS);
+    expect(await run()).toEqual({ status: "needs_support", reason: "stalled", alerted: false });
+    status.mockResolvedValue({ state: { status: "delivered", arrival: "final_hop" } });
+    expect(await run()).toEqual({ status: "delivered", arrival: "final_hop" });
+  });
+});

@@ -3,10 +3,11 @@ import { solverConfig, spokeChainConfig } from "@sodax/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SODAX_SWAPS_BASE_URL } from "../constants.js";
 import { logger } from "../services/logger.js";
-import { callerKeyHash, setFallbackRequestContext } from "../services/requestContext.js";
+import { setFallbackRequestContext } from "../services/requestContext.js";
 import { catalogFetch, fixtureText } from "../services/shared/__fixtures__/catalog.js";
 import { clearAlerts } from "../services/shared/alerts.js";
 import { checkRecipient } from "../services/shared/destination.js";
+import { MAX_RECORDS } from "../services/shared/recordStore.js";
 import { NEAR } from "../services/shared/sources/near.js";
 import type { EvmStep, Step } from "../services/shared/sources/types.js";
 import { formatUnits } from "../services/shared/units.js";
@@ -23,7 +24,7 @@ import {
 import { clearCache } from "../services/sodaxApi.js";
 import { getSolverOracle } from "../services/solver.js";
 import { clearSwapCatalogCache } from "../services/swap/catalog.js";
-import { clearQuoteCache, getCachedQuote, openQuotes } from "../services/swap/quoteCache.js";
+import { swapRecords } from "../services/swap/records.js";
 import { cacheQuote, cachedQuote } from "./__fixtures__/swapBackend.js";
 import { type QuoteOut, callTool, callQuote as quote, swapClient } from "./__fixtures__/swapClient.js";
 
@@ -221,7 +222,7 @@ beforeEach(async () => {
   clearUsdBackoff();
   clearSwapCatalogCache();
   clearCache();
-  await clearQuoteCache();
+  await swapRecords.clear();
 });
 
 afterEach(() => {
@@ -299,8 +300,11 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
       dstAddress: USER,
     });
     expect(calls.find(call => call.path.startsWith("/deadline"))?.path).toBe("/deadline?offsetSeconds=900");
-    expect(await getCachedQuote(String(out.quoteId), callerKeyHash())).toMatchObject({
-      minOutputAmount: 4941968n,
+    expect(await swapRecords.get(String(out.quoteId))).toMatchObject({
+      srcChainKey: "0xa4b1.arbitrum",
+      dstChainKey: "sonic",
+      srcAddress: USER,
+      intent: { minOutputAmount: "4941968", deadline: DEADLINE },
       relayData: { address: HUB_WALLET },
       minimumReceived: { amount: "4.941968", symbol: "USDC", chainName: "Sonic" },
     });
@@ -318,7 +322,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
           chain: "0xa4b1.arbitrum",
           stepsAt: "steps",
           waitFor: "receipt_success",
-          afterSend: { tool: "sodax_swap_submit_and_track", args: { quoteId: out.quoteId, chain: "0xa4b1.arbitrum" } },
+          afterSend: { tool: "sodax_swap_submit_and_track", args: { quoteId: out.quoteId } },
         },
       },
     });
@@ -337,12 +341,12 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     expect(out.nextStep).not.toContain("don't send");
   });
 
-  it("refuses a key at its cap of open quotes before calling the swap service, but still prices for it", async () => {
-    for (let i = 0; i < 1_000; i++) await cacheQuote({ deadline: DEADLINE });
+  it("refuses to prepare while the store is full, before calling the swap service, but still prices", async () => {
+    for (let i = 0; i < MAX_RECORDS; i++) await cacheQuote();
     const calls = stubSwaps();
     const { out } = await quote({ ...USDC_TO_SONIC, amount: "5", fromAddress: USER });
-    expect(out.error).toMatchObject({ code: "RATE_LIMITED", retryAfterSec: 45 * 60 });
-    expect(out.nextStep).toContain("To watch a price meanwhile, use sodax_swap_price");
+    expect(out.error).toMatchObject({ code: "RATE_LIMITED", retryAfterSec: 300, reason: "store" });
+    expect(out.nextStep).toContain("too many swaps were prepared here");
     expect(calls).toEqual([]);
     expect((await quote({ ...USDC_TO_SONIC, amount: "5" })).out.status).toBe("price");
   });
@@ -363,7 +367,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
       expect(out).not.toHaveProperty(field);
     }
     expect(calls.map(call => call.path)).toEqual(["/quote"]);
-    expect((await openQuotes()).open).toBe(0);
+    expect((await swapRecords.kept()).open).toBe(0);
     expect(blockNumber).not.toHaveBeenCalled();
     expect(userHubWallet).not.toHaveBeenCalled();
 
@@ -388,12 +392,12 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     }
   });
 
-  it("never reserves a quote for a price, so watching one can't reach the open-quote cap", async () => {
-    for (let i = 0; i < 999; i++) await cacheQuote({ deadline: DEADLINE });
+  it("never keeps a quote for a price, so watching one can't fill the store", async () => {
+    for (let i = 0; i < MAX_RECORDS - 1; i++) await cacheQuote();
     const calls = stubSwaps();
     const watch = () => quote({ ...USDC_TO_SONIC, amount: "5" });
     for (let i = 0; i < 3; i++) expect((await watch()).out.status).toBe("price");
-    expect((await openQuotes()).open).toBe(999);
+    expect((await swapRecords.kept()).open).toBe(MAX_RECORDS - 1);
     // The last place is still there for the swap the user signs, and a price is still read at the cap.
     expect((await quote({ ...USDC_TO_SONIC, amount: "5", fromAddress: USER })).out.status).toBe("ready");
     expect((await watch()).out.status).toBe("price");
@@ -421,7 +425,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
       "Ask the user for toAddress (their address on Sui), then call sodax_swap_prepare again with them.",
     );
     expect(calls).toEqual([]);
-    expect((await openQuotes()).open).toBe(0);
+    expect((await swapRecords.kept()).open).toBe(0);
   });
 
   it("says when the price was read, not when the call started or the swap was built", async () => {
@@ -1108,7 +1112,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     stubSwaps();
     const { out } = await quote({ ...USDC_TO_SONIC, toToken: "native", amount: "5", fromAddress: USER });
     expect(out.status).toBe("ready");
-    expect(await getCachedQuote(String(out.quoteId), callerKeyHash())).toMatchObject({ intent: { outputToken: ZERO } });
+    expect(await swapRecords.get(String(out.quoteId))).toMatchObject({ intent: { outputToken: ZERO } });
   });
 
   it("builds native HBAR with the value Hedera expects (scaled to 18 decimals)", async () => {
@@ -1222,7 +1226,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
     clearUsdBackoff();
     clearSwapCatalogCache();
     clearCache();
-    await clearQuoteCache();
+    await swapRecords.clear();
     vi.mocked(buildNonEvmDeposit).mockClear();
     vi.mocked(blockNumber).mockClear();
   });
@@ -1262,7 +1266,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
     );
     expect(JSON.stringify(out)).not.toContain("SuiIntentService");
     expect(buildNonEvmDeposit).not.toHaveBeenCalled();
-    expect((await openQuotes()).open).toBe(0);
+    expect((await swapRecords.kept()).open).toBe(0);
   });
 
   it("has the SDK build the swap tx from the checked intent: one step as the SDK returns it, its sender set, no batch", async () => {
@@ -1286,7 +1290,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
     expect(out.batch).toBeUndefined();
     const relayData = (await calls.find(call => call.path === "/intents")) as { body: Record<string, unknown> };
     expect(relayData.body).toMatchObject({ srcChainKey: "sui", srcAddress: SUI_USER });
-    const cached = await getCachedQuote(out.quoteId as string, callerKeyHash());
+    const cached = await swapRecords.get(out.quoteId as string);
     expect(buildNonEvmDeposit).toHaveBeenCalledWith({
       srcChainKey: "sui",
       srcAddress: SUI_USER,
@@ -1378,7 +1382,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
   };
   const NEAR_TO_SONIC = { fromChain: "near", fromToken: "native", toChain: "sonic", toToken: SONIC_USDC, amount: "5" };
 
-  it("refuses an Ethereum-style NEAR sender before any upstream call: its deposit runs where track can't see it", async () => {
+  it("refuses an Ethereum-style NEAR sender before any upstream call: nothing is known to follow its deposit", async () => {
     const calls = stubNear();
     const { out } = await quote({ ...NEAR_TO_SONIC, toAddress: USER, fromAddress: `0x${"ab".repeat(20)}` });
     expect(out.error).toMatchObject({ code: "INVALID_ADDRESS", field: "fromAddress" });
@@ -1394,7 +1398,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
     expect(out).toMatchObject({ status: "price", prepareNeeds: ["fromAddress", "toAddress"] });
     expect(calls.map(call => call.path)).toEqual(["/quote"]);
     expect(probe).not.toHaveBeenCalled();
-    expect((await openQuotes()).open).toBe(0);
+    expect((await swapRecords.kept()).open).toBe(0);
   });
 
   it("refuses a token the SDK says needs an approval, which only Stellar's trustline would", async () => {

@@ -2,33 +2,32 @@
  * Each swap tool result's decision: its `nextAction`, whether it's `terminal`, its `outcome`, and the `nextStep`
  * sentence, from one function per kind of result so the action and the sentence can't disagree.
  *
- * Actions on a result that found the swap carry its arguments in full (`txHash`, `chain` key, `quoteId`); every
- * other action reuses the arguments the runtime sent (`sameArgs`), so nothing here is written back from the caller's
- * own text. Sentences are built from enums, catalog names, checked hashes and the cached quote only.
+ * Actions on a result that found the swap carry its arguments in full (`txHash`, `quoteId`); every other action
+ * reuses the arguments the runtime sent (`sameArgs`), so nothing here is written back from the caller's own text.
+ * Sentences are built from enums, catalog names, checked hashes and the quote's record only.
  */
 
 import { ChainKeys } from "@sodax/types";
 import { BRIDGE_HELP, SODAX_HELP_DESK, SWAP_HELP, SWAP_USD_WARN } from "../constants.js";
 import { hashTag } from "../services/requestContext.js";
 import type { BalanceResult } from "../services/shared/balance.js";
-import { RETRY_AFTER_SEC } from "../services/shared/chain.js";
 import { type ActionError, hasDefaultNextStep, nextStepOf } from "../services/shared/errors.js";
 import { type Resolution, resolutionOptions, tokenLabel } from "../services/shared/resolver.js";
 import { addressAsk } from "../services/shared/sides.js";
-import { pinnedSourceOf } from "../services/shared/sources/index.js";
 import type { EvmStep, NonEvmSourceType } from "../services/shared/sources/types.js";
 import { isHubChain } from "../services/sodax.js";
 import type { CancelResult } from "../services/swap/cancel.js";
 import { DEFAULT_DEADLINE_MINUTES, type SwapQuote } from "../services/swap/quote.js";
-import { DEPOSIT_SAFE, DEPOSIT_SAFE_UNALERTED, type TrackOutcome, type TrackResult } from "../services/swap/track.js";
+import type { NotCancellable } from "../services/swap/status.js";
+import type { TrackResult } from "../services/swap/track.js";
 import {
   type ActionToolName,
   type CallTool,
-  type Confirm,
   type ConfirmSummary,
   type Decision,
   type Exhausted,
   NONE,
+  type Outcome,
   callOnce,
   callRepeated,
   choose,
@@ -38,52 +37,22 @@ import {
   ongoing,
   provide,
 } from "./nextAction.js";
+import { stateDecision } from "./trackDecisions.js";
 
 const TRACK = "sodax_swap_submit_and_track";
 const CANCEL = "sodax_swap_cancel";
 const PREPARE = "sodax_swap_prepare";
 
-// Retries of a failure that may pass, and of a refund relay, so a stuck one ends with an answer for the user.
+// Retries of a failure that may pass, so a stuck one ends with an answer for the user.
 const MAX_CALLS = 10;
-// Each track call waits up to 20 s for the next step itself, and the next comes 15 s after it. A slow solver can hold a
-// healthy swap for minutes: up to about 17 minutes of calls before giving up.
-const MAX_POLLS = 30;
-// A relayed cancel shows on the swap once the hub has run it: about the relay's own two minutes, with room.
-const MAX_CANCEL_POLLS = 20;
 // What a failure that names no wait is retried after.
 const DEFAULT_RETRY_AFTER_SEC = 30;
 // Calls a person's answer leads back to, per reason: an agent answering for the user may never stop on its own.
 const MAX_ASKS = 3;
-// Each cancel costs gas, and a failed or dropped one is replaced: the first and two more for one swap.
-const MAX_CANCEL_SENDS = 3;
 
-type Ref = { txHash: string; chain: { key: string }; quoteId?: string };
-
-/** A found swap's arguments for track and cancel, all canonical. */
-const swapArgs = ({ txHash, chain, quoteId }: Ref) => ({ txHash, chain: chain.key, ...(quoteId && { quoteId }) });
-/** The same without the hash, for a call the user's other hash completes. A cancel already sent stays. */
-const withoutTxHash = ({ chain, quoteId, cancelTxHash }: Ref & { cancelTxHash?: string }) => ({
-  chain: chain.key,
-  ...(quoteId && { quoteId }),
-  ...(cancelTxHash && { cancelTxHash }),
-});
 const retryKey = (tool: ActionToolName, ...parts: string[]) => [tool, ...parts].join(":");
 /** One workflow's failures, told apart without writing the caller's arguments back. */
 const argsDigest = (args: Record<string, unknown>) => hashTag(JSON.stringify(args));
-
-/** A found swap's call, repeated while its result asks again, counted per step of that swap. */
-const retrying = (
-  tool: ActionToolName,
-  swap: Ref,
-  step: string[],
-  bound: { maxAttempts: number; afterSec: number; args?: Record<string, unknown> },
-  onExhausted: Exhausted,
-) =>
-  callRepeated(
-    callOnce(tool, bound.args ?? swapArgs(swap), bound.afterSec),
-    { maxAttempts: bound.maxAttempts, retryKey: retryKey(tool, swap.txHash, ...step) },
-    onExhausted,
-  );
 
 /**
  * A call a person's answer leads to, counted per workflow under a key the answers don't change: a new hash or chain
@@ -94,26 +63,6 @@ export const answered = (call: CallTool, reason: string, onExhausted: Exhausted)
 // Past the bound: before a send nothing is at stake and the workflow ends; after one, whoever can recover it.
 const ENDED = exhausted(NONE, true);
 const HELP_DESK = exhausted(external("help_desk"), false);
-
-/** A cancel the user agreed to, built at most as often as one is sent. */
-const cancelAgain = (args: Record<string, unknown>) =>
-  callRepeated(
-    callOnce(CANCEL, args),
-    { maxAttempts: MAX_CANCEL_SENDS, retryKey: retryKey(CANCEL, "ask", "cancel") },
-    HELP_DESK,
-  );
-/** The user agrees to cancel the swap, and a cancel is built. */
-const confirmCancel = (swap: Ref): Confirm => ({
-  type: "confirm",
-  summary: { kind: "cancel", chain: swap.chain.key, txHash: swap.txHash },
-  next: cancelAgain(swapArgs(swap)),
-});
-/** Retries a corrected transaction hash at most three times, keeping the other canonical arguments. */
-export const askTxHash = (
-  tool: typeof TRACK | typeof CANCEL | "sodax_bridge_submit_and_track",
-  args: Record<string, unknown>,
-  onDecline?: Exhausted,
-) => provide(["txHash"], answered(callOnce(tool, args), "txHash", HELP_DESK), onDecline);
 
 const giveUp = (what: "swap" | "bridge") =>
   `tell the user this server can't follow the ${what} right now, that they must not send it again, and to give the ${what}'s transaction hash and this result's requestId to ${SODAX_HELP_DESK}.`;
@@ -383,7 +332,7 @@ export function quoteDecision(quote: SwapQuote): Decision {
     ],
   };
   const afterSend = {
-    ...callOnce(TRACK, { quoteId: quote.quoteId, chain: from.chain.key }),
+    ...callOnce(TRACK, { quoteId: quote.quoteId }),
     on: "broadcast" as const,
     needs: ["txHash"] as ["txHash"],
   };
@@ -404,492 +353,73 @@ export function quoteDecision(quote: SwapQuote): Decision {
 
 // ── Tracking ────────────────────────────────────────────────────────────
 
-// A swap from the hub is an intent there already: it's filled or, once expired, refunded without an operator.
-const safe = ({ alerted, chain }: { alerted: boolean; chain: { key: string; name: string } }) =>
-  isHubChain(chain.key)
-    ? `tell the user the swap is on ${chain.name} and safe: unless a solver fills it first, it's refunded to them once its quote expires, and they must not send it again`
-    : alerted
-      ? DEPOSIT_SAFE
-      : DEPOSIT_SAFE_UNALERTED;
-const isNonEvmChain = (chainKey: string) => {
-  const family = pinnedSourceOf(chainKey)?.adapter.family;
-  return family !== undefined && family !== "EVM";
-};
-/**
- * A tx its node can't confirm. Only EVM, Solana and NEAR nodes can say they don't have one; the others can't tell one
- * in flight from one never sent. A batch id is EVM's.
- */
-const unseen = ({ key, name }: { key: string; name: string }) => {
-  if (!isNonEvmChain(key)) {
-    return `${name} hasn't seen this transaction. Check that the user's wallet really broadcast it and that this is its transaction hash, not a batch id`;
-  }
-  const check = "Check that the user's wallet really sent it and that this is its transaction hash";
-  return pinnedSourceOf(key)?.adapter.seen
-    ? `${name} hasn't seen this transaction. ${check}`
-    : `${name} hasn't confirmed this transaction yet. ${check}`;
-};
-// The hub deletes an intent once filled or cancelled, so its state alone can't tell which.
-const INTENT_CLOSED =
-  "The swap's intent is no longer open on the hub: a solver filled it, or it was cancelled or refunded to the user. sodax_get_balance on the recipient and on the user's source address shows which; either way, the user must not send it again.";
-const again = (seconds: number) => `call sodax_swap_submit_and_track again in about ${seconds} seconds`;
-/** `poll`'s call in words: the same wait and the same bound. */
-const pollText = (result: { retryAfterSec?: number }) =>
-  `call sodax_swap_submit_and_track again in about ${pollAfterSec(result)} seconds (each call also waits up to 20 seconds for the next step), at most ${MAX_POLLS} times at this step. If it's still at this step after that, stop: tell the user the swap is still in progress, that they must not send it again, and that they can track it later with this transaction hash.`;
-const pollAfterSec = (result: { retryAfterSec?: number }) => result.retryAfterSec ?? RETRY_AFTER_SEC;
+const swapWords = (quoteId: string) =>
+  ({ what: "swap", tool: TRACK, prepare: PREPARE, id: { field: "quoteId", value: quoteId } }) as const;
 
-/**
- * A deposit that waits for an operator: paged already, or the user writes to the help desk. A swap from the hub is
- * an intent there already, filled or refunded without anyone: its outcome is unknown, and nobody needs to act.
- */
-const heldIfDeclined = (alerted: boolean, chain: { key: string }): Exhausted =>
-  isHubChain(chain.key)
-    ? exhausted(NONE, true, "unknown")
-    : exhausted(alerted ? NONE : external("help_desk"), true, "held");
-const held = (nextStep: string, alerted: boolean, chain: { key: string }): Decision => ({
-  nextStep,
-  ...heldIfDeclined(alerted, chain),
-});
-
-/** Track again while the swap stays at this step, counted per step; past the count, a person decides when. */
-const poll = (result: TrackResult & { retryAfterSec?: number }, ...step: string[]) =>
-  retrying(
-    TRACK,
-    result,
-    [result.status, ...step],
-    { maxAttempts: MAX_POLLS, afterSec: pollAfterSec(result) },
-    exhausted(external("still_in_progress"), false),
-  );
-
-/** A refund relay that failed: retried a few times, then whoever must recover it does. */
-const refundDecision = (
-  tool: typeof TRACK | typeof CANCEL,
-  result: Ref & { alerted: boolean; retryAfterSec: number; chain: { key: string; name: string } },
-): Decision =>
-  ongoing(
-    `The swap won't be filled and its refund couldn't start: ${safe(result)}. To retry the refund, call ${tool} again in about ${result.retryAfterSec} seconds, at most ${MAX_CALLS} times, then stop.`,
-    retrying(
-      tool,
-      result,
-      ["expired_unsubmitted"],
-      { maxAttempts: MAX_CALLS, afterSec: result.retryAfterSec },
-      heldIfDeclined(result.alerted, result.chain),
-    ),
-  );
-
-function notSubmittedDecision(result: Extract<TrackResult, { status: "not_submitted" }>): Decision {
-  if (result.reason === "not_a_deposit") {
-    return ongoing(
-      "That transaction isn't this quote's swap (on an EVM chain it may be the approve, or a swap call that failed inside a batch); ask for the swap transaction's hash.",
-      askTxHash(TRACK, withoutTxHash(result)),
-    );
-  }
-  const deposit = safe(result);
-  switch (result.reason) {
-    case "deposit_mismatch": {
-      if (result.submitted) {
-        return ongoing(
-          "That transaction isn't this quote's swap: it's another quote's, which the swap service already has. Call sodax_swap_submit_and_track again with its hash and chain alone, no quoteId, to follow it. If this quote's swap was sent too, track it with its own transaction's hash; the user must not send either again.",
-          answered(callOnce(TRACK, { txHash: result.txHash, chain: result.chain.key }), "otherQuote", HELP_DESK),
-        );
-      }
-      const declined = heldIfDeclined(result.alerted, result.chain);
-      return ongoing(
-        `That transaction is a SODAX deposit for another quote: track it with the quoteId it was made from. Without that quoteId, ${deposit}.`,
-        provide(
-          ["quoteId"],
-          answered(callOnce(TRACK, { txHash: result.txHash, chain: result.chain.key }), "quoteId", declined),
-          declined,
-        ),
-      );
-    }
-    case "other_sender":
-      return held(
-        `That transaction sent this quote's swap from another address than its fromAddress, so this server can't submit it: ${deposit}.`,
-        result.alerted,
-        result.chain,
-      );
-    case "quote_used":
-      return held(
-        `This quote was already used by another transaction, so this one can't become a swap: ${deposit}.`,
-        result.alerted,
-        result.chain,
-      );
-    case "unverified":
-      // Nothing proves the funds are held: the events that would show it couldn't be read. It may not even be the
-      // swap's transaction, so the user is asked for that one; if it is, the workflow ends there.
-      return ongoing(
-        `This server can't read all of that transaction's events, so it can't tell whether it holds this swap, and won't submit it. If it isn't the swap's transaction, ask the user for that one's hash. If it is, ${deposit}.`,
-        askTxHash(
-          TRACK,
-          withoutTxHash(result),
-          exhausted(result.alerted ? NONE : external("help_desk"), true, "unknown"),
-        ),
-      );
-    case "multiple_deposits":
-      return held(
-        `That transaction carries other SODAX messages besides this swap (another deposit or a cancel), so this server can't submit it: ${deposit}. Next time, send each swap as its own transaction.`,
-        result.alerted,
-        result.chain,
-      );
-  }
-}
-
-const OUTCOME: Record<TrackOutcome, string> = {
-  cancelled: "The swap was cancelled; its funds go back to the user.",
-  refunding: "The swap couldn't be filled and is being refunded to the user.",
-  abandoned: "The swap couldn't be processed.",
-  cancel_to_recover: "The swap wasn't filled.",
-  unknown: "The swap failed.",
-};
-
-function failedNextStep({ canCancel, failure, chain }: Extract<TrackResult, { status: "failed" }>): string {
-  if (canCancel) {
-    return "The user can cancel it with sodax_swap_cancel to get the funds back. If they already sent a cancel, don't send another: follow the one sent.";
-  }
-  if (failure === "cancelled" || failure === "refunding") return "There's nothing to do here.";
-  if (isHubChain(chain.key)) {
-    return `Its intent is on ${chain.name}: unless a solver fills it first, it's refunded to the user once it expires; they must not send it again.`;
-  }
-  return "The deposit is safe on chain and SODAX operators will recover it; the user must not send it again.";
-}
-
-export function trackDecision(result: TrackResult): Decision {
-  const chain = result.chain.name;
-  const args = swapArgs(result);
-  const askHash = askTxHash(TRACK, withoutTxHash(result));
-  switch (result.status) {
-    case "awaiting_source_confirmation": {
-      if (result.seenOnChain) {
-        return ongoing(
-          `The swap transaction isn't confirmed on ${chain} yet; don't resend it, and ${pollText(result)}`,
-          poll(result, "seen"),
-        );
-      }
-      const head = `${unseen(result.chain)}; if it was never sent, stop tracking it. Otherwise don't resend it, and `;
-      if (result.pollUntil) {
-        // Past pollUntil, one more call gets the answer that asks the user instead.
-        return ongoing(
-          `${head}call sodax_swap_submit_and_track again in about ${result.retryAfterSec} seconds until ${result.pollUntil}, then follow that answer.`,
-          callRepeated(
-            callOnce(TRACK, args, result.retryAfterSec),
-            { until: result.pollUntil },
-            exhausted(callOnce(TRACK, args), false),
-          ),
-        );
-      }
-      if (result.stopAfter) {
-        return ongoing(
-          `${head}stop calling on a timer: ask the user to check their wallet, and call sodax_swap_submit_and_track again once it shows the swap sent (at most 3 times, ${RETRY_AFTER_SEC} seconds apart), or once after ${result.stopAfter} and follow that answer.`,
-          // Tracked soon once the user says it was sent: waiting for stopAfter would pass the deadline. Bounded, so a
-          // runtime that keeps saying yes while the node still hasn't seen it stops. Otherwise the one call after
-          // stopAfter, which settles it or catches a late broadcast.
-          external(
-            "check_wallet",
-            retrying(
-              TRACK,
-              result,
-              ["said_sent"],
-              { maxAttempts: 3, afterSec: RETRY_AFTER_SEC },
-              exhausted(external("still_in_progress"), false),
-            ),
-            exhausted(callOnce(TRACK, args, result.retryAfterSec), false),
-          ),
-        );
-      }
-      return ongoing(`${head}${pollText(result)}`, poll(result, "unseen"));
-    }
-    case "source_not_found": {
-      // A sped-up or replaced tx has a new hash; its deposit still matches the quote.
-      const quoteId = result.quoteId ? "the same quoteId" : "its quoteId";
-      // Public non-EVM nodes keep recent txs only, so an older swap reads as unknown too.
-      if (isNonEvmChain(result.chain.key)) {
-        return ongoing(
-          `${chain}'s node doesn't have this transaction: it may be too new, older than the node keeps, or not a transaction on ${chain}. If it was sent less than a minute ago, call sodax_swap_submit_and_track again in about ${RETRY_AFTER_SEC} seconds first. Check that this is the swap transaction's hash on ${chain}. If the wallet shows it was sent, this server can't follow it: the user must not send it again, and can check it in a ${chain} explorer. Only if the wallet shows it was never sent: nothing was swapped, so stop tracking it and call sodax_swap_prepare again if the user still wants to swap.`,
-          retrying(
-            TRACK,
-            result,
-            ["source_not_found"],
-            { maxAttempts: 1, afterSec: RETRY_AFTER_SEC },
-            exhausted(external("check_wallet", askHash), false),
-          ),
-        );
-      }
-      return ongoing(
-        `${chain} hasn't seen this transaction. Check that this is the swap transaction's hash on ${chain}, not a batch id. If the user's wallet sped it up or replaced it, call sodax_swap_submit_and_track with the new transaction's hash and ${quoteId}. Only if the wallet shows it was never sent: nothing was swapped, so stop tracking it and call sodax_swap_prepare again if the user still wants to swap.`,
-        askHash,
-      );
-    }
-    case "source_failed":
-      if ("depositHeld" in result && result.notThisQuote) {
-        const recover = result.alerted
-          ? "SODAX operators were alerted to recover it"
-          : `whoever sent it can give its hash to ${SODAX_HELP_DESK} to recover it`;
-        return ongoing(
-          `That transaction failed on ${chain} after a SODAX deposit went through, but not this quote's swap: ${recover}. Ask the user for this swap's transaction hash and track that; if this one is theirs too, they must not send it again.`,
-          askHash,
-        );
-      }
-      if ("depositHeld" in result) {
-        return held(
-          `The swap transaction failed on ${chain} after its deposit went through, so it can't be swapped: ${safe(result)}.`,
-          result.alerted,
-          result.chain,
-        );
-      }
-      return final(
-        `The swap transaction failed on ${chain}: nothing was swapped, only gas was spent. Call sodax_swap_prepare again if the user wants to retry.`,
-        NONE,
-        "failed",
-      );
-    case "not_submitted":
-      return notSubmittedDecision(result);
-    case "not_submitted_unknown_quote":
-      // Only a deposit named by its quoteId alerts.
-      if (result.isDeposit && result.quoteId) {
-        return held(`This server has no quote for that deposit: ${safe(result)}.`, result.alerted, result.chain);
-      }
-      return result.isDeposit
-        ? ongoing(
-            "This server has no record of that SODAX deposit. If it came from sodax_swap_prepare, call sodax_swap_submit_and_track again with the same arguments plus its quoteId; otherwise track it where it was made. Either way, the user must not send it again.",
-            provide(
-              ["quoteId"],
-              answered(callOnce(TRACK, { txHash: result.txHash, chain: result.chain.key }), "quoteId", HELP_DESK),
-            ),
-          )
-        : ongoing(
-            `That transaction isn't a SODAX swap deposit on ${chain}; ask for the swap transaction's hash.`,
-            askHash,
-          );
-    case "expired_refunding":
-      return final(
-        "The swap won't be filled: its deposit is being refunded to the user, and they must not send it again.",
-        NONE,
-        "refunding",
-      );
-    case "expired_awaiting_refund":
-      // Refunded without anyone acting, or sooner by a cancel: the user decides, so it isn't over.
-      return ongoing(
-        `The swap expired before it was submitted: unless a solver filled it first, SODAX refunds its intent on ${chain} to the user, and they must not send it again. To get it back sooner, the user can cancel it now with sodax_swap_cancel.`,
-        confirmCancel(result),
-      );
-    case "intent_closed":
-      return final(INTENT_CLOSED, NONE, "unknown");
-    case "expired_unsubmitted":
-      return refundDecision(TRACK, result);
-    case "submit_refused":
-      // Due after the deadline, when the call starts the refund: one call, never a bounded repeat.
-      return ongoing(
-        isHubChain(result.chain.key)
-          ? `The swap service refused this swap: ${safe(result)}. Then ${again(result.retryAfterSec)}.`
-          : `The swap service refused this deposit, so it won't be swapped: ${safe(result)}. Once the quote expires this server starts the refund: ${again(result.retryAfterSec)}.`,
-        callOnce(TRACK, args, result.retryAfterSec),
-      );
-    case "queued":
-      return ongoing(`The swap is queued for processing; ${pollText(result)}`, poll(result));
-    case "in_progress":
-      return ongoing(`The swap is being processed (${result.stage}); ${pollText(result)}`, poll(result, result.stage));
-    case "solved": {
-      // Solved is the fill on the hub; another destination gets the tokens one cross-chain hop later.
-      const fill = result.fillTxHash ? ` (fill tx ${result.fillTxHash})` : "";
-      const promised = result.minimumReceived;
-      // Only a swap in transit is still on its way.
-      if (promised && result.delivery !== "in_transit") {
-        return final(
-          `The swap is complete on ${promised.chainName}: the user received at least ${promised.amount} ${promised.symbol}${fill}.`,
-          NONE,
-          "succeeded",
-        );
-      }
-      // Track doesn't follow the last hop yet, and polling can't change this answer: the fill is where it ends.
-      const onItsWay = promised
-        ? `The swap is filled${fill}: at least ${promised.amount} ${promised.symbol} is on its way to ${promised.chainName}, arriving after one more cross-chain hop; sodax_get_balance on the recipient shows it arrive.`
-        : `The swap is filled on the SODAX hub${fill}; to a chain other than Sonic the tokens arrive after one more cross-chain hop.`;
-      return final(`${onItsWay} Don't send it again.`, NONE, "succeeded");
-    }
-    case "failed": {
-      const nextStep = `${OUTCOME[result.failure]} ${failedNextStep(result)}`;
-      if (result.canCancel) return ongoing(nextStep, confirmCancel(result));
-      if (result.failure === "cancelled" || result.failure === "refunding") {
-        return final(nextStep, NONE, result.failure);
-      }
-      return final(nextStep, NONE, isHubChain(result.chain.key) ? "unknown" : "held");
-    }
-    case "unknown":
-      return final(
-        "The swap service reports a status this server doesn't know, so it can't tell how the swap ended: stop tracking it, and tell the user its outcome isn't known here yet and that they must not send it again.",
-        NONE,
-        "unknown",
-      );
-  }
-}
+export const trackDecision = (result: TrackResult): Decision => stateDecision(swapWords(result.quoteId), result);
 
 // ── Cancelling ──────────────────────────────────────────────────────────
 
-const NOT_CANCELLABLE: Record<Extract<CancelResult, { status: "not_cancellable" }>["reason"], string> = {
-  not_submitted: `The swap service has no record of this swap yet, so there's nothing to cancel yet: call sodax_swap_cancel again with the same arguments in about ${RETRY_AFTER_SEC} seconds, at most ${MAX_CALLS} times. If it still has none, call sodax_swap_submit_and_track with the same arguments (it won't submit anything here) and follow its result; the user must not send it again.`,
-  solved:
-    "The swap was filled before it could be cancelled, so there's nothing to cancel: call sodax_swap_submit_and_track with the swap's txHash to follow it until it arrives.",
-  cancelled: "The swap is already cancelled.",
-  refunding: "The swap is already being refunded to the user.",
-  not_on_hub_yet: `The swap service hasn't put this swap on the hub yet, so it can't be cancelled yet: call sodax_swap_cancel again with the same arguments in about ${RETRY_AFTER_SEC} seconds, at most ${MAX_CALLS} times.`,
-  not_sent: `The swap transaction isn't confirmed, or it failed, so nothing was sent and there's nothing to cancel yet. If it's still pending, call sodax_swap_cancel again with the same arguments in about ${RETRY_AFTER_SEC} seconds, at most ${MAX_CALLS} times; if it still isn't confirmed, ask the user to check their wallet. On an EVM chain the user can also cancel or replace it in their wallet.`,
-  closed: `There's nothing to cancel. ${INTENT_CLOSED}`,
-  not_this_swap:
-    "That transaction didn't create this quote's swap: ask for the swap transaction's hash (not an approval's) and call sodax_swap_cancel again with it.",
-  unverified: `This server can't read all of the swap transaction's events, so without its quote it can't tie the swap to it: it won't build a cancel, or relay one already sent. Tell the user the swap is safe on the SODAX hub, and to give its transaction hash, and the cancel's if they sent one, to ${SODAX_HELP_DESK}.`,
+const NOT_CANCELLABLE: Record<Exclude<NotCancellable, "not_submitted" | "not_on_hub_yet">, [string, Outcome]> = {
+  solved: ["The swap is already filled, so there's nothing to cancel.", "succeeded"],
+  cancelled: ["The swap is already cancelled: its funds are returned to the user's source address.", "cancelled"],
+  refunding: ["The swap is already being refunded to the user's source address, so no cancel is needed.", "refunding"],
 };
 
-function notCancellableDecision(result: Extract<CancelResult, { status: "not_cancellable" }>): Decision {
-  const args = swapArgs(result);
-  const nextStep = NOT_CANCELLABLE[result.reason];
-  // A cancel already sent is read again, never left behind: dropping its hash would build a second one.
-  const retryArgs = result.cancelTxHash ? { ...args, cancelTxHash: result.cancelTxHash } : args;
-  const retryCancel = (onExhausted: Exhausted) =>
-    retrying(
-      CANCEL,
-      result,
-      [result.reason],
-      { maxAttempts: MAX_CALLS, afterSec: RETRY_AFTER_SEC, args: retryArgs },
-      onExhausted,
-    );
-  switch (result.reason) {
-    case "not_submitted":
-      // A tx on the hub that created an intent needs no record to be refunded: the backend's canceller reads the chain.
-      if (isHubChain(result.chain.key)) {
-        return final(
-          `The swap service has no record of this swap, so it can't be cancelled here. If that transaction created a swap on ${result.chain.name}, its intent is there already: unless a solver fills it first, it's refunded to the user once it expires, and they must not send it again.`,
-          NONE,
-          "unknown",
+export function cancelDecision(result: CancelResult): Decision {
+  const { txHash, quoteId } = result;
+  const args = { txHash, quoteId };
+  const noResend = "The user must not send the swap again.";
+  switch (result.status) {
+    case "not_found":
+      return stateDecision({ ...swapWords(quoteId), tool: CANCEL }, { ...result, status: "not_found" });
+    case "not_cancellable":
+      if (result.reason === "not_submitted") {
+        return ongoing(
+          `The swap service doesn't have this swap yet, so there's nothing to cancel there: call ${TRACK} with the same txHash and quoteId first, which submits it, and follow its answer. ${noResend}`,
+          callOnce(TRACK, args),
         );
       }
-      // A record may only lag a submit. Then track, which names what holds the deposit and alerts on it: it submits
-      // only a cached, unclaimed deposit before its deadline, which cancel reports as deposit_unsubmitted instead.
-      return ongoing(nextStep, retryCancel(exhausted(callOnce(TRACK, args), false)));
-    case "solved":
-      // Track is what confirms the tokens arrived.
-      return ongoing(nextStep, callOnce(TRACK, args));
-    case "cancelled":
-      return final(nextStep, NONE, "cancelled");
-    case "refunding":
-      return final(nextStep, NONE, "refunding");
-    case "closed":
-      return final(nextStep, NONE, "unknown");
-    case "not_on_hub_yet":
-      // Still a cancel: once the swap reaches the hub, the next call builds it.
-      return ongoing(nextStep, retryCancel(exhausted(external("still_in_progress"), false)));
-    case "not_sent":
-      return ongoing(nextStep, retryCancel(exhausted(external("check_wallet"), false)));
-    case "not_this_swap":
-      return ongoing(nextStep, askTxHash(CANCEL, withoutTxHash(result)));
-    case "unverified":
-      return final(nextStep, external("help_desk"), "unknown");
-  }
-}
-
-/** Built from enums and catalog names only. */
-export function cancelDecision(result: CancelResult): Decision {
-  const chain = result.chain.name;
-  const args = swapArgs(result);
-  switch (result.status) {
-    case "not_cancellable":
-      return notCancellableDecision(result);
-    case "deposit_unsubmitted":
-      // Due after the deadline, when the call starts the refund.
-      return ongoing(
-        `The swap's deposit is on ${chain} but was never submitted, so it won't be swapped unless sodax_swap_submit_and_track is called: don't call it. To get the funds back, call sodax_swap_cancel again with the same arguments in about ${result.retryAfterSec} seconds, once the quote has expired, and this server starts the refund. The deposit is safe meanwhile; the user must not send it again.`,
-        callOnce(CANCEL, args, result.retryAfterSec),
-      );
-    case "expired_unsubmitted":
-      return refundDecision(CANCEL, result);
+      if (result.reason === "not_on_hub_yet") {
+        return ongoing(
+          `The swap hasn't reached the SODAX hub yet, where a cancel acts: call ${CANCEL} again in about ${DEFAULT_RETRY_AFTER_SEC} seconds with the same arguments. ${noResend}`,
+          callOnce(CANCEL, args, DEFAULT_RETRY_AFTER_SEC),
+        );
+      }
+      return final(`${NOT_CANCELLABLE[result.reason][0]} ${noResend}`, NONE, NOT_CANCELLABLE[result.reason][1]);
     case "ready": {
       const [step] = result.steps;
-      const how = "chainType" in step ? ` (${SIGN_NON_EVM_TX[step.chainType]})` : "";
+      const send =
+        "chainType" in step
+          ? `have their ${result.chain?.name ?? "source chain"} wallet send the cancel step: ${SIGN_NON_EVM_TX[step.chainType]}`
+          : `have their wallet, on chain id ${step.chainId}, send the cancel step`;
       return ongoing(
-        `Have the user's wallet send the cancel step on ${chain}${how}, then call sodax_swap_cancel again with the same arguments plus cancelTxHash.`,
+        `Once the user confirms they want to cancel, ${send}. Right after it is broadcast, call ${CANCEL} again with the same arguments plus its hash as cancelTxHash. Cancelling costs gas, and one cancel is taken per swap: don't build another.`,
         {
           type: "execute",
-          chain: result.chain.key,
+          chain: result.chain?.key ?? "",
           stepsAt: "steps",
           waitFor: "receipt_success",
-          // Counted before the wallet signs: whatever path leads back here, a swap gets so many cancels.
-          afterSend: {
-            ...callRepeated(
-              callOnce(CANCEL, args),
-              { maxAttempts: MAX_CANCEL_SENDS, retryKey: retryKey(CANCEL, "send") },
-              HELP_DESK,
-            ),
-            on: "broadcast",
-            needs: ["cancelTxHash"],
-          },
+          afterSend: { ...callOnce(CANCEL, args), on: "broadcast", needs: ["cancelTxHash"] },
         },
       );
     }
-    case "cancel_awaiting_confirmation":
+    case "cancelling":
       return ongoing(
-        `The cancel isn't confirmed on ${chain} yet; call sodax_swap_cancel again in about ${result.retryAfterSec} seconds, at most ${MAX_CALLS} times, and don't resend it. If it's still unconfirmed then, and only if the wallet shows it was never sent (a Solana one expires in about a minute), call sodax_swap_cancel without cancelTxHash for a new one.`,
-        retrying(
-          CANCEL,
-          result,
-          ["cancel_awaiting_confirmation", result.cancelTxHash],
-          {
-            maxAttempts: MAX_CALLS,
-            afterSec: result.retryAfterSec,
-            args: { ...args, cancelTxHash: result.cancelTxHash },
-          },
-          // A new cancel only once the wallet shows this one can never land: someone's yes isn't enough.
-          exhausted(
-            {
-              type: "confirm",
-              summary: {
-                kind: "unsent_cancel",
-                chain: result.chain.key,
-                txHash: result.txHash,
-                cancelTxHash: result.cancelTxHash,
-              },
-              by: "wallet",
-              next: cancelAgain(args),
-            },
-            false,
-          ),
-        ),
+        `The cancel is sent and on its way to the SODAX hub: call ${CANCEL} again in about ${result.retryAfterSec} seconds with the same arguments. The user must not send another cancel or the swap again.`,
+        callOnce(CANCEL, { ...args, cancelTxHash: result.cancelTxHash }, result.retryAfterSec),
       );
-    case "cancel_failed":
-      // Another cancel costs gas again: the user decides, never a loop of signatures.
-      return ongoing(
-        `The cancel transaction failed on ${chain}; only gas was spent. If the user still wants to cancel, call sodax_swap_cancel without cancelTxHash for a new one; after ${MAX_CANCEL_SENDS} cancels for one swap, stop and send the user to ${SODAX_HELP_DESK} instead.`,
-        confirmCancel(result),
-      );
-    case "not_a_cancel_tx":
-      return ongoing(
-        "That transaction isn't the cancel for this swap; ask for the cancel transaction's hash.",
-        provide(["cancelTxHash"], answered(callOnce(CANCEL, args), "cancelTxHash", HELP_DESK)),
-      );
-    case "cancel_relayed": {
-      // The backend may report the swap cancellable until the hub has run this cancel: track, never cancel again.
-      const follow = retrying(
-        TRACK,
-        result,
-        ["cancel", result.cancelTxHash],
-        { maxAttempts: MAX_CANCEL_POLLS, afterSec: result.unverified ? 180 : RETRY_AFTER_SEC },
-        exhausted(external("help_desk"), false),
-      );
-      if (result.unverified) {
-        return ongoing(
-          `This server can't read all of that ${chain} transaction's events, so it couldn't confirm it's this swap's cancel; it was passed to the SODAX relay, which checks it. Call sodax_swap_submit_and_track (it won't submit the swap again) every 3 minutes, at most ${MAX_CANCEL_POLLS} times, to see it reported cancelled. If it still isn't, tell the user to give the swap's and the cancel's transaction hashes to ${SODAX_HELP_DESK}.`,
-          follow,
-        );
-      }
-      return ongoing(
-        `The cancel is on its way to the hub; call sodax_swap_submit_and_track (it won't submit the swap again) every ${RETRY_AFTER_SEC} seconds, at most ${MAX_CANCEL_POLLS} times, to see it reported as cancelled. If it still isn't, tell the user to give the swap's and the cancel's transaction hashes to ${SODAX_HELP_DESK}.`,
-        follow,
-      );
-    }
-    case "cancel_confirmed":
-      // Confirmed by the hub's own log: a backend row may still say it can be cancelled, so track isn't asked.
+    case "cancelled":
       return final(
-        "The swap is cancelled on the hub and the funds are on their way back to the user; there's nothing more to do, and they must not send it again.",
+        `The swap is cancelled: its funds are returned to the user's source address. ${noResend}`,
         NONE,
         "cancelled",
+      );
+    case "cancel_unconfirmed":
+      return final(
+        `The cancel (${result.cancelTxHash}) was sent, but the swap service doesn't show the swap cancelled. sodax_get_balance on the user's source address shows whether the funds came back; if they haven't, tell the user to give the swap's transaction hash ${txHash} and this result's requestId to ${SODAX_HELP_DESK}. They must not send another cancel or the swap again.`,
+        external("help_desk"),
+        "unknown",
       );
   }
 }

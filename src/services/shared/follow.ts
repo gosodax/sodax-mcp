@@ -1,0 +1,132 @@
+/**
+ * How `sodax_swap_submit_and_track` and `sodax_bridge_submit_and_track` follow a sent transaction: the backend's row
+ * if it has one, else one submit with the data kept at prepare, then the row again on each later call. The record
+ * says whose it is and the row says where it is; this server reads the source chain only to refuse an EVM
+ * transaction that can't be the one (`sentTx.ts`), and remembers nothing between calls but when it first looked.
+ *
+ * Submitting is the backend's to dedupe: it keeps one row per transaction, so a repeat is harmless.
+ */
+
+import { callerKeyHash } from "../requestContext.js";
+import { TtlCache } from "../ttlCache.js";
+import { alertOperator } from "./alerts.js";
+import { ActionError, type Product } from "./errors.js";
+import type { Records, StoredRecord } from "./recordStore.js";
+import { checkSent } from "./sentTx.js";
+import type { Source } from "./sources/types.js";
+import { type FollowState, RETRY_AFTER_SEC, isWaiting } from "./states.js";
+
+/** A transaction named with the record it was prepared under, on that record's source chain. */
+export interface Sent<T extends StoredRecord> {
+  record: T;
+  source: Source;
+  txHash: string;
+}
+
+/** What differs between a swap and a bridge. */
+export interface Followed<T extends StoredRecord, Row> {
+  product: Product;
+  records: Records<T>;
+  /** The backend's row for the transaction, or `null` while it has none. */
+  status(sent: Sent<T>): Promise<Row | null>;
+  submit(sent: Sent<T>): Promise<void>;
+  /** A way on after submit-tx refused the transaction for good, if the product has one. */
+  refused?(sent: Sent<T>, now: number): Promise<FollowState | undefined>;
+  toState(sent: Sent<T>, row: Row, now: number): FollowState | Promise<FollowState>;
+  /** Epoch ms past which one still waiting is a person's to look at. */
+  waitUntil(record: T, trackedSince: number): number;
+}
+
+// How long an EVM transaction its node doesn't know is waited for before the hash is asked again: a wallet that
+// broadcast it is seen within seconds, and a batch id or a mistyped hash never is.
+const UNSEEN_MS = 2 * 60 * 1000;
+// A submit is repeated at most this often per transaction while the backend's row isn't readable yet: submit-tx is
+// rate-limited per caller. Only a saving: the backend dedupes a repeat.
+const submitted = new TtlCache(60 * 1000, 10_000);
+
+/** Test only. */
+export function clearSubmitMemo(): void {
+  submitted.clear();
+}
+
+/**
+ * A failure that calling again won't fix. A key refusal (401/403) is of the request, not of the transaction, so it
+ * isn't one.
+ */
+const isRefusal = (error: unknown): error is ActionError =>
+  error instanceof ActionError && !error.retryable && error.code !== "API_KEY_REQUIRED";
+
+/** Past a send, never "get a new key": only the key that prepared the record can track it. */
+function afterSend(error: unknown, product: Product): unknown {
+  if (!(error instanceof ActionError) || error.code !== "API_KEY_REQUIRED") return error;
+  return new ActionError("UPSTREAM_UNAVAILABLE", `The ${product} service refused this server's request for now.`, {
+    details: { retryAfterSec: 60 },
+  });
+}
+
+/** An EVM transaction that can't be the one to submit: the right hash is asked for. */
+function wrongTx(product: Product, chain: string, reason: "reverted" | "no_log" | "unseen"): ActionError {
+  const ask = `ask the user for the hash of the ${product} transaction their wallet sent on ${chain} (not the approve's; from a batch, the transaction hash wallet_getCallsStatus reports, not the batch id), and call again with it`;
+  const [message, nextStep] = {
+    reverted: [
+      `That transaction failed on ${chain}.`,
+      `If it is the ${product}'s transaction, nothing left the wallet but gas: tell the user, who can prepare a new ${product}. If it isn't, ${ask}.`,
+    ],
+    no_log: [
+      `That transaction on ${chain} isn't a SODAX ${product}.`,
+      `It succeeded but sent nothing to SODAX: ${ask}. The user must not send the ${product} again.`,
+    ],
+    unseen: [
+      `${chain}'s node doesn't have that transaction.`,
+      `Check that it is a transaction hash on ${chain}: ${ask}. Only if the wallet shows it was never sent was nothing sent; otherwise the user must not send the ${product} again.`,
+    ],
+  }[reason];
+  return new ActionError("INVALID_TX_HASH", message, { nextStep, details: { field: "txHash", reason } });
+}
+
+export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, sent: Sent<T>): Promise<FollowState> {
+  const { record, source, txHash } = sent;
+  const { product } = of;
+  const since = await of.records.trackedSince(record);
+  const row = await of.status(sent).catch(error => {
+    throw afterSend(error, product);
+  });
+  const now = Date.now();
+  const bounded = (state: FollowState): FollowState =>
+    isWaiting(state) && now >= of.waitUntil(record, since)
+      ? { status: "needs_support", reason: "stalled", alerted: false }
+      : state;
+  if (row) return bounded(await of.toState(sent, row, now));
+
+  const memo = `${callerKeyHash()}:${source.chain.key}:${txHash}`;
+  const queued: FollowState = { status: "pending", reason: "submitted", retryAfterSec: RETRY_AFTER_SEC };
+  if (submitted.get<true>(memo)) return bounded(queued);
+
+  const onChain = await checkSent(source, txHash, product);
+  if (onChain === "not_mined")
+    return bounded({ status: "pending", reason: "not_mined", retryAfterSec: RETRY_AFTER_SEC });
+  if (onChain === "unseen") {
+    if (now - since < UNSEEN_MS) return { status: "pending", reason: "not_mined", retryAfterSec: RETRY_AFTER_SEC };
+    throw wrongTx(product, source.chain.name, "unseen");
+  }
+  if (onChain !== "ok") throw wrongTx(product, source.chain.name, onChain);
+
+  try {
+    await of.submit(sent);
+  } catch (error) {
+    if (!isRefusal(error)) throw afterSend(error, product);
+    const way = await of.refused?.(sent, now);
+    if (way) return way;
+    const differently = error.details?.reason === "submitted_differently";
+    const alerted = alertOperator("submit_refused", {
+      product,
+      chainKey: source.chain.key,
+      txHash,
+      id: record.id,
+      reason: differently ? "submitted with other data" : undefined,
+    });
+    return { status: "needs_support", reason: differently ? "submitted_differently" : "submit_refused", alerted };
+  }
+  submitted.set(memo, true);
+  return queued;
+}

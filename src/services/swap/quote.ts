@@ -3,13 +3,12 @@
  * Returns structure only; the tool words a quote's next step (an input error carries its own).
  *
  * Nothing here signs, holds funds or submits anything: the user's wallet sends
- * the steps, and the cached quote is what tracking later submits.
+ * the steps, and the quote's record is what tracking later submits.
  */
 
 import { ZERO_ADDRESS_PATTERN, sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
-import { callerKeyHash } from "../requestContext.js";
 import { chainRead, configDisagrees, isHubSource, sourceChainFor } from "../shared/chain.js";
 import { type RecipientCheck, checkRecipient } from "../shared/destination.js";
 import { ActionError, type Product } from "../shared/errors.js";
@@ -32,7 +31,8 @@ import {
 } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { getSwapCatalog } from "./catalog.js";
-import { checkQuoteRoom, putQuote } from "./quoteCache.js";
+import { swapRecords } from "./records.js";
+import { SWAP_KEEP_MS } from "./status.js";
 import {
   type BuiltIntent,
   type IntentRequest,
@@ -134,7 +134,7 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
   const catalog = await getSwapCatalog();
   const from = resolveSide(catalog, input.fromChain, input.fromToken, "from");
   const to = resolveSide(catalog, input.toChain, input.toToken, "to");
-  // Only a chain track can prove the swap on: nothing else would submit it. The chain id and swap
+  // Only a chain track can follow the swap from: nothing else would submit it. The chain id and swap
   // contract are pinned from the SDK config.
   const source = sourceChainFor(catalog, from.chain);
   const { swapContract } = source;
@@ -169,7 +169,7 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
   const ready = input.mode === "prepare" && fromAddress !== undefined && toAddress !== undefined;
   const { probe } = source.adapter;
   // Before any upstream call, so a key at its cap of open quotes costs nothing.
-  if (ready) await checkQuoteRoom(callerKeyHash());
+  if (ready) await swapRecords.checkRoom();
 
   const usdSent = usdValue(from.token.hubAsset, formatUnits(amount, from.token.decimals));
   const [{ amount: quoted, quotedAt }, deadline, usd] = await Promise.all([
@@ -281,13 +281,18 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
     throw new ActionError("DEADLINE_TOO_SHORT", "Preparing the swap left too little time to send it.");
   }
 
-  const { quoteId } = await putQuote({
-    ...request,
-    intent: built.intent,
-    relayData: built.relayData,
-    keyHash: callerKeyHash(),
-    minimumReceived: { amount: minimumAmount, symbol: to.token.symbol, chainName: to.chain.name },
-  });
+  // Kept past the deadline, so a swap sent near it is still followed to its fill, its refund or its cancel.
+  const { id: quoteId } = await swapRecords.put(
+    {
+      srcChainKey: request.srcChainKey,
+      dstChainKey: request.dstChainKey,
+      srcAddress: request.srcAddress,
+      intent: built.intent,
+      relayData: built.relayData,
+      minimumReceived: { amount: minimumAmount, symbol: to.token.symbol, chainName: to.chain.name },
+    },
+    Number(deadline) * 1000 + SWAP_KEEP_MS,
+  );
   return {
     status: "ready",
     ...summary,

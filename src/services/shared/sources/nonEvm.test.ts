@@ -2,7 +2,7 @@ import { spokeChainConfig } from "@sodax/types";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { base58Bytes } from "../../../constants.js";
 import { logger } from "../../logger.js";
-import { buildNonEvmCancel, buildNonEvmDeposit, initSodax, spokeClients } from "../../sodax.js";
+import { buildNonEvmCancel, buildNonEvmDeposit, initSodax } from "../../sodax.js";
 // The SDK's own builds, recorded live: unsigned, as a wallet gets them.
 import builds from "../__fixtures__/non-evm-builds.json" with { type: "json" };
 import fixtures from "../__fixtures__/non-evm-txs.json" with { type: "json" };
@@ -207,24 +207,11 @@ describe("a non-EVM build", () => {
     expect(JSON.stringify(error)).not.toContain("rpc.example");
   });
 
-  it("refuses a NEAR sender with an Ethereum-style account, which sends through a relayer track can't see", () => {
+  it("refuses a NEAR sender with an Ethereum-style account, which sends through a relayer", () => {
     expect(() => NEAR.checkSender?.(`0x${"a".repeat(40)}`)).toThrow(
       expect.objectContaining({ code: "INVALID_ADDRESS" }),
     );
     expect(() => NEAR.checkSender?.("alice.near")).not.toThrow();
-  });
-});
-
-describe("a non-EVM node's status of a tx", () => {
-  it("says it can't tell, rather than fail the track, when the status call fails after the read answered", async () => {
-    vi.spyOn(spokeClients().solana.connection, "getSignatureStatuses").mockRejectedValue(new Error("rpc down"));
-    vi.spyOn(logger, "warn").mockImplementation(() => undefined);
-    await expect(SOLANA.seen?.(sourceOf("solana"), fixtures.solana.txHash)).resolves.toBeUndefined();
-  });
-
-  it("is only asked where its nodes can say", () => {
-    expect([SOLANA.seen, NEAR.seen].every(Boolean)).toBe(true);
-    expect([SUI.seen, STELLAR.seen, INJECTIVE.seen].some(Boolean)).toBe(false);
   });
 });
 
@@ -239,66 +226,6 @@ describe("NEAR's probe", () => {
       method: "block",
       params: { finality: "final" },
     });
-  });
-});
-
-describe("Injective's read", () => {
-  const source = () => sourceOf("injective-1");
-  const HASH = fixtures.injective.txHash;
-  const reply = (status: number, body: unknown) => Response.json(body, { status });
-  const notFound = () => reply(404, { code: 5, message: `tx not found: ${HASH}` });
-  const timeout = () => Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
-  const ran = { tx_response: { code: 0, events: [] } };
-
-  it("reads the node's own NotFound, asked three times, as a tx it doesn't know", async () => {
-    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => notFound());
-    expect(await INJECTIVE.read(source(), HASH)).toBeNull();
-    expect(fetch).toHaveBeenCalledTimes(3);
-  });
-
-  it("reads a tx in blocks the node has pruned as one it doesn't know, not as an outage", async () => {
-    const pruned = { code: 2, message: "height 191258705 is not available, lowest height is 191260445", details: [] };
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => reply(500, pruned));
-    expect(await INJECTIVE.read(source(), HASH)).toBeNull();
-  });
-
-  it("fails on any other 500, or a 404 from anything in front of the node, rather than read the tx as never sent", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => reply(500, { code: 2, message: "internal error" }));
-    await expect(INJECTIVE.read(source(), HASH)).rejects.toThrow();
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(reply(404, { message: "Not Found" }));
-    await expect(INJECTIVE.read(source(), HASH)).rejects.toThrow();
-  });
-
-  it("asks a slow node's question again, or a node that dropped the tx, and reads it from the next node", async () => {
-    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(timeout()).mockResolvedValueOnce(reply(200, ran));
-    expect(await INJECTIVE.read(source(), HASH)).toEqual({ kind: "spoke", failed: false, messages: [] });
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(notFound()).mockResolvedValueOnce(reply(200, ran));
-    expect(await INJECTIVE.read(source(), HASH)).toEqual({ kind: "spoke", failed: false, messages: [] });
-  });
-
-  it("answers once, as unreadable, for a tx whose connection events it can't read: asking again won't help", async () => {
-    const { tx_response } = fixtures.injective.tx;
-    const message = tx_response.events.find(event => event.type === "wasm-Message") as (typeof tx_response.events)[0];
-    const odd = { ...message, attributes: message.attributes.filter(entry => entry.key !== "payload") };
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(reply(200, { tx_response: { code: 0, events: [odd] } }));
-    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
-    expect(await INJECTIVE.read(source(), HASH)).toEqual({
-      kind: "spoke",
-      failed: false,
-      messages: [],
-      unreadable: { failed: false },
-    });
-    expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({ "tx.hash": HASH }),
-      expect.stringContaining("can't read"),
-    );
-  });
-
-  it("fails, rather than read the tx as unknown, when a node was too slow to answer", async () => {
-    vi.spyOn(globalThis, "fetch")
-      .mockRejectedValueOnce(timeout())
-      .mockImplementation(async () => notFound());
-    await expect(INJECTIVE.read(source(), HASH)).rejects.toThrow();
   });
 });
 

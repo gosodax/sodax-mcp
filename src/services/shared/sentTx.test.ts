@@ -1,0 +1,93 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { type EvmReceipt, getEvmReceipt, initSodax, isTxKnown } from "../sodax.js";
+import { toChain } from "./resolver.js";
+import { INTENT_CANCELLED_TOPIC, INTENT_CREATED_TOPIC, MESSAGE_TOPIC, checkSent } from "./sentTx.js";
+import { pinnedSourceOf } from "./sources/index.js";
+import type { Source } from "./sources/types.js";
+
+vi.mock("../sodax.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../sodax.js")>()),
+  getEvmReceipt: vi.fn(),
+  isTxKnown: vi.fn(),
+}));
+
+await initSodax();
+
+const TX = `0x${"a".repeat(64)}`;
+const OTHER = `0x${"9".repeat(40)}`;
+const APPROVAL_TOPIC = "0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925";
+
+function sourceOn(chainKey: string): Source {
+  const source = pinnedSourceOf(chainKey);
+  if (!source) throw new Error(`${chainKey} is no source`);
+  return { ...source, chain: toChain(chainKey) };
+}
+const ARBITRUM = sourceOn("0xa4b1.arbitrum");
+const SONIC = sourceOn("sonic");
+const connection = ARBITRUM.kind === "spoke" ? ARBITRUM.connection : "";
+
+const receipt = (logs: [address: string, topic: string][], reverted = false): EvmReceipt => ({
+  reverted,
+  logs: logs.map(([address, topic]) => ({ address, topics: [topic], data: "0x" })),
+});
+const mined = (logs: [string, string][], reverted = false) =>
+  vi.mocked(getEvmReceipt).mockResolvedValue(receipt(logs, reverted));
+
+beforeEach(() => {
+  vi.mocked(getEvmReceipt).mockResolvedValue(null);
+  vi.mocked(isTxKnown).mockResolvedValue(false);
+});
+
+describe("checkSent", () => {
+  it("reads nothing for a chain that isn't EVM", async () => {
+    expect(await checkSent(sourceOn("solana"), "sig", "swap")).toBe("ok");
+    expect(getEvmReceipt).not.toHaveBeenCalled();
+  });
+
+  it("tells a transaction its node has from one it doesn't know", async () => {
+    expect(await checkSent(ARBITRUM, TX, "swap")).toBe("unseen");
+    vi.mocked(isTxKnown).mockResolvedValue(true);
+    expect(await checkSent(ARBITRUM, TX, "swap")).toBe("not_mined");
+  });
+
+  it("refuses a reverted transaction whatever it logged", async () => {
+    mined([[connection, MESSAGE_TOPIC]], true);
+    expect(await checkSent(ARBITRUM, TX, "swap")).toBe("reverted");
+  });
+
+  it.each(["swap", "bridge", "cancel"] as const)("takes a spoke's %s by its connection's Message", async kind => {
+    mined([[connection, MESSAGE_TOPIC]]);
+    expect(await checkSent(ARBITRUM, TX, kind)).toBe("ok");
+    expect(await checkSent(ARBITRUM, TX.toUpperCase().replace("0X", "0x"), kind)).toBe("ok");
+  });
+
+  it("refuses an approve, and a Message another contract logged", async () => {
+    mined([[OTHER, APPROVAL_TOPIC]]);
+    expect(await checkSent(ARBITRUM, TX, "swap")).toBe("no_log");
+    mined([[OTHER, MESSAGE_TOPIC]]);
+    expect(await checkSent(ARBITRUM, TX, "bridge")).toBe("no_log");
+  });
+
+  it("takes a hub swap by the intents contract's IntentCreated, a hub cancel by its IntentCancelled", async () => {
+    mined([[SONIC.swapContract, INTENT_CREATED_TOPIC]]);
+    expect(await checkSent(SONIC, TX, "swap")).toBe("ok");
+    expect(await checkSent(SONIC, TX, "cancel")).toBe("no_log");
+    mined([[SONIC.swapContract, INTENT_CANCELLED_TOPIC]]);
+    expect(await checkSent(SONIC, TX, "cancel")).toBe("ok");
+    expect(await checkSent(SONIC, TX, "swap")).toBe("no_log");
+    mined([[OTHER, INTENT_CREATED_TOPIC]]);
+    expect(await checkSent(SONIC, TX, "swap")).toBe("no_log");
+  });
+
+  it("takes a hub bridge by any Message, since the SDK's config names no hub connection", async () => {
+    mined([[OTHER, MESSAGE_TOPIC]]);
+    expect(await checkSent(SONIC, TX, "bridge")).toBe("ok");
+    mined([[SONIC.swapContract, APPROVAL_TOPIC]]);
+    expect(await checkSent(SONIC, TX, "bridge")).toBe("no_log");
+  });
+
+  it("fails as CHAIN_UNAVAILABLE when the chain can't be read", async () => {
+    vi.mocked(getEvmReceipt).mockRejectedValue(new Error("rpc https://secret"));
+    await expect(checkSent(ARBITRUM, TX, "swap")).rejects.toMatchObject({ code: "CHAIN_UNAVAILABLE" });
+  });
+});

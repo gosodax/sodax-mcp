@@ -1,0 +1,178 @@
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runWithRequestContext } from "../requestContext.js";
+import { ActionError } from "../shared/errors.js";
+import { MemoryRecordBackend } from "../shared/recordStore.js";
+import { checkSent } from "../shared/sentTx.js";
+import { initSodax } from "../sodax.js";
+import { cancelSwap } from "./cancel.js";
+import { swapRecords } from "./records.js";
+import { CANCEL_WAIT_MS, SWAP_KEEP_MS } from "./status.js";
+import { type BuiltIntent, type SubmitTxStatus, buildCancel, getSubmitTxStatus, relaySpokeTx } from "./swapsApi.js";
+
+vi.mock("./swapsApi.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("./swapsApi.js")>()),
+  getSubmitTxStatus: vi.fn(),
+  relaySpokeTx: vi.fn(),
+  buildCancel: vi.fn(),
+}));
+vi.mock("../shared/sentTx.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../shared/sentTx.js")>()),
+  checkSent: vi.fn(),
+}));
+
+await initSodax();
+
+const recorded = (name: string): BuiltIntent =>
+  JSON.parse(readFileSync(new URL(`../shared/__fixtures__/${name}`, import.meta.url), "utf8"));
+const FROM_SPOKE = recorded("built-intent-eth.json");
+const FROM_HUB = recorded("built-intent-sonic.json");
+const NOW = Number(FROM_SPOKE.intent.deadline) * 1000 - 10 * 60_000;
+const TX = `0x${"a".repeat(64)}`;
+const CANCEL_TX = `0x${"c".repeat(64)}`;
+const HUB_TX = `0x${"1".repeat(64)}`;
+const ON_HUB: SubmitTxStatus = { status: "posted_execution", result: { dstIntentTxHash: HUB_TX } };
+
+const asKey = <T>(apiKey: string, fn: () => T) => runWithRequestContext({ apiKey }, fn);
+const prepare = (built = FROM_SPOKE) =>
+  asKey("sodax_a", () =>
+    swapRecords.put(
+      {
+        srcChainKey: built === FROM_HUB ? "sonic" : "0xa4b1.arbitrum",
+        dstChainKey: "0x2105.base",
+        srcAddress: built.intent.srcAddress,
+        intent: built.intent,
+        relayData: built.relayData,
+        minimumReceived: { amount: "1", symbol: "USDC", chainName: "Base" },
+      },
+      Number(built.intent.deadline) * 1000 + SWAP_KEEP_MS,
+    ),
+  );
+const cancel = (quoteId: string, cancelTxHash?: string, apiKey = "sodax_a") =>
+  asKey(apiKey, () => cancelSwap({ txHash: TX, quoteId, ...(cancelTxHash && { cancelTxHash }) }));
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  swapRecords.use(new MemoryRecordBackend());
+  vi.mocked(getSubmitTxStatus).mockResolvedValue(ON_HUB);
+  vi.mocked(relaySpokeTx).mockResolvedValue(true);
+  vi.mocked(checkSent).mockResolvedValue("ok");
+});
+afterEach(() => vi.useRealTimers());
+
+describe("cancelSwap", () => {
+  it("answers not_found without its quote, and refuses another key's", async () => {
+    expect(await cancel("00000000-0000-4000-8000-000000000000")).toMatchObject({ status: "not_found" });
+    const { id } = await prepare();
+    await expect(cancel(id, undefined, "sodax_b")).rejects.toMatchObject({ code: "QUOTE_KEY_MISMATCH" });
+    expect(buildCancel).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, SubmitTxStatus | null, string]>([
+    ["never submitted", null, "not_submitted"],
+    ["not on the hub yet", { status: "relaying" }, "not_on_hub_yet"],
+    ["filled", { status: "solved", result: { dstIntentTxHash: HUB_TX } }, "solved"],
+    ["cancelled", { status: "failed", intentCancelled: true, result: { dstIntentTxHash: HUB_TX } }, "cancelled"],
+    ["refunding", { status: "failed", relayedForRefundAt: "t" }, "refunding"],
+  ])("builds no cancel for a swap %s", async (_name, row, reason) => {
+    const { id } = await prepare();
+    vi.mocked(getSubmitTxStatus).mockResolvedValue(row);
+    expect(await cancel(id)).toMatchObject({ status: "not_cancellable", reason });
+    expect(buildCancel).not.toHaveBeenCalled();
+  });
+
+  it("refuses a cancel the swap service built for anything but the quote's intent", async () => {
+    const { id } = await prepare();
+    vi.mocked(buildCancel).mockResolvedValue({
+      from: FROM_SPOKE.intent.srcAddress,
+      to: `0x${"9".repeat(40)}`,
+      value: "0",
+      data: "0x",
+    });
+    await expect(cancel(id)).rejects.toMatchObject({ code: "SWAP_MISMATCH" });
+    expect(buildCancel).toHaveBeenCalledWith("0xa4b1.arbitrum", FROM_SPOKE.intent);
+  });
+
+  it("returns the hub's cancel for a swap from Sonic without asking the swap service", async () => {
+    const { id } = await prepare(FROM_HUB);
+    const result = await cancel(id);
+    expect(result).toMatchObject({ status: "ready" });
+    expect(result.status === "ready" && result.steps).toHaveLength(1);
+    expect(buildCancel).not.toHaveBeenCalled();
+  });
+
+  describe("with the sent cancel's hash", () => {
+    it("relays a spoke's cancel once, keeps it, and reports it on its way", async () => {
+      const { id } = await prepare();
+      expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
+      expect(checkSent).toHaveBeenCalledWith(expect.anything(), CANCEL_TX, "cancel");
+      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(FROM_SPOKE.intent.srcChain, CANCEL_TX, undefined);
+      expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling" });
+      expect(await cancel(id)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
+      expect(relaySpokeTx).toHaveBeenCalledTimes(1);
+      expect(buildCancel).not.toHaveBeenCalled();
+    });
+
+    it("relays nothing for a cancel sent on the hub", async () => {
+      const { id } = await prepare(FROM_HUB);
+      expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling" });
+      expect(relaySpokeTx).not.toHaveBeenCalled();
+    });
+
+    it("reports the swap cancelled once the swap service shows it", async () => {
+      const { id } = await prepare();
+      await cancel(id, CANCEL_TX);
+      vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "failed", intentCancelled: true });
+      expect(await cancel(id)).toMatchObject({ status: "cancelled", cancelTxHash: CANCEL_TX });
+    });
+
+    it("hands it to a person ten minutes on, and builds no other cancel", async () => {
+      const { id } = await prepare();
+      await cancel(id, CANCEL_TX);
+      vi.setSystemTime(NOW + CANCEL_WAIT_MS);
+      expect(await cancel(id)).toMatchObject({ status: "cancel_unconfirmed", cancelTxHash: CANCEL_TX });
+      expect(await cancel(id, `0x${"d".repeat(64)}`)).toMatchObject({ cancelTxHash: CANCEL_TX });
+      expect(buildCancel).not.toHaveBeenCalled();
+    });
+
+    it("says a fill that beat the cancel", async () => {
+      const { id } = await prepare();
+      await cancel(id, CANCEL_TX);
+      vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "solved" });
+      expect(await cancel(id)).toMatchObject({ status: "not_cancellable", reason: "solved" });
+    });
+
+    it.each(["not_mined", "unseen"] as const)("waits for a cancel that is %s, keeping nothing yet", async sent => {
+      const { id } = await prepare();
+      vi.mocked(checkSent).mockResolvedValue(sent);
+      expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
+      expect(relaySpokeTx).not.toHaveBeenCalled();
+      // Nothing was kept: a hash that never lands doesn't stand in the way of the real one.
+      vi.mocked(checkSent).mockResolvedValue("ok");
+      const other = `0x${"d".repeat(64)}`;
+      expect(await cancel(id, other)).toMatchObject({ status: "cancelling", cancelTxHash: other });
+    });
+
+    it.each(["reverted", "no_log"] as const)("refuses a %s cancel and keeps nothing", async sent => {
+      const { id } = await prepare();
+      vi.mocked(checkSent).mockResolvedValue(sent);
+      await expect(cancel(id, CANCEL_TX)).rejects.toMatchObject({
+        code: "INVALID_TX_HASH",
+        details: { field: "cancelTxHash", reason: sent },
+      });
+      expect(relaySpokeTx).not.toHaveBeenCalled();
+    });
+
+    it("keeps nothing when the relay doesn't take the cancel, so the next call relays again", async () => {
+      const { id } = await prepare();
+      vi.mocked(relaySpokeTx).mockResolvedValue(false);
+      await expect(cancel(id, CANCEL_TX)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
+      vi.mocked(relaySpokeTx).mockRejectedValue(new ActionError("RATE_LIMITED", "later"));
+      await expect(cancel(id, CANCEL_TX)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+      vi.mocked(relaySpokeTx).mockResolvedValue(true);
+      expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling" });
+      expect(relaySpokeTx).toHaveBeenCalledTimes(3);
+    });
+  });
+});

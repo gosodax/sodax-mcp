@@ -1,22 +1,13 @@
 /**
- * EVM sources: a spoke, whose `connection` logs prove a deposit or a cancel, and the hub, whose intents contract
- * logs the intents a swap or a cancel created or cancelled. Their swap txs come from the Swaps API and are checked
- * byte for byte against the SDK's rebuild.
+ * EVM sources: a spoke, whose `connection` carries a deposit or a cancel to the hub, and the hub, whose intents
+ * contract creates and cancels the intent itself. Their swap txs come from the Swaps API and are checked byte for byte
+ * against the SDK's rebuild.
  */
 
 import { createHash } from "node:crypto";
 import { EVM_TX_HASH_PATTERN, sameHex as same } from "../../../constants.js";
 import { logger } from "../../logger.js";
-import {
-  type SwapTx,
-  approveCalldata,
-  blockNumber,
-  cancelPayload,
-  getEvmReceipt,
-  hubCancelTx,
-  isTxKnown,
-  rebuildSwapTx,
-} from "../../sodax.js";
+import { type SwapTx, approveCalldata, blockNumber, cancelPayload, hubCancelTx, rebuildSwapTx } from "../../sodax.js";
 import {
   type Approval,
   type Intent,
@@ -27,61 +18,27 @@ import {
 } from "../../swap/swapsApi.js";
 import { ActionError } from "../errors.js";
 import { type EvmTx, asEvmTx } from "../evmTx.js";
-import {
-  HUB_RELAY_ID,
-  INTENT_CANCELLED_TOPIC,
-  INTENT_CREATED_TOPIC,
-  connectionMessages,
-  decodeSendMessage,
-  hubIntentHashes,
-} from "../sourceTx.js";
+import { HUB_RELAY_ID, decodeSendMessage } from "../sourceTx.js";
 import { formatUnits } from "../units.js";
 import type { Batch, CancelStep, EvmStep, Source, SourceAdapter, Step, StepTx, SwapToBuild } from "./types.js";
 
-const evm: Omit<SourceAdapter, "read" | "cancelStep"> = {
+const evm: Omit<SourceAdapter, "cancelStep"> = {
   family: "EVM",
   txHash: {
     format: "0x and 64 hex characters",
     spell: text => (EVM_TX_HASH_PATTERN.test(text) ? text.toLowerCase() : undefined),
   },
   commitsHash: false,
-  prunes: false,
-  seen: (source, txHash) => isTxKnown(source.chain.key, txHash),
   probe: blockNumber,
   prepareSwap: prepareEvmSwap,
 };
 
-/** An EVM spoke: its deposit is the asset manager's `connection` message, its cancel the user's. */
-export const EVM_SPOKE: SourceAdapter = {
-  ...evm,
-  async read(source, txHash) {
-    if (source.kind !== "spoke") throw new Error("not a spoke");
-    const receipt = await getEvmReceipt(source.chain.key, txHash);
-    if (!receipt) return null;
-    // A reverted tx logs nothing.
-    const messages = receipt.reverted ? [] : connectionMessages(receipt, source.connection);
-    return { kind: "spoke", failed: receipt.reverted, messages };
-  },
-  cancelStep: spokeCancelStep,
-};
+/** An EVM spoke: its cancel is the user's `connection` message to their hub wallet. */
+export const EVM_SPOKE: SourceAdapter = { ...evm, cancelStep: spokeCancelStep };
 
 /** The hub: its swap tx creates the intent itself, and a cancel there cancels it. */
 export const HUB: SourceAdapter = {
   ...evm,
-  async read(source, txHash) {
-    const receipt = await getEvmReceipt(source.chain.key, txHash);
-    if (!receipt) return null;
-    const logged = (topic: string) => (receipt.reverted ? [] : hubIntentHashes(receipt, source.swapContract, topic));
-    const created = logged(INTENT_CREATED_TOPIC);
-    return {
-      kind: "hub",
-      failed: receipt.reverted,
-      created,
-      cancelled: logged(INTENT_CANCELLED_TOPIC),
-      blockNumber: receipt.blockNumber,
-      txIndex: receipt.txIndex,
-    };
-  },
   async cancelStep(source, intent) {
     const hubTx = await hubCancelTx(intent);
     // Built and checked without a read: the same intent fails the same way, so a retry only alerts again.

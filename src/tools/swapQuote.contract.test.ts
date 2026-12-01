@@ -5,11 +5,11 @@
 
 import { solverConfig, spokeChainConfig } from "@sodax/types";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { callerKeyHash, parseApiKey, setFallbackRequestContext } from "../services/requestContext.js";
+import { parseApiKey, setFallbackRequestContext } from "../services/requestContext.js";
 import type { EvmStep } from "../services/shared/sources/types.js";
 import { formatUnits } from "../services/shared/units.js";
 import { getAllChainsConfigs } from "../services/sodaxApi.js";
-import { getCachedQuote } from "../services/swap/quoteCache.js";
+import { swapRecords } from "../services/swap/records.js";
 import { type QuoteOut, callQuote } from "./__fixtures__/swapClient.js";
 
 const SOLANA_SENDER = "7pDfGNrY3Be2yYW496rYzLQHVJzMDUyTWK2eguhZkPAx";
@@ -46,7 +46,7 @@ describe("sodax_swap_price and sodax_swap_prepare against the live Swaps API", (
     ]);
     const configs = (await getAllChainsConfigs()) as Record<string, { addresses: { assetManager: string } }>;
     expect(evmSteps(out)[1].tx.to.toLowerCase()).toBe(configs["0xa4b1.arbitrum"].addresses.assetManager.toLowerCase());
-    const cached = await getCachedQuote(String(out.quoteId), callerKeyHash());
+    const cached = await swapRecords.get(String(out.quoteId));
     if (typeof cached !== "object") throw new Error(`quote not cached: ${cached}`);
     expect(out.to?.minimumAmount).toBe(formatUnits(BigInt(String(cached.intent.minOutputAmount)), 6));
     const minutes = (Date.parse(String(out.expiresAt)) - before) / 60_000;

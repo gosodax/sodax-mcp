@@ -159,3 +159,14 @@ export function connectRedisStore<T extends RedisStore>(url: string, make: (clie
   client.connect().catch(() => {});
   return store;
 }
+/** `REDIS_URL`: a `redis://` or `rediss://` URL, or unset. Anything else stops the server; never echoed, as it may hold a password. */
+export function parseRedisUrl(value: string | undefined): string | undefined {
+  const text = value?.trim();
+  if (!text) return undefined;
+  let protocol: string | undefined;
+  try {
+    protocol = new URL(text).protocol;
+  } catch {}
+  if (protocol !== "redis:" && protocol !== "rediss:") throw new Error("REDIS_URL must be a redis:// or rediss:// URL");
+  return text;
+}

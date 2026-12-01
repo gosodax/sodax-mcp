@@ -7,7 +7,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { listBridgeDestinations, listBridgePairs } from "../services/bridge/pair.js";
 import { prepareBridge, previewBridge } from "../services/bridge/prepare.js";
-import { SIGN_WINDOW_TEXT } from "../services/bridge/store.js";
+import { SIGN_WINDOW_TEXT } from "../services/bridge/records.js";
 import { trackBridgeWaiting } from "../services/bridge/track.js";
 import { getRequestContext } from "../services/requestContext.js";
 import { amountText } from "../services/shared/units.js";
@@ -95,7 +95,7 @@ export function registerBridgeTools(server: McpServer): void {
   registerActionTool(
     server,
     "sodax_bridge_submit_and_track",
-    "Where a sent bridge is, and safe to call again at any time: repeated calls never resubmit. Call it right after the user's wallet sends the bridge transaction, since its first call is what submits the bridge, after checking the transaction on chain against the bridge's build; then follow each result's nextAction until terminal is true, or its nextStep. This server never signs or moves funds.",
+    "Where a sent bridge is, and safe to call again at any time. Call it right after the user's wallet sends the bridge transaction, since its first call is what hands the bridge to the SODAX bridge service; then follow each result's nextAction until terminal is true, or its nextStep. It reports that service's own status of the bridge. This server never signs or moves funds.",
     {
       txHash: txHashArg().describe(
         "Hash of the bridge step's transaction on the source chain, as the wallet shows it (EVM: 0x and 64 hex characters), not the approve's. From a batch, the transaction hash wallet_getCallsStatus reports, not the batch id.",
@@ -103,10 +103,7 @@ export function registerBridgeTools(server: McpServer): void {
       bridgeId: screened(z.string().trim().toLowerCase().uuid(), {
         notHex64: "a bridgeId",
         trackTool: "sodax_bridge_submit_and_track",
-      })
-        .optional()
-        .describe("The bridgeId from the sodax_bridge_prepare call whose bridge step this transaction is."),
-      chain: chainArg().optional().describe("Source chain name, key or EVM chain id; needed only without bridgeId."),
+      }).describe("The bridgeId from the sodax_bridge_prepare call whose bridge step this transaction is."),
     },
     { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     async args => {

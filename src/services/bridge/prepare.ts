@@ -16,13 +16,13 @@ import { type AddressField, EVM_BURN_ADDRESS, addressesNeeded, resolveSide } fro
 import type { Batch, Step } from "../shared/sources/types.js";
 import { type CatalogToken, nativeToken } from "../shared/tokens.js";
 import { formatUnits, parseUnits } from "../shared/units.js";
-import { bridgeAmounts, isHubChain } from "../sodax.js";
+import { bridgeAmounts } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import type { BridgeRequest } from "./bridgeApi.js";
 import { buildEvmBridge, buildNonEvmBridge } from "./build.js";
 import { getBridgeCatalog } from "./catalog.js";
 import { chainToken, checkBridgeLimit, checkBridgePair } from "./pair.js";
-import { SIGN_WINDOW_MS, checkBridgeRoom, putBridge } from "./store.js";
+import { BRIDGE_KEEP_MS, SIGN_WINDOW_MS, bridgeRecords } from "./records.js";
 
 /** A bridge as a preview takes it: what is sent and received, no addresses. */
 export interface BridgePairInput {
@@ -113,7 +113,7 @@ function checkedPair(input: BridgePairInput, partnerFee?: PartnerFee) {
   const catalog = getBridgeCatalog();
   const from = resolveSide(catalog, input.fromChain, input.fromToken, "from");
   const to = resolveSide(catalog, input.toChain, input.toToken, "to");
-  // Only a chain track can prove the deposit on: nothing else would submit it.
+  // Only a chain track can follow the deposit from: nothing else would submit it.
   const source = { ...sourceChainFor(catalog, from.chain), chain: from.chain };
   checkBridgePair(catalog, from, to);
   const amount = parseUnits(input.amount, from.token.decimals);
@@ -176,7 +176,7 @@ export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee)
   if (!toAddress && !defaultsToSender) missing.push("toAddress");
   if (!fromAddress || !toAddress) throw addressesNeeded(missing, from.chain, to.chain, "bridge");
   // Before any upstream call, so a key at its cap of open bridges costs nothing.
-  await checkBridgeRoom();
+  await bridgeRecords.checkRoom();
 
   // Read alongside the checks and the build: a balance that can't be read is a warning, never a refusal.
   const reading = readBalances(
@@ -210,24 +210,24 @@ export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee)
     source.adapter.family === "EVM"
       ? await buildEvmBridge(request, source, from.token)
       : await buildNonEvmBridge(request, source, from.token.symbol);
-  const kept = await putBridge({
-    request,
-    relayData: built.relayData,
-    delivered,
-    // From Sonic a hub tx logs no message to check the deposit by, so the tx itself is kept.
-    ...("deposit" in built &&
-      isHubChain(from.chain.key) && {
-        deposit: { to: built.deposit.to, data: built.deposit.data, value: built.deposit.value },
-      }),
-  });
-  // What the agent is told; the build itself is kept 30 minutes past it.
-  const sendBy = Date.now() + SIGN_WINDOW_MS;
+  // What the agent is told to send by; the build itself is kept for as long as a bridge sent late is followed.
+  const prepared = Date.now();
+  const sendBy = prepared + SIGN_WINDOW_MS;
+  const kept = await bridgeRecords.put(
+    {
+      srcChainKey: from.chain.key,
+      dstChainKey: to.chain.key,
+      srcAddress: fromAddress,
+      relayData: built.relayData,
+    },
+    prepared + BRIDGE_KEEP_MS,
+  );
   const read = await reading;
   // The token sent, or the native coin when that's the one.
   const balance = read && { token: read.token ?? read.native, native: read.native };
   return {
     status: "ready",
-    bridgeId: kept.bridgeId,
+    bridgeId: kept.id,
     expiresAt: new Date(sendBy).toISOString(),
     expiresInSec: Math.round((sendBy - Date.now()) / 1000),
     from: describe(from, amount),

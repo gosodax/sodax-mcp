@@ -1,6 +1,6 @@
 import { EvmHubProvider } from "@sodax/sdk";
 import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getBridge } from "../services/bridge/store.js";
+import { bridgeRecords } from "../services/bridge/records.js";
 import { clearBalanceCache } from "../services/shared/balance.js";
 import {
   approveCalldata,
@@ -158,7 +158,7 @@ describe("sodax_bridge_prepare", () => {
         afterSend: {
           type: "call_tool",
           tool: "sodax_bridge_submit_and_track",
-          args: { bridgeId: out.bridgeId, chain: "0xa4b1.arbitrum" },
+          args: { bridgeId: out.bridgeId },
           on: "broadcast",
           needs: ["txHash"],
         },
@@ -171,8 +171,13 @@ describe("sodax_bridge_prepare", () => {
       params: [{ version: "2.0.0", chainId: "0xa4b1", from: USER, atomicRequired: true }],
     });
     expect(out.nextStep).toContain("wallet_sendCalls with the batch's params");
-    // Kept for track: the relay data checked, and what the recipient gets.
-    expect(await getBridge(out.bridgeId)).toMatchObject({ delivered: 5_000_000n, relayData: { address: HUB_WALLET } });
+    // Kept for track: the chains, the sender and the relay data checked.
+    expect(await bridgeRecords.get(out.bridgeId)).toMatchObject({
+      srcChainKey: "0xa4b1.arbitrum",
+      dstChainKey: "0x2105.base",
+      srcAddress: USER,
+      relayData: { address: HUB_WALLET },
+    });
     // No partner fee is a fee of 0, said as such; the bridge step names the hub wallet it goes through.
     expect(out).toMatchObject({
       partnerFee: { amount: "0", symbol: "USDC" },
@@ -207,7 +212,7 @@ describe("sodax_bridge_prepare", () => {
     expect(out.nextStep).toContain("couldn't be read");
   });
 
-  it("offers no batch without an approve, nor from Sonic, where track checks the deposit as the tx itself", async () => {
+  it("offers no batch without an approve, nor from Sonic", async () => {
     bridgeApi();
     const approved = await call("sodax_bridge_prepare", { ...ARB_TO_BASE, fromAddress: USER });
     expect(approved.out.steps.map(step => step.kind)).toEqual(["bridge"]);

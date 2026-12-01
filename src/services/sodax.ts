@@ -21,9 +21,7 @@ import {
   solverConfig,
   spokeChainConfig,
 } from "@sodax/types";
-import { z } from "zod";
 import {
-  ANY_TX_HASH_PATTERN,
   CHAIN_KEY_PATTERN,
   EVM_ADDRESS_PATTERN,
   SODAX_API_ORIGIN,
@@ -183,15 +181,6 @@ export function encodeRecipient(chainKey: string, address: string): string | und
   }
 }
 
-/** An address as its chain spells it, from its encoding in an intent (`encodeRecipient`'s inverse), if the SDK can. */
-export function decodeAddress(chainKey: string, encoded: string): string | undefined {
-  try {
-    return sdk().sdk.reverseEncodeAddress(chainKey as SpokeChainKey, encoded as `0x${string}`);
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * The contract a swap from this chain calls, from the packaged config: the hub intents contract
  * from the hub, else the spoke's asset manager.
@@ -296,9 +285,6 @@ function bridgeToken({ chainKey, address }: ChainToken) {
   if (!token) throw new Error("token not in the SDK config");
   return token;
 }
-
-/** The hub asset a token is held as on the hub: on Sonic, the token a bridge there delivers. Config only, no read. */
-export const bridgeHubAsset = (token: ChainToken): string => bridgeToken(token).hubAsset;
 
 /** The addresses of the tokens on `toChainKey` that `from` bridges to (same hub vault). Config only, no read. */
 export function bridgeableTokensTo(from: ChainToken, toChainKey: string): string[] {
@@ -421,9 +407,6 @@ export class SdkRefusal extends Error {
 
 export interface EvmReceipt {
   reverted: boolean;
-  /** Where it was mined: what orders two txs on one chain. */
-  blockNumber: bigint;
-  txIndex: number;
   logs: { address: string; topics: string[]; data: string }[];
 }
 
@@ -436,108 +419,15 @@ export function getEvmReceipt(chainKey: string, txHash: string): Promise<EvmRece
   return bounded({ label: "receipt", chainKey, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
     const client = sdk().sodax.spoke.evm.getPublicClient(chainKey as EvmSpokeOnlyChainKey);
     try {
-      const { status, blockNumber, transactionIndex, logs } = await client.getTransactionReceipt({
-        hash: txHash as `0x${string}`,
-      });
+      const { status, logs } = await client.getTransactionReceipt({ hash: txHash as `0x${string}` });
       return {
         reverted: status !== "success",
-        blockNumber,
-        txIndex: transactionIndex,
         logs: logs.map(({ address, topics, data }) => ({ address, topics: [...topics], data })),
       };
     } catch (error) {
       if (isNotFound(error)) return null;
       throw error;
     }
-  });
-}
-
-/** A tx on the hub as a wallet sent it (sender, target, calldata, value), or `null` while no node has it. */
-export function getHubTx(
-  txHash: string,
-): Promise<{ from: string; to: string | null; input: string; value: bigint } | null> {
-  return bounded({ label: "hub tx", chainKey: HUB_CHAIN_KEY, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
-    try {
-      const { from, to, input, value } = await sdk().sodax.hubProvider.publicClient.getTransaction({
-        hash: txHash as `0x${string}`,
-      });
-      return { from, to, input, value };
-    } catch (error) {
-      if (isNotFound(error)) return null;
-      throw error;
-    }
-  });
-}
-
-/**
- * A relay packet as the relay reports it (`PacketData`): addresses and payload in hex without `0x`, the relay's chain
- * ids, and each tx hash in its own chain's format (an EVM one with `0x`, a Solana signature in base58).
- */
-const relayPacketSchema = z.object({
-  src_chain_id: z.union([z.number().int(), z.string().regex(/^\d+$/)]),
-  src_tx_hash: z.string(),
-  src_address: z.string(),
-  status: z.string(),
-  dst_chain_id: z.union([z.number().int(), z.string().regex(/^\d+$/)]),
-  // Passed on to the agent: upstream text that doesn't look like a hash isn't.
-  dst_tx_hash: z.string().regex(ANY_TX_HASH_PATTERN).optional().catch(undefined),
-  payload: z.string(),
-});
-export type RelayPacket = z.infer<typeof relayPacketSchema>;
-
-/**
- * The relay's packets for a tx on a chain, through the SDK's own relay client (no SODAX key goes to the relay): what
- * the tx sent, where, and whether it ran there. None known yet is `[]`; a packet the relay sends malformed is left out,
- * so it can never pass for a delivery. Fails as a bare error.
- */
-export function relayPackets(chainKey: string, txHash: string): Promise<RelayPacket[]> {
-  return bounded({ label: "relay packets", chainKey, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
-    const { sdk: lib, sodax } = sdk();
-    const result = await lib.getTransactionPackets(
-      { action: "get_transaction_packets", params: { chain_id: intentChainId(chainKey) ?? "", tx_hash: txHash } },
-      sodax.config.relay.relayerApiEndpoint,
-      RPC_CALL_TIMEOUT_MS,
-    );
-    if (result.ok) {
-      const data: unknown = result.value.data;
-      return Array.isArray(data)
-        ? data.flatMap(packet => {
-            const parsed = relayPacketSchema.safeParse(packet);
-            return parsed.success ? [parsed.data] : [];
-          })
-        : [];
-    }
-    // The relay answers 404 for a tx it holds no packet of yet, as the SDK's own polling reads it.
-    if (result.error instanceof lib.HttpRelayError && result.error.status === 404) return [];
-    throw new Error("relay read failed");
-  });
-}
-
-/**
- * Whether the hub's intents contract no longer holds the intent `createdIn` created: it deletes one once it's filled
- * in full or cancelled, the canceller's refund included. Read at a block no older than that tx's, so a node behind it
- * never passes for one that closed; one that hasn't the tx yet answers `false`. Fails as a bare error.
- */
-export function hubIntentClosed(hash: string, createdIn: string): Promise<boolean> {
-  return bounded({ label: "intent state", chainKey: HUB_CHAIN_KEY, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
-    const { sdk: module, sodax } = sdk();
-    const client = sodax.hubProvider.publicClient;
-    const [created, latest] = await Promise.all([
-      client.getTransactionReceipt({ hash: createdIn as `0x${string}` }).catch(error => {
-        if (isNotFound(error)) return null;
-        throw error;
-      }),
-      client.getBlockNumber(),
-    ]);
-    if (!created || latest < created.blockNumber) return false;
-    const [exists] = await client.readContract({
-      address: solverConfig.intentsContract as `0x${string}`,
-      abi: module.IntentsAbi,
-      functionName: "intentStates",
-      args: [hash as `0x${string}`],
-      blockNumber: latest,
-    });
-    return !exists;
   });
 }
 

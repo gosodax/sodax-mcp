@@ -1,0 +1,227 @@
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runWithRequestContext } from "../requestContext.js";
+import { clearAlerts } from "../shared/alerts.js";
+import { ActionError } from "../shared/errors.js";
+import { clearSubmitMemo } from "../shared/follow.js";
+import { MemoryRecordBackend } from "../shared/recordStore.js";
+import { checkSent } from "../shared/sentTx.js";
+import { initSodax } from "../sodax.js";
+import { type SwapRecord, swapRecords } from "./records.js";
+import { SWAP_GRACE_MS, SWAP_KEEP_MS } from "./status.js";
+import { type BuiltIntent, getSolvedPacket, getSubmitTxStatus, relaySpokeTx, submitTx } from "./swapsApi.js";
+import { trackSwap } from "./track.js";
+
+vi.mock("./swapsApi.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("./swapsApi.js")>()),
+  getSubmitTxStatus: vi.fn(),
+  submitTx: vi.fn(),
+  relaySpokeTx: vi.fn(),
+  getSolvedPacket: vi.fn(),
+}));
+vi.mock("../shared/sentTx.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../shared/sentTx.js")>()),
+  checkSent: vi.fn(),
+}));
+
+await initSodax();
+
+const recorded = (name: string): BuiltIntent =>
+  JSON.parse(readFileSync(new URL(`../shared/__fixtures__/${name}`, import.meta.url), "utf8"));
+// Arbitrum to Base, and Sonic to Base.
+const FROM_SPOKE = recorded("built-intent-eth.json");
+const FROM_HUB = recorded("built-intent-sonic.json");
+const DEADLINE = Number(FROM_SPOKE.intent.deadline) * 1000;
+const NOW = DEADLINE - 10 * 60_000;
+const TX = `0x${"a".repeat(64)}`;
+const HUB_TX = `0x${"1".repeat(64)}`;
+const FILL = `0x${"2".repeat(64)}`;
+const BASE_RELAY_ID = "30";
+const MINIMUM = { amount: "1", symbol: "USDC", chainName: "Base" };
+
+const asKey = <T>(apiKey: string, fn: () => T) => runWithRequestContext({ apiKey }, fn);
+const prepare = (built = FROM_SPOKE, over: Partial<SwapRecord> = {}) =>
+  asKey("sodax_a", () =>
+    swapRecords.put(
+      {
+        srcChainKey: built === FROM_HUB ? "sonic" : "0xa4b1.arbitrum",
+        dstChainKey: "0x2105.base",
+        srcAddress: built.intent.srcAddress,
+        intent: built.intent,
+        relayData: built.relayData,
+        minimumReceived: MINIMUM,
+        ...over,
+      },
+      Number(built.intent.deadline) * 1000 + SWAP_KEEP_MS,
+    ),
+  );
+const track = (quoteId: string, txHash = TX, apiKey = "sodax_a") => asKey(apiKey, () => trackSwap({ txHash, quoteId }));
+const refused = (reason = "rejected") => new ActionError("SWAP_REJECTED", "refused", { details: { reason } });
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  swapRecords.use(new MemoryRecordBackend());
+  clearSubmitMemo();
+  clearAlerts();
+  vi.mocked(getSubmitTxStatus).mockResolvedValue(null);
+  vi.mocked(submitTx).mockResolvedValue("inserted");
+  vi.mocked(relaySpokeTx).mockResolvedValue(true);
+  vi.mocked(getSolvedPacket).mockRejectedValue(new ActionError("UPSTREAM_UNAVAILABLE", "504"));
+  vi.mocked(checkSent).mockResolvedValue("ok");
+});
+afterEach(() => vi.useRealTimers());
+
+describe("trackSwap", () => {
+  it("submits the transaction with the intent and relay payload kept at prepare", async () => {
+    const { id } = await prepare();
+    const result = await track(id, TX.toUpperCase().replace("0X", "0x"));
+    expect(result).toMatchObject({ status: "pending", reason: "submitted", txHash: TX, quoteId: id });
+    expect(result.chain?.key).toBe("0xa4b1.arbitrum");
+    expect(result.minimumReceived).toEqual(MINIMUM);
+    expect(submitTx).toHaveBeenCalledExactlyOnceWith({
+      txHash: TX,
+      srcChainKey: "0xa4b1.arbitrum",
+      walletAddress: FROM_SPOKE.intent.srcAddress,
+      intent: FROM_SPOKE.intent,
+      relayData: FROM_SPOKE.relayData.payload,
+    });
+  });
+
+  it("reports the swap service's row once it has one, and submits nothing more", async () => {
+    const { id } = await prepare();
+    vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "posted_execution", result: { dstIntentTxHash: HUB_TX } });
+    expect(await track(id)).toMatchObject({ status: "in_progress", stage: "posted_execution", hubTxHash: HUB_TX });
+    expect(getSubmitTxStatus).toHaveBeenCalledWith(TX, "0xa4b1.arbitrum");
+    expect(submitTx).not.toHaveBeenCalled();
+    expect(checkSent).not.toHaveBeenCalled();
+  });
+
+  it("answers not_found for a quote that isn't here, reading and submitting nothing", async () => {
+    const result = await track("00000000-0000-4000-8000-000000000000");
+    expect(result).toEqual({ status: "not_found", txHash: TX, quoteId: "00000000-0000-4000-8000-000000000000" });
+    expect(getSubmitTxStatus).not.toHaveBeenCalled();
+    expect(submitTx).not.toHaveBeenCalled();
+  });
+
+  it("lets only the key that prepared a quote track it", async () => {
+    const { id } = await prepare();
+    await expect(track(id, TX, "sodax_b")).rejects.toMatchObject({ code: "QUOTE_KEY_MISMATCH" });
+    expect(getSubmitTxStatus).not.toHaveBeenCalled();
+    expect(submitTx).not.toHaveBeenCalled();
+  });
+
+  it("refuses a hash that can't be its source chain's before anything is read", async () => {
+    const { id } = await prepare();
+    await expect(track(id, "0x1234")).rejects.toMatchObject({ code: "INVALID_TX_HASH" });
+    expect(getSubmitTxStatus).not.toHaveBeenCalled();
+  });
+
+  it("hands a submit refused before the deadline to a person: no relay would help", async () => {
+    const { id } = await prepare();
+    vi.mocked(submitTx).mockRejectedValue(refused());
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "submit_refused", alerted: true });
+    expect(relaySpokeTx).not.toHaveBeenCalled();
+  });
+
+  it("hands a transaction the service holds with other data to a person", async () => {
+    const { id } = await prepare();
+    vi.mocked(submitTx).mockRejectedValue(refused("submitted_differently"));
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "submitted_differently" });
+  });
+
+  describe("past the deadline, refused by submit-tx", () => {
+    beforeEach(() => {
+      vi.setSystemTime(DEADLINE);
+      vi.mocked(submitTx).mockRejectedValue(refused());
+    });
+
+    it("always asks submit-tx first, then relays a spoke's deposit once for its refund", async () => {
+      const { id } = await prepare();
+      expect(await track(id)).toMatchObject({ status: "failed", funds: "returning" });
+      expect(submitTx).toHaveBeenCalledTimes(1);
+      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(FROM_SPOKE.intent.srcChain, TX, undefined);
+    });
+
+    it("sends the relay data with a deposit whose chain commits only its hash", async () => {
+      const { id } = await prepare(FROM_SPOKE, { srcChainKey: "solana" });
+      const signature = "5".repeat(88);
+      expect(await track(id, signature)).toMatchObject({ status: "failed", funds: "returning" });
+      expect(relaySpokeTx).toHaveBeenCalledWith(FROM_SPOKE.intent.srcChain, signature, FROM_SPOKE.relayData);
+    });
+
+    it("hands it to a person when the relay doesn't take it, and tries again on the next call", async () => {
+      const { id } = await prepare();
+      vi.mocked(relaySpokeTx).mockResolvedValue(false);
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "submit_refused" });
+      vi.mocked(relaySpokeTx).mockResolvedValue(true);
+      expect(await track(id)).toMatchObject({ status: "failed", funds: "returning" });
+    });
+
+    it("lets a relay failure that may pass be retried", async () => {
+      const { id } = await prepare();
+      vi.mocked(relaySpokeTx).mockRejectedValue(new ActionError("RATE_LIMITED", "later"));
+      await expect(track(id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    });
+
+    it("relays nothing from the hub, where the expired intent is refunded as it is", async () => {
+      vi.setSystemTime(Number(FROM_HUB.intent.deadline) * 1000);
+      const { id } = await prepare(FROM_HUB);
+      expect(await track(id)).toMatchObject({ status: "failed", funds: "returning" });
+      expect(relaySpokeTx).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a filled swap to another chain", () => {
+    const solved = { status: "solved", result: { dstIntentTxHash: HUB_TX, fillTxHash: FILL } };
+    beforeEach(() => vi.mocked(getSubmitTxStatus).mockResolvedValue(solved));
+
+    it("is confirmed by the relay packet to its destination", async () => {
+      const { id } = await prepare();
+      vi.mocked(getSolvedPacket).mockResolvedValue({ status: "executed", dstChainId: 30, dstTxHash: "0xdd" });
+      expect(await track(id)).toMatchObject({ status: "delivered", arrival: "confirmed", dstTxHash: "0xdd" });
+      expect(getSolvedPacket).toHaveBeenCalledWith(FILL);
+      expect(BASE_RELAY_ID).toBe("30");
+    });
+
+    it("stays on its way, to ask again, while the packet isn't there", async () => {
+      const { id } = await prepare();
+      const result = await track(id);
+      expect(result).toMatchObject({ status: "delivered", arrival: "final_hop", retryAfterSec: 15 });
+      expect(result).not.toHaveProperty("dstTxHash");
+    });
+
+    it("doesn't take a packet to another chain for the arrival", async () => {
+      const { id } = await prepare();
+      vi.mocked(getSolvedPacket).mockResolvedValue({ status: "executed", dstChainId: 1, dstTxHash: "0xdd" });
+      expect(await track(id)).toMatchObject({ status: "delivered", arrival: "final_hop" });
+    });
+
+    it("stops asking once the swap is no longer followed, and without a fill hash", async () => {
+      const { id } = await prepare();
+      vi.setSystemTime(DEADLINE + SWAP_GRACE_MS - 1);
+      expect(await track(id)).toMatchObject({ arrival: "final_hop", retryAfterSec: 15 });
+      const late = await prepare(FROM_SPOKE);
+      vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "solved", result: { dstIntentTxHash: HUB_TX } });
+      const result = await track(late.id);
+      expect(result).toMatchObject({ status: "delivered", arrival: "final_hop" });
+      expect(result).not.toHaveProperty("retryAfterSec");
+    });
+  });
+
+  it("hands a swap still waiting half an hour past its deadline to a person", async () => {
+    const { id } = await prepare();
+    vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "relaying" });
+    vi.setSystemTime(DEADLINE + SWAP_GRACE_MS - 1);
+    expect(await track(id)).toMatchObject({ status: "in_progress" });
+    vi.setSystemTime(DEADLINE + SWAP_GRACE_MS);
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: false });
+  });
+
+  it("answers two calls at once for one transaction with one check", async () => {
+    const { id } = await prepare();
+    const [first, second] = await Promise.all([track(id), track(id)]);
+    expect(first).toEqual(second);
+    expect(submitTx).toHaveBeenCalledTimes(1);
+  });
+});

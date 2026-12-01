@@ -40,8 +40,6 @@ describe("swap tool safety", () => {
     ["sodax_swap_prepare", { ...QUOTE, fromAddress: USER, toAddress: PHRASE }, "toAddress"],
     ["sodax_swap_price", { ...QUOTE, amount: PHRASE }, "amount"],
     ["sodax_swap_prepare", { ...QUOTE, fromAddress: USER, amount: TX }, "amount"],
-    ["sodax_swap_submit_and_track", { txHash: TX, chain: API_KEY }, "chain"],
-    ["sodax_swap_cancel", { txHash: TX, chain: API_KEY }, "chain"],
   ])("%s refuses a pasted secret before any call, and never repeats it", async (tool, args, field) => {
     const { out } = await callTool(tool, args);
     expect(out.error).toMatchObject({ code: "SECRET_REJECTED", field });

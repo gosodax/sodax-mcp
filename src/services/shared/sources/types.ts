@@ -1,10 +1,9 @@
 /**
- * What the swap flow (quote, track, cancel) and the source adapters share. Types only, besides one constant, so
+ * What the swap and bridge flows and the source adapters share. Types only, besides one constant, so
  * the SDK wrapper, the adapters and the flow load without each other.
  */
 
 import type { ChainInfo } from "../../sodaxApi.js";
-import type { CachedQuote } from "../../swap/quoteCache.js";
 import type { BuiltIntent, Intent, IntentRequest } from "../../swap/swapsApi.js";
 import type { EvmTx } from "../evmTx.js";
 
@@ -15,37 +14,6 @@ import type { EvmTx } from "../evmTx.js";
 export const NON_EVM_SOURCE_TYPES = ["NEAR", "STELLAR", "SUI", "SOLANA", "INJECTIVE"] as const;
 export type NonEvmSourceType = (typeof NON_EVM_SOURCE_TYPES)[number];
 export type SourceFamily = "EVM" | NonEvmSourceType;
-
-/** A `connection` message, its bytes as `0x` hex. */
-export interface ConnectionMessage {
-  srcChainId: bigint;
-  srcAddress: string;
-  dstChainId: bigint;
-  dstAddress: string;
-  payload: string;
-}
-
-/**
- * A spoke tx that ran: the messages its `connection` sent. A failed tx is rolled back, so it has none, except on
- * NEAR, whose receipts that ran stay: there its messages are kept, and a deposit among them is held.
- */
-export interface SpokeEvidence {
-  failed: boolean;
-  messages: ConnectionMessage[];
-  /**
-   * Its events couldn't all be read: no message list can be trusted complete, so nothing is concluded from it. Its
-   * `failed` is what the chain said, for the operator: a NEAR tx that failed may still hold a deposit.
-   */
-  unreadable?: { failed: boolean };
-}
-
-/**
- * What a source tx that ran proves, never its raw form: on the hub, the intents its contract created and cancelled,
- * and where it was mined; on a spoke, its `connection`'s messages.
- */
-export type SourceTx =
-  | { kind: "hub"; failed: boolean; created: string[]; cancelled: string[]; blockNumber: bigint; txIndex: number }
-  | ({ kind: "spoke" } & SpokeEvidence);
 
 interface SourceBase {
   adapter: SourceAdapter;
@@ -60,20 +28,18 @@ export interface HubSource extends SourceBase {
   kind: "hub";
 }
 
-/** A spoke: its `connection`'s messages prove a deposit or a cancel. */
+/** A spoke: its `connection` carries a deposit or a cancel to the hub. */
 export interface SpokeSource extends SourceBase {
   kind: "spoke";
-  /** As the SDK config spells it: only its messages count. */
+  /** As the SDK config spells it. */
   connection: string;
-  /** The asset manager as its deposits' messages name it. */
-  depositor: string;
 }
 
 /** A chain a swap can start from, pinned from the SDK config. */
 export type SourceChain = HubSource | SpokeSource;
 
-/** A source with the chain it's on and, from a quote, that quote. */
-export type Source = SourceChain & { chain: ChainInfo; quote?: CachedQuote };
+/** A source with the chain it's on. */
+export type Source = SourceChain & { chain: ChainInfo };
 
 /** `value` and `chainId` are hex quantities. */
 export type StepTx = EvmTx & { chainId: string };
@@ -132,7 +98,7 @@ export interface SwapToBuild {
 
 /**
  * What differs by source chain, as plain functions: each source names one (`pinnedSourceOf`), so quote, track and
- * cancel never ask which family a chain is. Reads fail as bare errors, carrying no RPC text.
+ * cancel never ask which family a chain is.
  */
 export interface SourceAdapter {
   /** The family of the wallets that send its steps. */
@@ -141,18 +107,9 @@ export interface SourceAdapter {
   txHash: { format: string; spell(text: string): string | undefined };
   /** Its messages carry a payload's keccak only (Solana), so the relay takes the payload with the tx. */
   commitsHash: boolean;
-  /** Its public nodes drop old txs: one they don't have may be mined, not merely unseen yet. */
-  prunes: boolean;
-  /** What a tx proves once it ran, or `null` before. `sender` routes a NEAR lookup. */
-  read(source: Source, txHash: string, sender?: string): Promise<SourceTx | null>;
-  /**
-   * Whether its node knows a tx `read` has nothing for yet: pending, or run but not final; `undefined` if it couldn't
-   * say this time. Absent where its nodes can't say at all (they know a tx only once it ran).
-   */
-  seen?(source: Source, txHash: string, sender?: string): Promise<boolean | undefined>;
   /** A read a ready quote makes first where building the swap doesn't read the chain, so a dead RPC fails then. */
   probe?(chainKey: string): Promise<unknown>;
-  /** Refuses a sender whose swaps its chain can't prove. */
+  /** Refuses a sender whose swaps or bridges nothing here is known to follow. */
   checkSender?(address: string): void;
   /** The steps the user's wallet sends for the checked intent, checked as far as the family allows. */
   prepareSwap(source: Source, swap: SwapToBuild): Promise<{ steps: Step[]; batch?: Batch }>;

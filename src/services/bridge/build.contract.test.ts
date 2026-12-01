@@ -5,13 +5,14 @@
  * recorded swap fixtures send their chain's native coin.
  */
 
+import { reverseEncodeAddress } from "@sodax/sdk";
 import { spokeChainConfig } from "@sodax/types";
 import { beforeAll, describe, expect, it } from "vitest";
 import fixtures from "../shared/__fixtures__/non-evm-txs.json" with { type: "json" };
 import { toChain } from "../shared/resolver.js";
 import { pinnedSourceOf } from "../shared/sources/index.js";
 import { findToken } from "../shared/tokens.js";
-import { bridgeableTokensTo, decodeAddress, initSodax } from "../sodax.js";
+import { bridgeableTokensTo, initSodax } from "../sodax.js";
 import type { BridgeRequest } from "./bridgeApi.js";
 import { buildEvmBridge, buildNonEvmBridge } from "./build.js";
 import { getBridgeCatalog } from "./catalog.js";
@@ -94,7 +95,7 @@ describe("bridge builds from non-EVM chains: the relay data both agree on", () =
         srcToken: native,
         dstToken,
         amount,
-        srcAddress: decodeAddress(chainKey, fixtureOf(chainKey).intent.srcAddress) as string,
+        srcAddress: reverseEncodeAddress(chainKey as never, fixtureOf(chainKey).intent.srcAddress as `0x${string}`),
         recipient: DEAD,
       },
       { ...source, chain: toChain(chainKey) },

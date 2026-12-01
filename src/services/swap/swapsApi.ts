@@ -4,6 +4,7 @@
  * Responses are checked with zod; failures become errors the agent can act on.
  */
 
+import { HUB_CHAIN_KEY } from "@sodax/types";
 import { z } from "zod";
 import { EVM_ADDRESS_PATTERN, EVM_TX_HASH_PATTERN, SODAX_SWAPS_BASE_URL } from "../../constants.js";
 import { HttpError, fetchJson, fetchJsonOrNull, routeOf } from "../http.js";
@@ -110,7 +111,7 @@ export async function getQuote(request: QuoteRequest): Promise<{ amount: bigint;
 }
 
 // The hub clock may run a little off ours; anything further off is not a deadline we asked for.
-export const MAX_CLOCK_SKEW_SEC = 300;
+const MAX_CLOCK_SKEW_SEC = 300;
 // However the clocks differ, the user needs at least this long to sign and send.
 const MIN_TIME_TO_SEND_SEC = 120;
 
@@ -199,9 +200,21 @@ export async function submitTx(body: {
   return data.status;
 }
 
-/** The intent a hub transaction created. */
-export async function getHubIntent(hubTxHash: string): Promise<Intent> {
-  return call(intentSchema, `/intents/${hubTxHash}`);
+const packetSchema = z.object({
+  status: z.literal("executed"),
+  dstChainId: z.union([z.number(), z.string()]),
+  dstTxHash: z.string().regex(FILL_TX_HASH),
+});
+// Under this server's own timeout: the route waits on the relay for as long as it's told.
+const PACKET_WAIT_MS = 8_000;
+
+/**
+ * The relay packet that carries a filled swap from the hub to its destination, once the relay delivered it; anything
+ * else fails (a wait that ran out is a 504). `fillTxHash` is the solver's fill on the hub, so the packet is asked for
+ * under the hub's chain key.
+ */
+export function getSolvedPacket(fillTxHash: string): Promise<z.infer<typeof packetSchema>> {
+  return call(packetSchema, "/intents/packet", { chainId: HUB_CHAIN_KEY, fillTxHash, timeout: PACKET_WAIT_MS });
 }
 
 /** The unsigned cancel tx for an intent, from its source chain. */
@@ -351,6 +364,16 @@ function toActionError(error: unknown, route: string): ActionError {
     return new ActionError("RATE_LIMITED", "The swap service is rate-limiting these requests.", {
       details: { retryAfterSec: error.retryAfterSec ?? 60 },
     });
+  }
+  // The service holds this transaction with another intent or relay payload: the first submission stands.
+  if (status === 409) {
+    return new ActionError(
+      "SWAP_REJECTED",
+      "This transaction was already submitted to the swap service with other swap data.",
+      {
+        details: { reason: "submitted_differently" },
+      },
+    );
   }
   // Only these two say something about the swap itself; a 404 or 408 is the service's problem.
   if (status === 400 || status === 422) {

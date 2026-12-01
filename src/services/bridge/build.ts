@@ -79,9 +79,8 @@ export async function buildEvmBridge(
     ),
     { kind: "bridge", chainId, tx: toStepTx(deposit, chainId) },
   ];
-  // A batch sends the deposit from the wallet's own code, in a tx a relayer or bundler may send. From a spoke its message
-  // still proves it (track refuses a tx with other relay messages); from Sonic track checks the deposit as the tx itself,
-  // which a batch's tx isn't, so there it's sent alone.
+  // A batch sends the deposit from the wallet's own code, in a tx a relayer or bundler may send. From Sonic the deposit
+  // is sent alone: whether the bridge service takes a batch's tx there isn't verified.
   const batch =
     approvals.length > 0 && !isHubChain(request.srcChainKey)
       ? approveBatch(chainId, request.srcAddress, "bridge")

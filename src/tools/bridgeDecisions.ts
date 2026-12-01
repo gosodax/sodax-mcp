@@ -8,40 +8,14 @@ import type { BridgeDestinations, BridgePairs } from "../services/bridge/pair.js
 import type { BridgePreview, BridgeQuote, PartnerFeeAmount } from "../services/bridge/prepare.js";
 import type { BridgeTrack } from "../services/bridge/track.js";
 import { addressAsk } from "../services/shared/sides.js";
-import { isHubChain } from "../services/sodax.js";
-import { trackWait } from "../services/trackWait.js";
-import {
-  type ConfirmSummary,
-  type Decision,
-  type Exhausted,
-  NONE,
-  callOnce,
-  callRepeated,
-  choose,
-  exhausted,
-  external,
-  final,
-  ongoing,
-  provide,
-} from "./nextAction.js";
-import {
-  SEND_BATCH,
-  SIGN_NON_EVM_TX,
-  answered,
-  approveOf,
-  askTxHash,
-  sendsToOwnAddressElsewhere,
-  walletFirst,
-} from "./swapDecisions.js";
+import { type ConfirmSummary, type Decision, NONE, callOnce, choose, final, ongoing, provide } from "./nextAction.js";
+import { SEND_BATCH, SIGN_NON_EVM_TX, approveOf, sendsToOwnAddressElsewhere, walletFirst } from "./swapDecisions.js";
+import { stateDecision } from "./trackDecisions.js";
 
 const TOKENS = "sodax_bridge_tokens";
 const TRACK = "sodax_bridge_submit_and_track";
 const PREVIEW = "sodax_bridge_preview";
 const PREPARE = "sodax_bridge_prepare";
-// From Sonic track checks the bridge step as the tx itself (no relay message to check it by): one a Safe or a smart
-// account wraps never matches, so it's never submitted.
-const SONIC_PLAIN_TX =
-  " Their own wallet at fromAddress must send the bridge step directly, not through a Safe or a smart account: this server can't match a wrapped transaction to the bridge.";
 
 type Sides = { from: { symbol: string }; to: { symbol: string } };
 
@@ -134,7 +108,7 @@ function prepareNextStep(quote: BridgeQuote): string {
   const send =
     "chainType" in first
       ? `Once they confirm, have their ${from.chain.name} wallet send the bridge step: ${SIGN_NON_EVM_TX[first.chainType]}.`
-      : `Their wallet must be on ${from.chain.name} (chain id ${first.chainId}); switch it there first if it isn't.${approve} Once they confirm, have their wallet send ${steps}${quote.batch ? SEND_BATCH : ""}.${isHubChain(from.chain.key) ? SONIC_PLAIN_TX : ""}`;
+      : `Their wallet must be on ${from.chain.name} (chain id ${first.chainId}); switch it there first if it isn't.${approve} Once they confirm, have their wallet send ${steps}${quote.batch ? SEND_BATCH : ""}.`;
   return [
     `Show the user they send ${from.amount} ${from.symbol} on ${from.chain.name}${feeText(quote.partnerFee)} and receive ${to.amount} ${to.symbol} on ${to.chain.name}${tokenChange(quote)} at ${quote.toAddress}${sameAddress}.`,
     balanceText(quote),
@@ -162,9 +136,8 @@ export function prepareDecision(quote: BridgeQuote): Decision {
     ...(allowance && { approve: { spender: allowance.spender, amount: allowance.amount, symbol: allowance.symbol } }),
     warnings: quote.warnings,
   };
-  // The chain too, so a bridge whose record this server lost is still found from its deposit.
   const afterSend = {
-    ...callOnce(TRACK, { bridgeId: quote.bridgeId, chain: from.chain.key }),
+    ...callOnce(TRACK, { bridgeId: quote.bridgeId }),
     on: "broadcast" as const,
     needs: ["txHash"] as ["txHash"],
   };
@@ -183,171 +156,9 @@ export function prepareDecision(quote: BridgeQuote): Decision {
   });
 }
 
-/** What follows a tracked bridge: wait while it moves, stop where it ended, and hand a stuck one to a person. */
-export function trackDecision(result: BridgeTrack): Decision {
-  const { txHash, chain } = result;
-  // The hash asked again keeps the bridge's other arguments; the asks are bounded, then a person.
-  const trackArgs = { chain: chain.key, ...(result.bridgeId && { bridgeId: result.bridgeId }) };
-  const askHash = askTxHash(TRACK, trackArgs);
-  // The same tx tracked under the bridgeId it was prepared with; the asks are bounded too.
-  const askBridgeId = (declined: Exhausted) =>
-    provide(["bridgeId"], answered(callOnce(TRACK, { txHash, chain: chain.key }), "bridgeId", declined), declined);
-  const helpDesk = `give the transaction hash ${txHash} and this result's requestId to the SODAX team`;
-  // Polled until the server's clock says the stage took too long (`pollUntil`); then, or once past it, `stalled`.
-  const pollOr = (afterSec: number, moving: string, stalled: Decision): Decision => {
-    const until = result.pollUntil;
-    if (!until) return stalled;
-    return ongoing(
-      `${moving} Call again in ${afterSec} seconds (each call also waits up to ${trackWait.maxMs / 1000} seconds for the next step) until ${until}; the user must not send the bridge again.`,
-      callRepeated(callOnce(TRACK, "same", afterSec), { until }, exhausted(stalled.nextAction, false)),
-    );
-  };
-  const stillMoving = ongoing(
-    `The bridge is taking longer than usual: tell the user it's still on its way, that they must not send it again, and that they can track it later with this transaction hash; if it doesn't arrive, ${helpDesk}.`,
-    external("still_in_progress"),
+/** What follows a tracked bridge: the states and decisions a swap has (`trackDecisions.ts`), in a bridge's words. */
+export const trackDecision = (result: BridgeTrack): Decision =>
+  stateDecision(
+    { what: "bridge", tool: TRACK, prepare: PREPARE, id: { field: "bridgeId", value: result.bridgeId } },
+    result,
   );
-  switch (result.status) {
-    case "awaiting_source":
-      if (result.seenOnChain === false) {
-        return pollOr(
-          15,
-          `${chain.name}'s node doesn't have this transaction yet.`,
-          ongoing(
-            `${chain.name}'s node still doesn't have this transaction: ask the user for the bridge transaction's hash as their wallet shows it (not the approve's; from a batch, the transaction hash wallet_getCallsStatus reports, not the batch id), then call again with it. Only if the wallet shows it was never sent, or dropped, was nothing bridged: then they can prepare a new bridge. Otherwise they must not send it again.`,
-            askHash,
-          ),
-        );
-      }
-      return pollOr(
-        15,
-        `The bridge transaction isn't mined on ${chain.name} yet${result.seenOnChain ? " (its node has it)" : ""}.`,
-        ongoing(
-          `The bridge transaction still isn't mined on ${chain.name}: ask the user to check it in their wallet, where it may need a higher fee, and then for its hash (a sped-up transaction has a new one). They must not send the bridge again.`,
-          external("check_wallet", askHash),
-        ),
-      );
-    case "source_failed":
-      return final(
-        `The bridge transaction failed on ${chain.name}: nothing was bridged, only its gas was spent. The user can prepare a new bridge.`,
-        NONE,
-        "failed",
-      );
-    case "not_submitted":
-      if (result.reason === "not_this_bridge") {
-        return ongoing(
-          `That transaction on ${chain.name} isn't this bridge's deposit. Ask the user for the hash of the bridge step their wallet sent (not the approve's), then call again with it. If repeated corrections fail, stop and ${helpDesk}; the user must not send the bridge again.`,
-          askHash,
-        );
-      }
-      if (result.reason === "deposit_mismatch") {
-        // Another build of the user's (one prepared again, say): tracked under its own bridgeId, it's submitted.
-        const declined = exhausted(result.alerted ? NONE : external("help_desk"), true, "held");
-        return ongoing(
-          `That transaction on ${chain.name} is a SODAX deposit from the user's address, but for another bridge build: track it with the bridgeId it was prepared under. Without that bridgeId, tell the user not to send it again${result.alerted ? ": SODAX operators were alerted to relay it" : `, and to ${helpDesk}`}.`,
-          askBridgeId(declined),
-        );
-      }
-      if (result.reason === "other_bridge") {
-        const { itsBridgeId } = result;
-        return ongoing(
-          `That transaction on ${chain.name} isn't the deposit of the bridge named: it's ${itsBridgeId ? `the deposit of bridgeId ${itsBridgeId}` : "another bridge's, which the bridge service already has"}. Call ${TRACK} again with ${itsBridgeId ? "that bridgeId" : "its hash and chain alone, no bridgeId,"} to follow it. If the bridge named was sent too, track it with its own transaction's hash; the user must not send either again.`,
-          answered(
-            callOnce(TRACK, { txHash, chain: chain.key, ...(itsBridgeId && { bridgeId: itsBridgeId }) }),
-            "otherBridge",
-            exhausted(external("help_desk"), false),
-          ),
-        );
-      }
-      if (result.reason === "bridge_used") {
-        // The same bridge prepared more than once builds the same deposit: this one may be another prepare's.
-        const declined = exhausted(result.alerted ? NONE : external("help_desk"), true, "held");
-        return ongoing(
-          `That transaction on ${chain.name} is a deposit for this bridge, but another transaction was already tracked with this bridgeId. If the bridge was prepared more than once, track this transaction with the bridgeId of a prepare not tracked yet. Without one, tell the user not to send it again${result.alerted ? ": SODAX operators were alerted to relay it" : `, and to ${helpDesk}`}.`,
-          askBridgeId(declined),
-        );
-      }
-      if (result.reason === "unknown_bridge" && !result.bridgeId) {
-        // Tracked without its bridgeId: with it, a deposit prepared here is submitted.
-        const declined = exhausted(external("help_desk"), true, "unknown");
-        return ongoing(
-          `This server has no bridge for that transaction on ${chain.name}. If it came from sodax_bridge_prepare, call again with the same arguments plus its bridgeId. Without one, tell the user not to send it again, and to ${helpDesk}.`,
-          askBridgeId(declined),
-        );
-      }
-      if (result.reason === "other_sender") {
-        const hub = isHubChain(chain.key);
-        return final(
-          `That transaction sent this bridge from another address than its fromAddress (another account in the wallet${hub ? "" : ", or a smart account"}), so this server can't submit it${hub ? "" : `: the tokens are held by the SODAX asset manager on ${chain.name}, not lost`}. Tell the user not to send it again, and to ${helpDesk}. Any later bridge must be prepared with the address that sends it.`,
-          external("help_desk"),
-          hub ? "unknown" : "held",
-        );
-      }
-      if (result.reason === "unverified") {
-        // It may not be the bridge's tx at all, so the user is asked for that one first.
-        return ongoing(
-          `This server can't read all of that transaction's events on ${chain.name}, so it can't tell whether it holds this bridge, and won't submit it. If it isn't the bridge's transaction, ask the user for that one's hash, then call again with it. If it is, tell the user not to send it again, and to ${helpDesk}.`,
-          askTxHash(TRACK, trackArgs, exhausted(result.alerted ? NONE : external("help_desk"), true, "unknown")),
-        );
-      }
-      if (result.reason === "failed_tx_deposit") {
-        return final(
-          `The bridge transaction failed on ${chain.name} after its deposit ran: the tokens are held by the SODAX asset manager there, not lost, and this server can't submit them. Tell the user not to send it again, and to ${helpDesk}.`,
-          external("help_desk"),
-          "held",
-        );
-      }
-      if (result.reason === "failed_tx_other_deposit") {
-        const recover = result.alerted
-          ? "SODAX operators were alerted to recover it"
-          : `whoever sent it can ${helpDesk} to recover it`;
-        return ongoing(
-          `That transaction failed on ${chain.name} after a SODAX deposit in it went through, but not this bridge's: ${recover}. Ask the user for this bridge's transaction hash, then call again with it; if this one is theirs too, they must not send it again.`,
-          askHash,
-        );
-      }
-      return final(
-        `This server can't submit that bridge (${result.reason.replaceAll("_", " ")}). Tell the user not to send it again, and to ${helpDesk}.`,
-        external("help_desk"),
-        "unknown",
-      );
-    case "relaying":
-      return pollOr(
-        20,
-        isHubChain(chain.key)
-          ? "The bridge is on its way to its destination chain."
-          : "The bridge is on its way to the SODAX hub.",
-        stillMoving,
-      );
-    case "relay_failed":
-      return final(
-        `${
-          isHubChain(chain.key)
-            ? `The bridge left ${chain.name}, but the relay gave up before the destination chain: the tokens aren't lost, and wait for the SODAX team to relay them.`
-            : `The relay gave up before the SODAX hub: the tokens are held by the SODAX asset manager on ${chain.name}, not lost, until the SODAX team relays them.`
-        } Tell the user not to send it again, and to ${helpDesk}.`,
-        external("help_desk"),
-        "held",
-      );
-    case "in_transit":
-      return pollOr(20, "The SODAX hub ran the bridge and sent the tokens on to the destination chain.", stillMoving);
-    case "delivered":
-      if (result.delivery === "sent") {
-        return final(
-          `The SODAX relay sent the tokens on to the destination chain (its transaction ${result.dstTxHash}), which this server can't follow to the end: tell the user they're on their way, that the destination chain's explorer shows when they arrive, and not to send the bridge again.`,
-          NONE,
-          "sent",
-        );
-      }
-      return final(
-        `The bridge arrived: the recipient has the tokens (destination tx ${result.dstTxHash}).`,
-        NONE,
-        "succeeded",
-      );
-    case "held_on_hub":
-      return final(
-        `The bridge reached the SODAX hub but its calls failed there, so the tokens are in the user's hub wallet on Sonic, not lost. Tell the user not to send it again, and to ${helpDesk}, who can return them.${result.recovery ? ` A developer can also withdraw them to the user's wallet on ${chain.name} with the SODAX SDK's RecoveryService.withdrawHubAsset (recovery's chain, address and token, and at most this bridge's amount, as fetchHubAssetBalances reads it).` : ""}`,
-        external("help_desk"),
-        "held",
-      );
-  }
-}

@@ -60,7 +60,7 @@ const SIDES = [
 ] as const;
 // About ten runs' worth of approve + swap gas on these L2s: the job goes red while there's room to top up.
 const GAS_FLOOR = parseEther("0.0002");
-// `solved` is the fill on the hub; delivery to the destination is one more relay hop (the SDK waits 120 s).
+// `delivered` may be only the fill on the hub; delivery to the destination is one more relay hop (the SDK waits 120 s).
 const ARRIVAL_TIMEOUT_MS = 180_000;
 const DEFAULT_RETRY_SEC = 15;
 // A failed swap send is looked up 7 times, 5 s apart, 4 s each: a gateway error or a timeout may come
@@ -75,7 +75,7 @@ const PREPARE_TRIES = 3;
 const PREPARE_INTERVAL_MS = 5_000;
 // The server's retryable codes, but INTERNAL: a bug should fail the canary, not be waited out.
 const RETRYABLE: readonly ActionErrorCode[] = RETRYABLE_CODES.filter(code => code !== "INTERNAL");
-const PENDING: readonly TrackResult["status"][] = ["awaiting_source_confirmation", "queued", "in_progress"];
+const PENDING: readonly TrackResult["status"][] = ["pending", "in_progress"];
 // The spoke asset manager's deposit, as the SDK's `spokeAssetManagerAbi` has it.
 const ASSET_MANAGER_ABI = parseAbi(["function transfer(address token, bytes to, uint256 amount, bytes data) payable"]);
 
@@ -307,7 +307,7 @@ async function sendSwap({ client, lookup }: Wallet, serializedTransaction: Hex, 
   throw new Failure("the node refused the swap and no node had it");
 }
 
-/** Calls track through the quote's afterSend until it says solved, up to 5 minutes past the quote's expiry. */
+/** Calls track through the quote's afterSend until it says delivered, up to 5 minutes past the quote's expiry. */
 export async function track(env: Env, quote: ReadyQuote, txHash: Hex, call = callTool<TrackResult>): Promise<void> {
   const deadline = Date.parse(quote.expiresAt) + 5 * 60_000;
   const wait = (sec: number) => sleep(Math.min(sec * 1000, deadline - Date.now()));
@@ -327,15 +327,15 @@ export async function track(env: Env, quote: ReadyQuote, txHash: Hex, call = cal
       log(`${out.error.code}, retrying`);
     } else {
       log(`status ${out.status}${out.status === "in_progress" ? ` (${out.stage})` : ""}`);
-      if (out.status === "solved") return;
-      if (out.status === "failed") throw new Failure(`ended failed: ${out.failure}, canCancel ${out.canCancel}`);
+      if (out.status === "delivered") return;
+      if (out.status === "failed") throw new Failure(`ended failed: funds ${out.funds}`);
       if (!PENDING.includes(out.status)) throw new Failure(`ended ${out.status}`);
     }
     const retryAfterSec =
       "retryAfterSec" in out ? Number(out.retryAfterSec) : (out.error?.retryAfterSec ?? DEFAULT_RETRY_SEC);
     await wait(retryAfterSec);
   }
-  throw new Failure("not solved by 5 minutes past the quote's expiry");
+  throw new Failure("not delivered by 5 minutes past the quote's expiry");
 }
 
 async function checkArrival(dst: Wallet, before: bigint, minimum: string): Promise<void> {

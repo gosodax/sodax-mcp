@@ -34,14 +34,7 @@ import {
   parseKeyCheckConfig,
   startKeyCheck,
 } from "./services/apiKeyVerification.js";
-import {
-  bridgeStoreKind,
-  bridgesLostOnRestart,
-  closeBridgeStore,
-  openBridgeCount,
-  openBridges,
-  useBridgeStore,
-} from "./services/bridge/store.js";
+import { bridgeRecords } from "./services/bridge/records.js";
 import { isDiscordConfigured, notifyError, notifyServerStarted, notifyServerStopping } from "./services/discord.js";
 import { fetchDocsTools, getCachedDocsHealth } from "./services/docsProxy.js";
 import {
@@ -73,6 +66,7 @@ import {
   profileFromRequest,
   selectToolsets,
 } from "./services/profiles.js";
+import { parseRedisUrl } from "./services/redisStore.js";
 import {
   type RequestContext,
   getRequestContext,
@@ -86,16 +80,7 @@ import { ActionError } from "./services/shared/errors.js";
 import { type RpcOverride, initSodax, parseRpcOverrides } from "./services/sodax.js";
 import { getIntegratedNetworksCount } from "./services/sodaxApi.js";
 import { swapCatalogAgeSec } from "./services/swap/catalog.js";
-import {
-  closeQuoteStore,
-  flushQuoteWrites,
-  openQuoteCount,
-  openQuotes,
-  quoteStoreKind,
-  quotesLostOnRestart,
-  useQuoteStore,
-} from "./services/swap/quoteCache.js";
-import { parseRedisUrl } from "./services/swap/quoteStore.js";
+import { swapRecords } from "./services/swap/records.js";
 import { getStaticToolCounts, getToolNamesByModule } from "./services/toolRegistry.js";
 import { readSwitches } from "./services/toolsets.js";
 import { getCachedDocsToolNames } from "./tools/docsProxy.js";
@@ -169,8 +154,8 @@ async function runStdio(rpcOverrides: Record<string, RpcOverride>, switches: Swi
   });
   const keyedTools = KEYED_TOOLSETS.some(toolset => toolsets[toolset]);
   // The SDK only for the swap and bridge tools, and before the partner fee: its checksum check needs it.
-  if (toolsets.swap) await openQuoteStore(process.env.REDIS_URL);
-  if (toolsets.bridge) await openBridgeStore(process.env.REDIS_URL);
+  if (toolsets.swap) await openRecordStore(swapRecords, `sodax-mcp:swaps:v2:${SODAX_ENV}:`, "swap store");
+  if (toolsets.bridge) await openRecordStore(bridgeRecords, `sodax-mcp:bridges:v2:${SODAX_ENV}:`, "bridge store");
   if (keyedTools) {
     // The server exits once its client closes stdin and nothing else keeps it running, which a Redis connection would.
     // Closed a while later, after the calls in flight (a track waits up to 20 s).
@@ -219,8 +204,8 @@ async function runHTTP(rpcOverrides: Record<string, RpcOverride>, switches: Swit
   logger.info("Initializing SODAX docs proxy...");
   const [keyChecker] = await Promise.all([
     keyCheckConfig && startKeyCheck(keyCheckConfig),
-    switches.swap ? openQuoteStore(process.env.REDIS_URL) : undefined,
-    switches.bridge ? openBridgeStore(process.env.REDIS_URL) : undefined,
+    switches.swap ? openRecordStore(swapRecords, `sodax-mcp:swaps:v2:${SODAX_ENV}:`, "swap store") : undefined,
+    switches.bridge ? openRecordStore(bridgeRecords, `sodax-mcp:bridges:v2:${SODAX_ENV}:`, "bridge store") : undefined,
     keyedTools ? initSodax(rpcOverrides) : undefined,
     warmDocsCache(),
   ]);
@@ -427,8 +412,8 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
     // frontend. Best-effort: a backend hiccup must not fail the health check,
     // so this stays null and callers fall back to the evergreen floor.
     // The stores are read meanwhile: in Redis each can take as long as its call timeout.
-    const swapQuotes = storeHealth(quoteStoreKind(), () => openQuotes());
-    const bridges = storeHealth(bridgeStoreKind(), () => openBridges());
+    const swapQuotes = storeHealth(swapRecords.kind, () => swapRecords.kept());
+    const bridges = storeHealth(bridgeRecords.kind, () => bridgeRecords.kept());
     let networks: number | null = null;
     try {
       const count = await getIntegratedNetworksCount();
@@ -454,9 +439,9 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
         healthy: docsHealth.healthy,
         toolCount: docsHealth.toolCount,
       },
-      // In memory, a deploy waits for open to reach 0 (README, Operating the swap tools).
+      // The prepared swaps kept for their track and cancel calls: in memory a restart loses them (README, Operating
+      // the swap tools).
       swapQuotes: await swapQuotes,
-      // Bridge builds a restart would strand in memory: not yet sent, or sent and not yet handed over (openBridges).
       bridges: await bridges,
       // Public, so no key count or keyset version: those go to the logs.
       apiKeyVerification: keyChecker ? apiKeyVerificationHealth(keyChecker) : { mode: "off" },
@@ -691,8 +676,8 @@ export function bootConfig(rpcOverrides: Record<string, RpcOverride>, switches: 
     "sodax.env": SODAX_ENV,
     "swap_tools.enabled": switches.swap,
     "bridge_tools.enabled": switches.bridge,
-    "swap_quotes.store": switches.swap ? quoteStoreKind() : undefined,
-    "bridges.store": switches.bridge ? bridgeStoreKind() : undefined,
+    "swap_quotes.store": switches.swap ? swapRecords.kind : undefined,
+    "bridges.store": switches.bridge ? bridgeRecords.kind : undefined,
     "key_check.mode": keyCheckMode,
     "rpc_overrides.chains": Object.keys(rpcOverrides).sort().join(",") || undefined,
     "posthog.enabled": POSTHOG_ENABLED,
@@ -714,8 +699,8 @@ export function serverGauges(): () => Record<string, unknown> {
     const { rss, heapUsed } = process.memoryUsage();
     const keyset = readKeyCheck();
     return {
-      "swap_quotes.open": openQuoteCount(),
-      "bridges.open": openBridgeCount(),
+      "swap_quotes.open": swapRecords.keptNow(),
+      "bridges.open": bridgeRecords.keptNow(),
       "sse.sessions": openSseSessions(),
       "process.memory.rss_bytes": rss,
       "process.memory.heap_used_bytes": heapUsed,
@@ -729,30 +714,21 @@ export function serverGauges(): () => Record<string, unknown> {
 }
 
 /**
- * Redis when `REDIS_URL` is set, its client loaded only then; never memory instead (#125). Waits a little for it to
- * connect, so a deploy's first swap calls don't fail, but starts without it.
+ * Redis when `REDIS_URL` is set, its client loaded only then; never memory instead. Waits a little for it to connect,
+ * so a deploy's first calls don't fail, but starts without it.
  */
-async function openQuoteStore(redisUrl: string | undefined): Promise<void> {
-  const url = parseRedisUrl(redisUrl);
+async function openRecordStore(records: typeof swapRecords | typeof bridgeRecords, prefix: string, name: string) {
+  const url = parseRedisUrl(process.env.REDIS_URL);
   if (!url) return;
-  const { connectRedisQuoteStore } = await import("./services/swap/redisQuoteStore.js");
-  const store = connectRedisQuoteStore(url);
-  useQuoteStore(store);
-  await store.ready(5_000);
+  const { connectRedisRecordBackend } = await import("./services/shared/redisRecordStore.js");
+  const backend = connectRedisRecordBackend(url, prefix, name);
+  records.use(backend);
+  await backend.ready(5_000);
 }
 
-async function openBridgeStore(redisUrl: string | undefined): Promise<void> {
-  const url = parseRedisUrl(redisUrl);
-  if (!url) return;
-  const { connectRedisBridgeStore } = await import("./services/bridge/redisBridgeStore.js");
-  const store = connectRedisBridgeStore(url);
-  useBridgeStore(store);
-  await store.ready(5_000);
-}
-
-/** Closes the quote and bridge stores, never throwing: a shutdown goes on whatever they do. */
+/** Closes the swap and bridge stores, never throwing: a shutdown goes on whatever they do. */
 async function closeStores(): Promise<void> {
-  await Promise.all([closeQuoteStore().catch(() => {}), closeBridgeStore().catch(() => {})]);
+  await Promise.all([swapRecords.close().catch(() => {}), bridgeRecords.close().catch(() => {})]);
 }
 
 /**
@@ -811,7 +787,7 @@ function fatalExit(context: string, error: unknown): void {
   logger.fatal({ err: error }, context);
   if (exiting) return;
   exiting = true;
-  const lost = [quotesLostOnRestart(), bridgesLostOnRestart()].filter(Boolean);
+  const lost = [swapRecords.lostOnRestart(), bridgeRecords.lostOnRestart()].filter(Boolean);
   const alert = lost.length > 0 ? `${context} (${lost.join("; ")})` : context;
   void notifyError(alert, error).finally(() => {
     const force = setTimeout(() => process.exit(1), 1000);
@@ -832,16 +808,17 @@ function fatalExit(context: string, error: unknown): void {
  * then exit 0. Awaiting the notifier is bounded by its 5s timeout.
  */
 async function gracefulShutdown(signal: string): Promise<void> {
-  logger.info({ signal, "swap_quotes.open": openQuoteCount(), "bridges.open": openBridgeCount() }, "Shutting down");
+  logger.info(
+    { signal, "swap_quotes.open": swapRecords.keptNow(), "bridges.open": bridgeRecords.keptNow() },
+    "Shutting down",
+  );
   // A redeploy can deliver a second SIGTERM (or SIGINT) while the 5s Discord
   // notify is still in flight; share fatalExit's `exiting` flag so the first
   // exit path wins and we don't double-post / double-flush analytics.
   if (exiting) return;
   exiting = true;
-  // Writes Redis missed get a last try first (2 s at most), so the stop message counts only the ones lost. In memory,
-  // a restart drops the open quotes; Redis keeps them.
-  await flushQuoteWrites();
-  await notifyServerStopping(signal, quotesLostOnRestart(), bridgesLostOnRestart());
+  // In memory, a restart drops the prepared swaps and bridges; Redis keeps them.
+  await notifyServerStopping(signal, swapRecords.lostOnRestart(), bridgeRecords.lostOnRestart());
   await shutdownAnalytics();
   // A failing export or a Redis that doesn't answer rejects its close; the exit must still happen.
   const closing = Promise.all([otel?.shutdown().catch(() => {}), closeStores()]);
