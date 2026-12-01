@@ -5,15 +5,14 @@
  */
 
 import { type RedisClient, RedisStore, connectRedisStore } from "../redisStore.js";
-import type { FactFields, RecordBackend } from "./recordStore.js";
+import { FACT_NAMES, type FactFields, type RecordBackend } from "./recordStore.js";
 
 // A hash outlives its record by this much, so a Redis clock behind this server's never drops one early; `get` weighs
 // expiry by the caller's clock.
 const EXPIRY_SLACK_MS = 60 * 1000;
-const FACTS = ["trackedSince", "cancelTxHash", "cancelSentAt"] as const;
 
 const factsOf = (hash: Record<string, string>): FactFields =>
-  Object.fromEntries(FACTS.flatMap(field => (hash[field] ? [[field, hash[field]]] : [])));
+  Object.fromEntries(FACT_NAMES.flatMap(field => (hash[field] ? [[field, hash[field]]] : [])));
 
 export class RedisRecordBackend extends RedisStore implements RecordBackend {
   private last?: { kept: number; until: number };
@@ -53,20 +52,15 @@ export class RedisRecordBackend extends RedisStore implements RecordBackend {
   async setOnce(id: string, facts: FactFields, now: number, expiresAt: number): Promise<FactFields> {
     if (expiresAt <= now) return {};
     const key = this.key(id);
-    // Each fact is set if it isn't yet. Two calls at once may each set one of a pair: both hold the same cancel then,
-    // taken a moment apart.
-    for (const field of FACTS) {
+    // One transaction: each fact is set if it isn't yet, and the record's expiry stands. The record may have gone since
+    // it was read: the hash these writes made then expires with it.
+    const multi = this.client.multi();
+    for (const field of FACT_NAMES) {
       const value = facts[field];
-      if (value !== undefined) await this.call(() => this.client.hSetNX(key, field, value));
+      if (value !== undefined) multi.hSetNX(key, field, value);
     }
-    // The record may have gone since it was read: the hash these writes made then expires with it.
-    const replies = await this.call(() =>
-      this.client
-        .multi()
-        .pExpireAt(key, expiresAt + EXPIRY_SLACK_MS)
-        .hGetAll(key)
-        .exec(),
-    );
+    multi.pExpireAt(key, expiresAt + EXPIRY_SLACK_MS).hGetAll(key);
+    const replies = await this.call(() => multi.exec());
     const hash = replies.at(-1) as unknown as Record<string, string> | undefined;
     return hash?.data ? factsOf(hash) : {};
   }

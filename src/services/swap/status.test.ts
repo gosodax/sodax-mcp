@@ -100,6 +100,7 @@ describe("swapState", () => {
 
     it.each<[string, Partial<SubmitTxStatus>, FollowState["status"]]>([
       ["shown cancelled", { status: "failed", intentCancelled: true }, "failed"],
+      ["shown cancelled before the row failed", { status: "posted_execution", intentCancelled: true }, "failed"],
       ["filled first", { status: "solved" }, "delivered"],
       ["refunding", { status: "failed", relayedForRefundAt: "t" }, "failed"],
     ])("lets the row's own end stand: %s", (_name, r, status) => {

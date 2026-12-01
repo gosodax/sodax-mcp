@@ -12,10 +12,9 @@ import type { CancelStep, Source } from "../shared/sources/types.js";
 import { RETRY_AFTER_SEC } from "../shared/states.js";
 import { cancelPayload, intentHash } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
-import { type SwapRecord, swapRecords } from "./records.js";
-import { CANCEL_WAIT_MS, type NotCancellable, whyNotCancellable } from "./status.js";
+import { type SwapRecord, sourceOf, swapRecord, swapRecords } from "./records.js";
+import { type NotCancellable, cancelWaited, whyNotCancellable } from "./status.js";
 import { type SubmitTxStatus, getSubmitTxStatus, relaySpokeTx } from "./swapsApi.js";
-import { sourceOf, swapRecord } from "./track.js";
 
 export type CancelState =
   /** No quote for that id here: it expired, or this server restarted. */
@@ -45,13 +44,13 @@ function wrongCancel(chain: string, reason: "reverted" | "no_log"): ActionError 
   });
 }
 
-/** What the swap service says of a swap whose cancel was sent. */
+/** What the swap service says of a swap whose cancel was sent: the row's own end first, as track reads it. */
 function afterCancel(record: SwapRecord, row: SubmitTxStatus | null, now: number): CancelState {
   const cancelTxHash = record.cancelTxHash as string;
-  if (row?.intentCancelled) return { status: "cancelled", cancelTxHash };
-  if (row?.status === "solved") return { status: "not_cancellable", reason: "solved" };
-  if (row?.relayedForRefundAt) return { status: "not_cancellable", reason: "refunding" };
-  return now - (record.cancelSentAt ?? 0) < CANCEL_WAIT_MS
+  const ended = whyNotCancellable(row);
+  if (ended === "cancelled") return { status: "cancelled", cancelTxHash };
+  if (ended === "solved" || ended === "refunding") return { status: "not_cancellable", reason: ended };
+  return cancelWaited(record, now)
     ? { status: "cancelling", cancelTxHash, retryAfterSec: RETRY_AFTER_SEC }
     : { status: "cancel_unconfirmed", cancelTxHash };
 }

@@ -18,7 +18,6 @@ const SUPPORT: NeedsSupport[] = [
   "abandoned",
   "submit_refused",
   "submitted_differently",
-  "refund_relay_failed",
   "stalled",
   "cancel_unconfirmed",
 ];

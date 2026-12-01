@@ -39,6 +39,7 @@ export type FactFields = Partial<Record<keyof RecordFacts, string>>;
  */
 export interface RecordBackend {
   readonly kind: "memory" | "redis";
+  /** `max` is the cap to keep to: always `MAX_RECORDS` but in tests. */
   put(id: string, data: string, now: number, expiresAt: number, max: number): Promise<"stored" | "full">;
   get(id: string, now: number): Promise<{ data: string; facts: FactFields } | undefined>;
   setOnce(id: string, facts: FactFields, now: number, expiresAt: number): Promise<FactFields>;
@@ -106,11 +107,21 @@ const FULL: Record<Product, string> = {
   bridge: "This server holds too many prepared bridges right now.",
 };
 
-const toFacts = (fields: FactFields): RecordFacts => ({
-  ...(fields.trackedSince && { trackedSince: Number(fields.trackedSince) }),
-  ...(fields.cancelTxHash && { cancelTxHash: fields.cancelTxHash }),
-  ...(fields.cancelSentAt && { cancelSentAt: Number(fields.cancelSentAt) }),
-});
+/** Every fact, with how its stored text reads back: the one list both backends go by. */
+const FACT_PARSERS = {
+  trackedSince: Number,
+  cancelTxHash: String,
+  cancelSentAt: Number,
+} satisfies { [Fact in keyof RecordFacts]-?: (text: string) => RecordFacts[Fact] };
+export const FACT_NAMES = Object.keys(FACT_PARSERS) as (keyof RecordFacts)[];
+
+const toFacts = (fields: FactFields): RecordFacts =>
+  Object.fromEntries(
+    FACT_NAMES.flatMap(fact => {
+      const text = fields[fact];
+      return text ? [[fact, FACT_PARSERS[fact](text)]] : [];
+    }),
+  );
 
 /** One product's records: what its prepare, track and cancel call. */
 export class Records<T extends StoredRecord> {

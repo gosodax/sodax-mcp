@@ -15,8 +15,6 @@ export type NeedsSupport =
   | "submit_refused"
   /** submit-tx already holds this tx with other data. */
   | "submitted_differently"
-  /** Past its deadline, and the relay that starts its refund didn't take it. */
-  | "refund_relay_failed"
   /** Still not finished long past the time it should take. */
   | "stalled"
   /** A cancel was sent and the backend hasn't shown it cancelled. */

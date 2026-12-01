@@ -137,8 +137,11 @@ function toResult(output: ActionOutput, isError = false): CallToolResult {
   const { requestId } = getRequestContext();
   const out = requestId ? { ...output, requestId } : output;
   return {
-    content: [{ type: "text", text: `Next: ${output.nextStep}\n\n${JSON.stringify(out)}` }],
+    content: [{ type: "text", text: resultText(out) }],
     structuredContent: out,
     ...(isError && { isError }),
   };
 }
+
+/** A result as text: the instruction first, for a client that reads only that, then the whole result as JSON. */
+export const resultText = (output: { nextStep: string }) => `Next: ${output.nextStep}\n\n${JSON.stringify(output)}`;

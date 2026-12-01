@@ -14,6 +14,7 @@ import {
   SIGN_NON_EVM_TX,
   addressQuestion,
   approveOf,
+  pairArgsOf,
   sendsToOwnAddressElsewhere,
   walletFirst,
 } from "./swapDecisions.js";
@@ -87,15 +88,6 @@ export function pairsDecision({ from, to, pairs }: BridgePairs): Decision {
     ),
   );
 }
-
-/** The arguments that preview or prepare this bridge again, as the catalog names its sides. */
-const pairArgsOf = ({ from, to }: BridgePreview) => ({
-  fromChain: from.chain.key,
-  fromToken: from.address,
-  toChain: to.chain.key,
-  toToken: to.address,
-  amount: from.amount,
-});
 
 /** A preview asks for what preparing needs, then prepares the same bridge. */
 export function previewDecision(preview: BridgePreview): Decision {
@@ -185,7 +177,4 @@ export function prepareDecision(quote: BridgeQuote): Decision {
 
 /** What follows a tracked bridge: the states and decisions a swap has (`trackDecisions.ts`), in a bridge's words. */
 export const trackDecision = (result: BridgeTrack): Decision =>
-  stateDecision(
-    { what: "bridge", tool: TRACK, prepare: PREPARE, id: { field: "bridgeId", value: result.bridgeId } },
-    result,
-  );
+  stateDecision({ what: "bridge", tool: TRACK, id: result.bridgeId }, result);

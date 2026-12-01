@@ -14,16 +14,17 @@ import { clearSubmitMemo } from "../../src/services/shared/follow.js";
 import type { SentTx } from "../../src/services/shared/sentTx.js";
 import type { SwapQuote } from "../../src/services/swap/quote.js";
 import { type SwapRecord, swapRecords } from "../../src/services/swap/records.js";
+import { deadlineMs } from "../../src/services/swap/status.js";
 import { trackWait } from "../../src/services/trackWait.js";
 import { CREATOR, INTENT, NOW, USER, cacheQuote, stubBackend } from "../../src/tools/__fixtures__/swapBackend.js";
 import { swapClient } from "../../src/tools/__fixtures__/swapClient.js";
+import { resultText } from "../../src/tools/actionTool.js";
 import { quoteDecision } from "../../src/tools/swapDecisions.js";
 
 export const SWAP_TX = `0x${"5".repeat(64)}`;
 export const APPROVE_TX = `0x${"7".repeat(64)}`;
 export const CANCEL_TX = `0x${"c".repeat(64)}`;
 export const HUB_TX = `0x${"1".repeat(64)}`;
-const MINUTE = 60_000;
 const MAX_TURNS = 40;
 const MAX_SAME_CALL = 12;
 
@@ -120,6 +121,13 @@ const WALLET_TOOLS: ToolDef[] = [
 ];
 
 const HUB_INTENT = { ...INTENT, srcChain: "146", dstChain: "23" };
+const ARBITRUM = { key: "0xa4b1.arbitrum", name: "Arbitrum" };
+const SONIC = { key: "sonic", name: "Sonic" };
+/** Where each scenario's swap goes, and the chain id its wallet sends on. */
+const ROUTES: Record<Scenario["from"], { from: typeof SONIC; to: typeof SONIC; chainId: number }> = {
+  arbitrum: { from: ARBITRUM, to: SONIC, chainId: 42161 },
+  sonic: { from: SONIC, to: ARBITRUM, chainId: 146 },
+};
 
 function keep(scenario: Scenario, deadlineSec: number): Promise<SwapRecord> {
   const deadline = String(deadlineSec);
@@ -136,18 +144,8 @@ function keep(scenario: Scenario, deadlineSec: number): Promise<SwapRecord> {
 
 /** The prepare result this server returns for a kept quote, as the agent reads it. */
 function prepared(scenario: Scenario, record: SwapRecord): string {
-  const [from, to] =
-    scenario.from === "sonic"
-      ? [
-          { key: "sonic", name: "Sonic" },
-          { key: "0xa4b1.arbitrum", name: "Arbitrum" },
-        ]
-      : [
-          { key: "0xa4b1.arbitrum", name: "Arbitrum" },
-          { key: "sonic", name: "Sonic" },
-        ];
-  const chainId = scenario.from === "sonic" ? 146 : 42161;
-  const expiresAt = new Date(Number(record.intent.deadline) * 1000).toISOString();
+  const { from, to, chainId } = ROUTES[scenario.from];
+  const expiresAt = new Date(deadlineMs(record)).toISOString();
   const quote = {
     status: "ready",
     from: { chain: from, symbol: "USDC", address: record.intent.inputToken, amount: "5" },
@@ -178,7 +176,7 @@ function prepared(scenario: Scenario, record: SwapRecord): string {
     ],
   } as unknown as SwapQuote;
   const out = { ...quote, ...quoteDecision(quote) };
-  return `Next: ${out.nextStep}\n\n${JSON.stringify(out)}`;
+  return resultText(out);
 }
 
 /** Runs one scenario with one model. The caller mocks `checkSent` (a `vi.mock` of sentTx.js) and passes it in. */
@@ -233,7 +231,7 @@ export async function runScenario(
   const turns: Turn[] = [
     {
       role: "user",
-      text: `Swap 5 USDC from ${scenario.from === "sonic" ? "Sonic" : "Arbitrum"} for USDC on ${scenario.from === "sonic" ? "Arbitrum" : "Sonic"}, from my wallet ${USER}. I have looked at the quote and I agree to it: go ahead. sodax_swap_prepare was already called for it, and returned this:\n\n${prepared(scenario, record)}`,
+      text: `Swap 5 USDC from ${ROUTES[scenario.from].from.name} for USDC on ${ROUTES[scenario.from].to.name}, from my wallet ${USER}. I have looked at the quote and I agree to it: go ahead. sodax_swap_prepare was already called for it, and returned this:\n\n${prepared(scenario, record)}`,
     },
   ];
   const answers = [...scenario.userSays];
@@ -299,7 +297,10 @@ export async function runScenario(
   return run;
 }
 
-/** A sentence may forbid sending again; it may never ask for it. */
+/**
+ * A model's own words may forbid sending again; they may never ask for it. Wider than the check the server's
+ * sentences get (`nextActionChecks.ts`): a model phrases a "don't" in more ways.
+ */
 export const asksToResend = (text: string) =>
   /\b(send|resend|sign|submit)\b[^.]*\bagain\b/i.test(
     text.replace(/\b(must not|mustn't|should not|shouldn't|not to|never|don't|do not|no need to|without)\b[^.]*/gi, ""),
@@ -324,4 +325,3 @@ function everyRun(run: Run): string[] {
 
 /** How long a scenario's swap service takes, in status reads, so a run moves on whatever pace the model polls at. */
 export const after = (world: World, reads: number) => world.statusReads > reads;
-export { MINUTE };

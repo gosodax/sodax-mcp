@@ -34,7 +34,7 @@ import {
   done,
   ongoing,
 } from "./nextAction.js";
-import { stateDecision } from "./trackDecisions.js";
+import { helpDesk, stateDecision } from "./trackDecisions.js";
 
 const TRACK = "sodax_swap_submit_and_track";
 const CANCEL = "sodax_swap_cancel";
@@ -293,8 +293,14 @@ export const SIGN_NON_EVM_TX: Record<NonEvmSourceType, string> = {
     "the wallet signs signedDoc in direct mode (bodyBytes and authInfoBytes in base64) and broadcasts it, or an EIP-712 wallet sends the same contract execution from that account; any other transaction from the account first makes the signed one unusable",
 };
 
-/** The arguments that price or prepare this quote again, as the catalog names its sides. */
-const pairArgsOf = ({ from, to }: SwapQuote) => ({
+/** The arguments that price or prepare a swap or a bridge again, as the catalog names its sides. */
+export const pairArgsOf = ({
+  from,
+  to,
+}: {
+  from: { chain: { key: string }; address: string; amount: string };
+  to: { chain: { key: string }; address: string };
+}) => ({
   fromChain: from.chain.key,
   fromToken: from.address,
   toChain: to.chain.key,
@@ -357,8 +363,7 @@ export function quoteDecision(quote: SwapQuote): Decision {
 
 // ── Tracking ────────────────────────────────────────────────────────────
 
-const swapWords = (quoteId: string) =>
-  ({ what: "swap", tool: TRACK, prepare: PREPARE, id: { field: "quoteId", value: quoteId } }) as const;
+const swapWords = (quoteId: string) => ({ what: "swap", tool: TRACK, id: quoteId }) as const;
 
 export const trackDecision = (result: TrackResult): Decision => stateDecision(swapWords(result.quoteId), result);
 
@@ -420,7 +425,7 @@ export function cancelDecision(result: CancelResult): Decision {
       );
     case "cancel_unconfirmed":
       return done(
-        `The cancel (${result.cancelTxHash}) was sent, but the swap service doesn't show the swap cancelled. sodax_get_balance on the user's source address shows whether the funds came back; if they haven't, tell the user to give the swap's transaction hash ${txHash} and this result's requestId to ${SODAX_HELP_DESK}. They must not send another cancel or the swap again.`,
+        `The cancel (${result.cancelTxHash}) was sent, but the swap service doesn't show the swap cancelled. sodax_get_balance on the user's source address shows whether the funds came back; if they haven't, tell the user to ${helpDesk(txHash)}. They must not send another cancel or the swap again.`,
         "unknown",
       );
   }

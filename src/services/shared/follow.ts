@@ -8,6 +8,7 @@
  */
 
 import { callerKeyHash } from "../requestContext.js";
+import { readWhileWaiting } from "../trackWait.js";
 import { TtlCache } from "../ttlCache.js";
 import { alertOperator } from "./alerts.js";
 import { ActionError, type Product } from "./errors.js";
@@ -32,6 +33,7 @@ export interface Followed<T extends StoredRecord, Row> {
   submit(sent: Sent<T>): Promise<void>;
   /** A way on after submit-tx refused the transaction for good, if the product has one. */
   refused?(sent: Sent<T>, now: number): Promise<FollowState | undefined>;
+  /** The state the row says; it may ask the service one thing more (a filled swap's arrival). */
   toState(sent: Sent<T>, row: Row, now: number): FollowState | Promise<FollowState>;
   /** Epoch ms past which one still waiting is a person's to look at. */
   waitUntil(record: T, trackedSince: number): number;
@@ -44,9 +46,36 @@ const UNSEEN_MS = 2 * 60 * 1000;
 // rate-limited per caller. Only a saving: the backend dedupes a repeat.
 const submitted = new TtlCache(60 * 1000, 10_000);
 
+// When this server first found a transaction unknown to its node. Kept here, not on the record: it is a fact of the
+// hash the caller gave, which may be a wrong one, and losing it at a restart only waits two minutes more.
+const unseenSince = new TtlCache(60 * 60 * 1000, 10_000);
+// One check per caller, record and transaction at a time: submit-tx is rate-limited per caller.
+const inFlight = new Map<string, Promise<unknown>>();
+
 /** Test only. */
 export function clearSubmitMemo(): void {
   submitted.clear();
+  unseenSince.clear();
+}
+
+/** `run`, shared by the calls that ask for the same `key` while it runs. */
+export function once<T>(key: unknown[], run: () => Promise<T>): Promise<T> {
+  const id = JSON.stringify([callerKeyHash(), ...key]);
+  let pending = inFlight.get(id) as Promise<T> | undefined;
+  if (!pending) {
+    pending = run().finally(() => inFlight.delete(id));
+    inFlight.set(id, pending);
+  }
+  return pending;
+}
+
+/** A track read, repeated every few seconds while what it follows waits and hasn't moved on (`readWhileWaiting`). */
+export function followWaiting<T extends FollowState>(read: () => Promise<T>): Promise<T> {
+  return readWhileWaiting(
+    read,
+    state => isWaiting(state),
+    state => `${state.status}:${"stage" in state ? state.stage : "reason" in state ? state.reason : ""}`,
+  );
 }
 
 /**
@@ -106,7 +135,9 @@ export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, 
   if (onChain === "not_mined")
     return bounded({ status: "pending", reason: "not_mined", retryAfterSec: RETRY_AFTER_SEC });
   if (onChain === "unseen") {
-    if (now - since < UNSEEN_MS) return { status: "pending", reason: "not_mined", retryAfterSec: RETRY_AFTER_SEC };
+    const first = unseenSince.get<number>(memo) ?? now;
+    unseenSince.set(memo, first);
+    if (now - first < UNSEEN_MS) return { status: "pending", reason: "not_mined", retryAfterSec: RETRY_AFTER_SEC };
     throw wrongTx(product, source.chain.name, "unseen");
   }
   if (onChain !== "ok") throw wrongTx(product, source.chain.name, onChain);

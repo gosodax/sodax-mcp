@@ -109,6 +109,14 @@ describe("follow", () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it("counts those two minutes per hash: a corrected hash gets its own", async () => {
+    vi.mocked(checkSent).mockResolvedValue("unseen");
+    await run();
+    vi.setSystemTime(NOW + 3 * MINUTE);
+    await expect(run()).rejects.toMatchObject({ code: "INVALID_TX_HASH" });
+    expect(await run(`0x${"b".repeat(64)}`)).toMatchObject({ status: "pending", reason: "not_mined" });
+  });
+
   it.each(["reverted", "no_log"] as const)("refuses a %s transaction before any submit", async sent => {
     vi.mocked(checkSent).mockResolvedValue(sent);
     const error = await refusal(run());

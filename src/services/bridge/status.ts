@@ -1,10 +1,9 @@
-/** A bridge's state from the record kept at prepare and the bridge service's row for its transaction. Pure. */
+/** A bridge's state from the bridge service's row for its transaction. Pure. */
 
 import { type FollowState, RETRY_AFTER_SEC } from "../shared/states.js";
 import type { BridgeTxStatus } from "./bridgeApi.js";
-import type { BridgeRecord } from "./records.js";
 
-export function bridgeState(_record: BridgeRecord, row: BridgeTxStatus): FollowState {
+export function bridgeState(row: BridgeTxStatus): FollowState {
   // Given up on, whatever step it stopped at: its operators were paged.
   if (row.abandonedAt) return { status: "needs_support", reason: "abandoned", alerted: false };
   const hubTxHash = row.result?.dstIntentTxHash;

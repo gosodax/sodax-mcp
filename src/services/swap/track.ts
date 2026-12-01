@@ -5,19 +5,14 @@
  */
 
 import { logger } from "../logger.js";
-import { callerKeyHash } from "../requestContext.js";
 import { sourceTxHash } from "../shared/chain.js";
-import { ActionError } from "../shared/errors.js";
-import { type Followed, type Sent, follow } from "../shared/follow.js";
+import { type Followed, type Sent, follow, followWaiting, once } from "../shared/follow.js";
 import { toChain } from "../shared/resolver.js";
-import { pinnedSourceOf } from "../shared/sources/index.js";
-import type { Source } from "../shared/sources/types.js";
-import { type FollowState, RETRY_AFTER_SEC, isWaiting } from "../shared/states.js";
+import { type FollowState, RETRY_AFTER_SEC } from "../shared/states.js";
 import { intentChainId, intentHash } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
-import { readWhileWaiting } from "../trackWait.js";
-import { type SwapRecord, swapRecords } from "./records.js";
-import { SWAP_GRACE_MS, deadlineMs, swapState } from "./status.js";
+import { type SwapRecord, sourceOf, swapRecord, swapRecords } from "./records.js";
+import { deadlineMs, followedUntil, swapState } from "./status.js";
 import { type SubmitTxStatus, getSolvedPacket, getSubmitTxStatus, relaySpokeTx, submitTx } from "./swapsApi.js";
 
 export interface SwapRef {
@@ -34,24 +29,6 @@ export interface SwapRef {
 export type TrackResult = SwapRef & FollowState;
 
 export type TrackInput = { txHash: string; quoteId: string };
-
-/** The caller's record, or the answer for one that isn't here or isn't theirs. */
-export async function swapRecord(quoteId: string): Promise<SwapRecord | undefined> {
-  const record = await swapRecords.get(quoteId);
-  if (record === "key_mismatch") {
-    throw new ActionError("QUOTE_KEY_MISMATCH", "That quote was made with another SODAX API key.");
-  }
-  return record;
-}
-
-/** A quote's source chain, from the SDK's config: its deposit may be on chain whatever the live catalog says now. */
-export function sourceOf(record: Pick<SwapRecord, "srcChainKey">): Source {
-  const chain = toChain(record.srcChainKey);
-  const source = pinnedSourceOf(chain.key);
-  if (!source)
-    throw new ActionError("INTERNAL", "A kept quote names a chain no swap starts from.", { retryable: false });
-  return { ...source, chain };
-}
 
 /**
  * Past its deadline a deposit the swap service refused is relayed to the hub all the same: the intent that creates
@@ -88,57 +65,39 @@ const SWAP: Followed<SwapRecord, SubmitTxStatus> = {
     );
   },
   refused: refundExpired,
-  toState: ({ record }, row, now) => swapState(record, row, now),
-  waitUntil: record => deadlineMs(record) + SWAP_GRACE_MS,
+  toState: ({ record }, row, now) => arrival(record, swapState(record, row, now), now),
+  waitUntil: followedUntil,
 };
 
 /**
  * A filled swap to another chain than the hub: whether the relay has delivered it there, asked of the swap service.
  * Anything but a delivered packet to that chain leaves it on its way, to be asked again while the swap is followed.
  */
-async function arrival(record: SwapRecord, state: FollowState): Promise<FollowState> {
-  if (state.status !== "delivered" || state.arrival === "confirmed") return state;
-  const packet = state.fillTxHash ? await getSolvedPacket(state.fillTxHash).catch(() => undefined) : undefined;
+async function arrival(record: SwapRecord, state: FollowState, now: number): Promise<FollowState> {
+  if (state.status !== "delivered" || state.arrival === "confirmed" || !state.fillTxHash) return state;
+  const packet = await getSolvedPacket(state.fillTxHash).catch(() => undefined);
   if (packet && String(packet.dstChainId) === intentChainId(record.dstChainKey)) {
     return { ...state, arrival: "confirmed", dstTxHash: packet.dstTxHash };
   }
-  const followed = state.fillTxHash !== undefined && Date.now() < SWAP.waitUntil(record, 0);
-  return followed ? { ...state, retryAfterSec: RETRY_AFTER_SEC } : state;
+  return now < followedUntil(record) ? { ...state, retryAfterSec: RETRY_AFTER_SEC } : state;
 }
 
-// One check per caller, quote and tx at a time: submit-tx is rate-limited per caller.
-const inFlight = new Map<string, Promise<TrackResult>>();
-
-/** `trackSwap`, repeated every few seconds while the swap waits (`readWhileWaiting`). */
-export function trackSwapWaiting(input: TrackInput): Promise<TrackResult> {
-  return readWhileWaiting(
-    () => trackSwap(input),
-    result => isWaiting(result),
-    result => `${result.status}:${"stage" in result ? result.stage : "reason" in result ? result.reason : ""}`,
-  );
-}
+/** `trackSwap`, repeated every few seconds while the swap waits. */
+export const trackSwapWaiting = (input: TrackInput): Promise<TrackResult> => followWaiting(() => trackSwap(input));
 
 export async function trackSwap({ txHash: named, quoteId }: TrackInput): Promise<TrackResult> {
   const record = await swapRecord(quoteId);
   if (!record) return { txHash: named.trim(), quoteId, status: "not_found" };
   const source = sourceOf(record);
   const txHash = sourceTxHash(source, named, "swap");
-  const key = JSON.stringify([callerKeyHash(), quoteId, txHash]);
-  let pending = inFlight.get(key);
-  if (!pending) {
-    const base: SwapRef = {
-      txHash,
-      quoteId,
-      chain: source.chain,
-      intentHash: intentHash(record.intent),
-      minimumReceived: record.minimumReceived,
-      toChain: toChain(record.dstChainKey),
-    };
-    pending = follow(SWAP, { record, source, txHash })
-      .then(state => arrival(record, state))
-      .then(state => ({ ...base, ...state }))
-      .finally(() => inFlight.delete(key));
-    inFlight.set(key, pending);
-  }
-  return pending;
+  const base: SwapRef = {
+    txHash,
+    quoteId,
+    chain: source.chain,
+    intentHash: intentHash(record.intent),
+    minimumReceived: record.minimumReceived,
+    toChain: toChain(record.dstChainKey),
+  };
+  const state = await once([quoteId, txHash], () => follow(SWAP, { record, source, txHash }));
+  return { ...base, ...state };
 }

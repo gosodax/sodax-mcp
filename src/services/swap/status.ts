@@ -31,40 +31,46 @@ export function whyNotCancellable(row: SubmitTxStatus | null): NotCancellable | 
   return row.result?.dstIntentTxHash ? undefined : "not_on_hub_yet";
 }
 
-/** A cancel the user sent that the row doesn't show yet: waited for, then a person's. */
-function cancelSent(record: SwapRecord, now: number): FollowState {
-  return now - (record.cancelSentAt ?? 0) < CANCEL_WAIT_MS
-    ? { status: "in_progress", stage: "cancelling", retryAfterSec: RETRY_AFTER_SEC }
-    : { status: "needs_support", reason: "cancel_unconfirmed", alerted: false };
-}
+/** Whether a sent cancel is still worth waiting for: past it, a person looks. */
+export const cancelWaited = (record: Pick<SwapRecord, "cancelSentAt">, now: number) =>
+  now - (record.cancelSentAt ?? 0) < CANCEL_WAIT_MS;
 
+/** Until when a swap is followed (epoch ms): its refund starts within the grace past its deadline. */
+export const followedUntil = (record: Pick<SwapRecord, "intent">) => deadlineMs(record) + SWAP_GRACE_MS;
+
+/**
+ * The row's own end comes first, whatever was sent since: filled, cancelled, or being refunded. Then a cancel the user
+ * sent, which no other state may hide: it is waited for, then a person's, and never offered again.
+ */
 export function swapState(record: SwapRecord, row: SubmitTxStatus, now: number): FollowState {
   const hubTxHash = row.result?.dstIntentTxHash;
-  const fill = row.result?.fillTxHash;
+  if (row.status === "solved") {
+    // The fill is on the hub: to another chain the tokens travel one more hop, confirmed apart (`track.ts`).
+    const arrival = isHubChain(record.dstChainKey) ? "confirmed" : "final_hop";
+    const fill = row.result?.fillTxHash;
+    const fillTxHash = fill && EVM_TX_HASH_PATTERN.test(fill) ? fill : undefined;
+    return {
+      status: "delivered",
+      arrival,
+      ...(hubTxHash && { hubTxHash }),
+      ...(fillTxHash && { fillTxHash }),
+      ...(arrival === "confirmed" && fillTxHash && { dstTxHash: fillTxHash }),
+    };
+  }
+  if (row.intentCancelled) return { status: "failed", funds: "returned" };
+  if (row.relayedForRefundAt) return { status: "failed", funds: "returning" };
+  if (record.cancelTxHash) {
+    return cancelWaited(record, now)
+      ? { status: "in_progress", stage: "cancelling", retryAfterSec: RETRY_AFTER_SEC }
+      : { status: "needs_support", reason: "cancel_unconfirmed", alerted: false };
+  }
   switch (row.status) {
-    case "solved": {
-      // The fill is on the hub: to another chain the tokens travel one more hop, confirmed apart (`track.ts`).
-      const arrival = isHubChain(record.dstChainKey) ? "confirmed" : "final_hop";
-      const fillTxHash = fill && EVM_TX_HASH_PATTERN.test(fill) ? fill : undefined;
-      return {
-        status: "delivered",
-        arrival,
-        ...(hubTxHash && { hubTxHash }),
-        ...(fillTxHash && { fillTxHash }),
-        ...(arrival === "confirmed" && fillTxHash && { dstTxHash: fillTxHash }),
-      };
-    }
     case "failed":
-      if (row.intentCancelled) return { status: "failed", funds: "returned" };
-      if (row.relayedForRefundAt) return { status: "failed", funds: "returning" };
-      if (record.cancelTxHash) return cancelSent(record, now);
       if (whyNotCancellable(row) === undefined) return { status: "failed", funds: "cancel_to_recover" };
       return { status: "needs_support", reason: row.abandonedAt ? "abandoned" : "failed", alerted: false };
     case "pending":
-      if (record.cancelTxHash) return cancelSent(record, now);
       return { status: "pending", reason: "queued", retryAfterSec: RETRY_AFTER_SEC };
     default:
-      if (record.cancelTxHash) return cancelSent(record, now);
       // A status added upstream is waited on like a step: the wait's bound ends it.
       return {
         status: "in_progress",
