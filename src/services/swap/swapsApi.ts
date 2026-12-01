@@ -70,6 +70,8 @@ const submitTxStatusSchema = z.object({
       .object({
         dstIntentTxHash: z.string().regex(EVM_TX_HASH_PATTERN).optional().catch(undefined),
         fillTxHash: z.string().regex(FILL_TX_HASH).optional().catch(undefined),
+        // The intent the service followed for this transaction, once it knows it.
+        intent_hash: z.string().regex(EVM_TX_HASH_PATTERN).optional().catch(undefined),
       })
       .optional(),
   }),

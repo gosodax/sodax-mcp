@@ -6,6 +6,7 @@ import { ActionError } from "../shared/errors.js";
 import { clearSubmitMemo } from "../shared/follow.js";
 import { MemoryRecordBackend } from "../shared/recordStore.js";
 import { checkSent } from "../shared/sentTx.js";
+import { intentHash } from "../sodax.js";
 import { initSodax } from "../sodax.js";
 import { type SwapRecord, swapRecords } from "./records.js";
 import { SWAP_GRACE_MS, SWAP_KEEP_MS } from "./status.js";
@@ -216,6 +217,30 @@ describe("trackSwap", () => {
     expect(await track(id)).toMatchObject({ status: "in_progress" });
     vi.setSystemTime(DEADLINE + SWAP_GRACE_MS);
     expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: false });
+  });
+
+  it("refuses a transaction the swap service followed for another intent, and one it followed for this one passes", async () => {
+    const { id } = await prepare();
+    const other = { status: "solved", result: { dstIntentTxHash: HUB_TX, intent_hash: `0x${"e".repeat(64)}` } };
+    vi.mocked(getSubmitTxStatus).mockResolvedValue(other);
+    await expect(track(id)).rejects.toMatchObject({
+      code: "INVALID_TX_HASH",
+      details: { field: "txHash", reason: "other_swap" },
+    });
+    const own = { status: "relayed", result: { dstIntentTxHash: HUB_TX, intent_hash: intentHash(FROM_SPOKE.intent) } };
+    vi.mocked(getSubmitTxStatus).mockResolvedValue(own);
+    expect(await track(id)).toMatchObject({ status: "in_progress", stage: "relayed" });
+  });
+
+  it("waits out a cancel sent late in the grace, rather than call the swap stalled", async () => {
+    const kept = await prepare();
+    vi.setSystemTime(DEADLINE + SWAP_GRACE_MS - 2 * 60_000);
+    await asKey("sodax_a", () => swapRecords.cancelSent(kept, `0x${"c".repeat(64)}`));
+    vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "failed", result: { dstIntentTxHash: HUB_TX } });
+    vi.setSystemTime(DEADLINE + SWAP_GRACE_MS + 60_000);
+    expect(await track(kept.id)).toMatchObject({ status: "in_progress", stage: "cancelling" });
+    vi.setSystemTime(DEADLINE + SWAP_GRACE_MS + 9 * 60_000);
+    expect(await track(kept.id)).toMatchObject({ status: "needs_support", reason: "cancel_unconfirmed" });
   });
 
   it("answers two calls at once for one transaction with one check", async () => {

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runWithRequestContext } from "../requestContext.js";
 import { ActionError } from "../shared/errors.js";
+import { clearSubmitMemo } from "../shared/follow.js";
 import { MemoryRecordBackend } from "../shared/recordStore.js";
 import { checkSent } from "../shared/sentTx.js";
 import { initSodax } from "../sodax.js";
@@ -55,6 +56,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   swapRecords.use(new MemoryRecordBackend());
+  clearSubmitMemo();
   vi.mocked(getSubmitTxStatus).mockResolvedValue(ON_HUB);
   vi.mocked(relaySpokeTx).mockResolvedValue(true);
   vi.mocked(checkSent).mockResolvedValue("ok");
@@ -141,6 +143,30 @@ describe("cancelSwap", () => {
       await cancel(id, CANCEL_TX);
       vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "solved" });
       expect(await cancel(id)).toMatchObject({ status: "not_cancellable", reason: "solved" });
+    });
+
+    it("refuses the swap's own transaction as its cancel, and keeps nothing", async () => {
+      const { id } = await prepare();
+      await expect(cancel(id, TX)).rejects.toMatchObject({
+        code: "INVALID_TX_HASH",
+        details: { field: "cancelTxHash", reason: "swap_tx" },
+      });
+      expect(checkSent).not.toHaveBeenCalled();
+      expect(relaySpokeTx).not.toHaveBeenCalled();
+      // Nothing was kept: the cancel's own hash is still taken.
+      expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
+    });
+
+    it("asks for the cancel's hash again once its node hasn't known it for two minutes", async () => {
+      const { id } = await prepare();
+      vi.mocked(checkSent).mockResolvedValue("unseen");
+      expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling" });
+      vi.setSystemTime(NOW + 2 * 60_000);
+      await expect(cancel(id, CANCEL_TX)).rejects.toMatchObject({
+        code: "INVALID_TX_HASH",
+        details: { field: "cancelTxHash", reason: "unseen" },
+      });
+      expect(relaySpokeTx).not.toHaveBeenCalled();
     });
 
     it.each(["not_mined", "unseen"] as const)("waits for a cancel that is %s, keeping nothing yet", async sent => {

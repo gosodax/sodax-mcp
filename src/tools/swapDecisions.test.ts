@@ -207,6 +207,32 @@ describe("resolveDecision", () => {
 });
 
 describe("errorDecision", () => {
+  it("builds another cancel after one that reverted, instead of asking for a hash that cancelled nothing", () => {
+    const reverted = new ActionError("INVALID_TX_HASH", "That cancel failed on Arbitrum.", {
+      nextStep: "Nothing was cancelled, only gas was spent: call sodax_swap_cancel again without cancelTxHash.",
+      details: { field: "cancelTxHash", reason: "reverted" },
+    });
+    const args = { txHash: TX, quoteId: QUOTE_ID, cancelTxHash: `0x${"c".repeat(64)}` };
+    const decision = errorDecision(reverted, { tool: "sodax_swap_cancel", args });
+    expect(decision).toMatchObject({
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: QUOTE_ID } },
+    });
+    expect(decision.nextAction).not.toHaveProperty("args.cancelTxHash");
+  });
+
+  it("lets the user prepare again after a swap transaction that reverted, and says no word of not sending", () => {
+    const reverted = new ActionError("INVALID_TX_HASH", "That transaction failed on Arbitrum.", {
+      nextStep: "If it is the swap's transaction, nothing left the wallet but gas: the user can prepare a new swap.",
+      details: { field: "txHash", reason: "reverted" },
+    });
+    const { nextStep } = errorDecision(reverted, {
+      tool: "sodax_swap_submit_and_track",
+      args: { txHash: TX, quoteId: QUOTE_ID },
+    });
+    expect(nextStep).not.toContain("must not send");
+  });
+
   const option = { label: "Arbitrum", args: { fromChain: ARBITRUM.key } };
   const PRICE_ARGS = TOOL_ARGS.sodax_swap_price;
 

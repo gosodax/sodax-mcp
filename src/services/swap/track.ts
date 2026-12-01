@@ -4,8 +4,10 @@
  * (`follow.ts`). Never blocks for long, and a repeat never does harm.
  */
 
+import { sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import { sourceTxHash } from "../shared/chain.js";
+import { ActionError } from "../shared/errors.js";
 import { type Followed, type Sent, follow, followWaiting, once } from "../shared/follow.js";
 import { toChain } from "../shared/resolver.js";
 import { type FollowState, RETRY_AFTER_SEC } from "../shared/states.js";
@@ -47,6 +49,14 @@ async function refundExpired(
   return { status: "failed", funds: "returning" };
 }
 
+/** A transaction the swap service followed for another intent than this quote's: the right hash or quoteId is asked for. */
+const otherSwap = (chain: string) =>
+  new ActionError("INVALID_TX_HASH", `That transaction on ${chain} is another swap's, not this quote's.`, {
+    nextStep:
+      "Ask the user for the hash of the swap transaction their wallet sent for this quote, and call again with it. If it is the right transaction, it was sent for another quoteId: track it with that one. The user must not send the swap again.",
+    details: { field: "txHash", reason: "other_swap" },
+  });
+
 const SWAP: Followed<SwapRecord, SubmitTxStatus> = {
   product: "swap",
   records: swapRecords,
@@ -65,7 +75,13 @@ const SWAP: Followed<SwapRecord, SubmitTxStatus> = {
     );
   },
   refused: refundExpired,
-  toState: ({ record }, row, now) => arrival(record, swapState(record, row, now), now),
+  toState({ record, source }, row, now) {
+    // The service keys a swap on its transaction alone. One that it followed for another intent is another swap's:
+    // an older one from the wallet's history, or this user's for another quote.
+    const followed = row.result?.intent_hash;
+    if (followed && !same(followed, intentHash(record.intent))) throw otherSwap(source.chain.name);
+    return arrival(record, swapState(record, row, now), now);
+  },
   waitUntil: followedUntil,
 };
 

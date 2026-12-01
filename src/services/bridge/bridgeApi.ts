@@ -56,6 +56,9 @@ const submitSchema = accepting<BridgeSubmitTxResponseV2>()(
 
 // Only what tracking acts on: `userMessage` and `failureReason` are upstream text and stay out. A hash that doesn't
 // look like one is dropped, not passed on.
+// A transaction hash as any chain spells it: never free text.
+const DELIVERY_TX_HASH = /^[A-Za-z0-9:_-]{1,128}$/;
+
 const statusSchema = accepting<BridgeSubmitTxStatusResponseV2>()(
   z.object({
     success: z.boolean(),
@@ -63,10 +66,9 @@ const statusSchema = accepting<BridgeSubmitTxStatusResponseV2>()(
       status: z.string().max(64),
       failedAtStep: z.string().max(64).optional(),
       abandonedAt: z.string().max(64).optional(),
-      // The hub tx from a spoke, read only then (from Sonic the user's own tx is the hub tx).
-      result: z
-        .object({ dstIntentTxHash: z.string().regex(EVM_TX_HASH_PATTERN).optional().catch(undefined) })
-        .optional(),
+      // Where the relay delivered the transaction: the hub tx from a spoke, the destination chain's own from Sonic,
+      // in that chain's spelling (base58 on Solana, a txid without 0x on Bitcoin).
+      result: z.object({ dstIntentTxHash: z.string().regex(DELIVERY_TX_HASH).optional().catch(undefined) }).optional(),
     }),
   }),
 );

@@ -45,7 +45,7 @@ const BRIDGE: Followed<BridgeRecord, BridgeTxStatus> = {
       "Submitted a bridge deposit",
     );
   },
-  toState: (_sent, row) => bridgeState(row),
+  toState: ({ record }, row) => bridgeState(record, row),
   waitUntil: (_record, trackedSince) => trackedSince + BRIDGE_WAIT_MS,
 };
 

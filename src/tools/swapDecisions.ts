@@ -53,7 +53,10 @@ const giveUp = (what: "swap" | "bridge") =>
 const afterSendAdvice = (tool: string, sent: string, failure: ActionError, seconds: number, what: "swap" | "bridge") =>
   failure.retryable
     ? `Call ${tool} again in ${seconds} seconds with the same arguments, and don't send the ${sent} again meanwhile. If it keeps failing, stop: ${giveUp(what)}`
-    : `${nextStepOf(failure, what)} The user must not send the ${what} again.`;
+    : // A transaction that reverted moved nothing: its advice says what the user may do next, a new one included.
+      failure.details?.reason === "reverted"
+      ? nextStepOf(failure, what)
+      : `${nextStepOf(failure, what)} The user must not send the ${what} again.`;
 
 /**
  * A hand-off's sentence for a failure that still carries its code's default advice: that advice is written for the
@@ -495,6 +498,11 @@ export function errorDecision(failure: ActionError, { tool, args }: FailureConte
     case "RESTRICTED_TOKEN":
       return pick();
     case "INVALID_TX_HASH": {
+      // A cancel that reverted cancelled nothing: the same call without its hash builds another.
+      if (field === "cancelTxHash" && failure.details?.reason === "reverted") {
+        const { cancelTxHash: _reverted, ...swap } = kept;
+        return ongoing(advice, callTool(CANCEL, swap));
+      }
       const format = failure.details?.format;
       return field ? askFor([{ name: field, ...(typeof format === "string" && { format }) }]) : stuck();
     }

@@ -58,6 +58,17 @@ export function clearSubmitMemo(): void {
   unseenSince.clear();
 }
 
+/**
+ * Whether a transaction its node doesn't know is still worth waiting for: for `UNSEEN_MS` from the first time this
+ * server found it unknown. Past that the hash is most likely wrong, and is asked for again.
+ */
+export function stillAwaited(source: Source, txHash: string, now: number): boolean {
+  const key = `${callerKeyHash()}:${source.chain.key}:${txHash}`;
+  const first = unseenSince.get<number>(key) ?? now;
+  unseenSince.set(key, first);
+  return now - first < UNSEEN_MS;
+}
+
 /** `run`, shared by the calls that ask for the same `key` while it runs. */
 export function once<T>(key: unknown[], run: () => Promise<T>): Promise<T> {
   const id = JSON.stringify([callerKeyHash(), ...key]);
@@ -122,7 +133,8 @@ export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, 
   });
   const now = Date.now();
   const bounded = (state: FollowState): FollowState =>
-    isWaiting(state) && now >= of.waitUntil(record, since)
+    // A cancel on its way is bounded by its own wait (the product's `toState`), not by the swap's.
+    isWaiting(state) && !("stage" in state && state.stage === "cancelling") && now >= of.waitUntil(record, since)
       ? { status: "needs_support", reason: "stalled", alerted: false }
       : state;
   if (row) return bounded(await of.toState(sent, row, now));
@@ -135,9 +147,8 @@ export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, 
   if (onChain === "not_mined")
     return bounded({ status: "pending", reason: "not_mined", retryAfterSec: RETRY_AFTER_SEC });
   if (onChain === "unseen") {
-    const first = unseenSince.get<number>(memo) ?? now;
-    unseenSince.set(memo, first);
-    if (now - first < UNSEEN_MS) return { status: "pending", reason: "not_mined", retryAfterSec: RETRY_AFTER_SEC };
+    if (stillAwaited(source, txHash, now))
+      return { status: "pending", reason: "not_mined", retryAfterSec: RETRY_AFTER_SEC };
     throw wrongTx(product, source.chain.name, "unseen");
   }
   if (onChain !== "ok") throw wrongTx(product, source.chain.name, onChain);

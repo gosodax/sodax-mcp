@@ -7,6 +7,7 @@
 
 import { sourceTxHash } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
+import { stillAwaited } from "../shared/follow.js";
 import { checkSent } from "../shared/sentTx.js";
 import type { CancelStep, Source } from "../shared/sources/types.js";
 import { RETRY_AFTER_SEC } from "../shared/states.js";
@@ -32,16 +33,26 @@ export type CancelResult = { txHash: string; quoteId: string; chain?: ChainInfo;
 export type CancelInput = { txHash: string; quoteId: string; cancelTxHash?: string };
 
 /** A sent cancel that isn't one the relay or the hub would act on: the right hash is asked for. */
-function wrongCancel(chain: string, reason: "reverted" | "no_log"): ActionError {
-  const message =
-    reason === "reverted" ? `That cancel failed on ${chain}.` : `That transaction on ${chain} isn't a SODAX cancel.`;
-  return new ActionError("INVALID_TX_HASH", message, {
-    nextStep:
-      reason === "reverted"
-        ? "Nothing was cancelled, only gas was spent: call sodax_swap_cancel again without cancelTxHash for a new cancel to send."
-        : "Ask the user for the hash of the cancel transaction their wallet sent, and call again with it as cancelTxHash.",
-    details: { field: "cancelTxHash", reason },
-  });
+function wrongCancel(chain: string, reason: "reverted" | "no_log" | "unseen" | "swap_tx"): ActionError {
+  const [message, nextStep] = {
+    reverted: [
+      `That cancel failed on ${chain}.`,
+      "Nothing was cancelled, only gas was spent: call sodax_swap_cancel again without cancelTxHash for a new cancel to send.",
+    ],
+    no_log: [
+      `That transaction on ${chain} isn't a SODAX cancel.`,
+      "Ask the user for the hash of the cancel transaction their wallet sent, and call again with it as cancelTxHash.",
+    ],
+    unseen: [
+      `${chain}'s node doesn't have that cancel transaction.`,
+      "Check that it is the cancel's transaction hash: ask the user for the hash of the cancel their wallet sent, and call again with it as cancelTxHash. If the wallet shows it was never sent, call sodax_swap_cancel again without cancelTxHash for a cancel to send.",
+    ],
+    swap_tx: [
+      "That is the swap's own transaction, not its cancel.",
+      "Ask the user for the hash of the cancel transaction their wallet sent, and call again with it as cancelTxHash.",
+    ],
+  }[reason];
+  return new ActionError("INVALID_TX_HASH", message, { nextStep, details: { field: "cancelTxHash", reason } });
 }
 
 /** What the swap service says of a swap whose cancel was sent: the row's own end first, as track reads it. */
@@ -61,7 +72,12 @@ function afterCancel(record: SwapRecord, row: SubmitTxStatus | null, now: number
  */
 async function takeCancel(record: SwapRecord, source: Source, cancelTxHash: string): Promise<SwapRecord | "waiting"> {
   const sent = await checkSent(source, cancelTxHash, "cancel");
-  if (sent === "not_mined" || sent === "unseen") return "waiting";
+  if (sent === "not_mined") return "waiting";
+  // A hash its node doesn't know is waited for as a swap's is, then asked for again: it may never have been sent.
+  if (sent === "unseen") {
+    if (stillAwaited(source, cancelTxHash, Date.now())) return "waiting";
+    throw wrongCancel(source.chain.name, "unseen");
+  }
   if (sent !== "ok") throw wrongCancel(source.chain.name, sent);
   // On the hub the cancel ran where the intent is; from a spoke the relay carries it there.
   if (source.kind === "spoke") {
@@ -87,6 +103,8 @@ export async function cancelSwap(input: CancelInput): Promise<CancelResult> {
   let record = found;
   if (input.cancelTxHash && !found.cancelTxHash) {
     const cancelTxHash = sourceTxHash(source, input.cancelTxHash, "swap", "cancelTxHash");
+    // The swap's own transaction passes every check a cancel gets on a spoke: it too sent a message to the hub.
+    if (cancelTxHash === txHash) throw wrongCancel(source.chain.name, "swap_tx");
     const taken = await takeCancel(found, source, cancelTxHash);
     if (taken === "waiting") return { ...base, status: "cancelling", cancelTxHash, retryAfterSec: RETRY_AFTER_SEC };
     record = taken;
