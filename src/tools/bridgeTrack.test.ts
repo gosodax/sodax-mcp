@@ -334,13 +334,43 @@ describe("sodax_bridge_submit_and_track", () => {
     },
   );
 
-  it("refuses a tx that deposits to another hub wallet, asking for the right hash", async () => {
+  it("refuses the sender's deposit for another build, alerting and asking for the right hash", async () => {
+    vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    clearAlerts();
     const { bridgeId, transfer } = await prepared();
     vi.mocked(getEvmReceipt).mockResolvedValue(messageReceipt({ payload: transfer(`0x${"d".repeat(40)}`) }));
     const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
-    expect(out).toMatchObject({ status: "not_submitted", reason: "not_this_bridge" });
+    expect(out).toMatchObject({ status: "not_submitted", reason: "deposit_mismatch", alerted: true });
     expect(out.nextAction).toMatchObject({ type: "provide", fields: [{ name: "txHash" }] });
     expect(submits).toEqual([]);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ alert: "bridge_other_deposit", "tx.hash": TX }),
+      expect.any(String),
+    );
+  });
+
+  it("leaves to the operator its deposit sent from another address", async () => {
+    vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    clearAlerts();
+    const { bridgeId, kept } = await prepared();
+    const other = `0x${"9".repeat(40)}`;
+    const payload = rlpList([ARB_USDC.toLowerCase(), other, HUB_WALLET, "0x4c4b40", kept.relayData.payload]);
+    vi.mocked(getEvmReceipt).mockResolvedValue(messageReceipt({ payload }));
+    const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
+    expect(out).toMatchObject({
+      status: "not_submitted",
+      reason: "other_sender",
+      alerted: true,
+      terminal: true,
+      outcome: "held",
+    });
+    expect(out.nextAction).toMatchObject({ type: "external", reason: "help_desk" });
+    expect(submits).toEqual([]);
+    expect((await getBridge(bridgeId))?.depositTxHash).toBeUndefined();
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ alert: "bridge_other_sender", "tx.hash": TX }),
+      expect.any(String),
+    );
   });
 
   it("never takes a backend row as proof that a tx is this bridge's deposit", async () => {
@@ -349,7 +379,7 @@ describe("sodax_bridge_submit_and_track", () => {
     row = { status: "executed", result: { dstIntentTxHash: HUB_TX } };
     vi.mocked(getEvmReceipt).mockResolvedValue(messageReceipt({ payload: transfer(`0x${"d".repeat(40)}`) }));
     const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
-    expect(out).toMatchObject({ status: "not_submitted", reason: "not_this_bridge" });
+    expect(out).toMatchObject({ status: "not_submitted", reason: "deposit_mismatch" });
     expect((await getBridge(bridgeId))?.depositTxHash).toBeUndefined();
   });
 
@@ -362,6 +392,21 @@ describe("sodax_bridge_submit_and_track", () => {
     vi.mocked(getHubTx).mockResolvedValue({ from: USER, to, input: data, value: BigInt(value) + 1n });
     const track = () => call("sodax_bridge_submit_and_track", { bridgeId: kept.bridgeId, txHash: TX });
     expect(await track()).toMatchObject({ status: "not_submitted", reason: "not_this_bridge" });
+    // The build's tx sent from another address: the operator's, from the public budget.
+    vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    clearAlerts();
+    vi.mocked(getHubTx).mockResolvedValue({ from: `0x${"9".repeat(40)}`, to, input: data, value: BigInt(value) });
+    expect(await track()).toMatchObject({
+      status: "not_submitted",
+      reason: "other_sender",
+      alerted: true,
+      outcome: "unknown",
+    });
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ alert: "bridge_other_sender", "tx.hash": TX }),
+      expect.any(String),
+    );
+    expect(submits).toEqual([]);
     vi.mocked(getHubTx).mockResolvedValue({ from: USER, to, input: data, value: BigInt(value) });
     expect(await track()).toMatchObject({ status: "relaying" });
   });

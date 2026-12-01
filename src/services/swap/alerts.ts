@@ -24,6 +24,8 @@ export type AlertKind =
   | "bridge_error"
   | "unknown_bridge"
   | "bridge_used"
+  | "bridge_other_sender"
+  | "bridge_other_deposit"
   | "bridge_submitted_differently"
   | "bridge_submit_rejected"
   | "bridge_multiple_messages"
@@ -48,6 +50,8 @@ const TITLES: Record<AlertKind, string> = {
   bridge_error: "Bridge tool error: a bug, or the bridge service built something other than asked",
   unknown_bridge: "Bridge deposit without its build: find it and submit it by hand",
   bridge_used: "Second deposit for one bridge build: submit it by hand",
+  bridge_other_sender: "Bridge deposit sent from another address than its build's: relay it by hand",
+  bridge_other_deposit: "Bridge deposit tracked under another build: relay it by hand if its own isn't tracked",
   bridge_submitted_differently:
     "Bridge deposit the bridge service holds with other bridge data: check and relay it by hand",
   bridge_submit_rejected: "Checked bridge deposit refused by submit-tx: submit or relay it by hand",
@@ -76,6 +80,7 @@ const PUBLIC_KINDS: readonly AlertKind[] = [
   "unknown_quote",
   "unknown_bridge",
   "other_quote_deposit",
+  "bridge_other_deposit",
   "failed_tx_deposit",
   "bridge_failed_tx_deposit",
   "unverified_tx",

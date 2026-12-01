@@ -233,6 +233,20 @@ export function trackDecision(result: BridgeTrack): Decision {
           askHash,
         );
       }
+      if (result.reason === "deposit_mismatch") {
+        return ongoing(
+          `That transaction on ${chain.name} is a SODAX deposit from the user's address, but not this bridge's. Ask the user for the hash of this bridge's step their wallet sent, then call again with it. If repeated corrections fail, stop and ${helpDesk}; the user must not send the bridge again.`,
+          askHash,
+        );
+      }
+      if (result.reason === "other_sender") {
+        const hub = isHubChain(chain.key);
+        return final(
+          `That transaction sent this bridge from another address than its fromAddress (another account in the wallet, or a smart account), so this server can't submit it${hub ? "" : `: the tokens are held by the SODAX asset manager on ${chain.name}, not lost`}. Tell the user not to send it again, and to ${helpDesk}. Any later bridge must be prepared with the address that sends it.`,
+          external("help_desk"),
+          hub ? "unknown" : "held",
+        );
+      }
       if (result.reason === "failed_tx_deposit") {
         return final(
           `The bridge transaction failed on ${chain.name} after its deposit ran: the tokens are held by the SODAX asset manager there, not lost, and this server can't submit them. Tell the user not to send it again, and to ${helpDesk}.`,

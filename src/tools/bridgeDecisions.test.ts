@@ -37,12 +37,15 @@ const decided = (result: ToolResult) => result as unknown as Decision;
 type Refusal = Extract<BridgeTrack, { status: "not_submitted" }>["reason"];
 const REFUSALS: Record<Refusal, true> = {
   not_this_bridge: true,
+  other_sender: true,
+  deposit_mismatch: true,
   unverified: true,
   unknown_bridge: true,
   bridge_used: true,
   submitted_differently: true,
   submit_refused: true,
   multiple_messages: true,
+  failed_tx_deposit: true,
 };
 // A new service status must have at least one decision case here.
 const STATES: { [Status in TrackState["status"]]: Extract<TrackState, { status: Status }>[] } = {

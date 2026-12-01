@@ -73,6 +73,8 @@ export type BridgeTrack = BridgeRef &
         status: "not_submitted";
         reason:
           | "not_this_bridge"
+          | "other_sender"
+          | "deposit_mismatch"
           | "unverified"
           | "unknown_bridge"
           | "bridge_used"
@@ -262,12 +264,13 @@ async function checkSource(
     if (!bridge?.deposit) return unknownBridge(base, false);
     // A node behind a load balancer can serve the receipt before the tx: it's mined, so the tx comes next.
     if (tx === null) return { ...base, status: "awaiting_source", seenOnChain: true };
-    const own =
-      same(tx.from, bridge.request.srcAddress) &&
+    const built =
       same(tx.to ?? "", bridge.deposit.to) &&
       tx.value === BigInt(bridge.deposit.value) &&
       same(tx.input, bridge.deposit.data);
-    return own ? "match" : { ...base, status: "not_submitted", reason: "not_this_bridge", alerted: false };
+    if (!built) return { ...base, status: "not_submitted", reason: "not_this_bridge", alerted: false };
+    // Nothing shows the build's calldata names its sender, so any key may match it to someone's tx: the public budget.
+    return same(tx.from, bridge.request.srcAddress) ? "match" : otherDeposit(base, "other_sender", true);
   }
   const sourceTx = await readSourceTx(source, txHash, sender);
   if (!sourceTx)
@@ -293,7 +296,9 @@ async function checkSource(
     sourceTx.messages,
     depositTerms(source, { intent: { srcChain, srcAddress }, relayData: bridge.relayData }),
   );
-  if (deposit !== "match") return { ...base, status: "not_submitted", reason: "not_this_bridge", alerted: false };
+  if (deposit === "not_a_deposit")
+    return { ...base, status: "not_submitted", reason: "not_this_bridge", alerted: false };
+  if (deposit !== "match") return otherDeposit(base, deposit);
   // The backend keys a bridge on its tx and follows the tx's first packet, whoever sent it: any other message in the tx
   // (another deposit, a cancel, a direct message; an ERC-4337 bundle can carry other users') may be the one it follows.
   // An operator relays this deposit by hand.
@@ -302,6 +307,16 @@ async function checkSource(
     return { ...base, status: "not_submitted", reason: "multiple_messages", alerted };
   }
   return "match";
+}
+
+/**
+ * A deposit this build can't submit: sent from another address than the build's, or the sender's for another build,
+ * which any key can name. An operator relays it by hand, as the swap tools' `notThisDeposit`.
+ */
+function otherDeposit(base: BridgeRef, deposit: "other_sender" | "mismatch", unchecked = false): BridgeTrack {
+  const kind = deposit === "other_sender" ? "bridge_other_sender" : "bridge_other_deposit";
+  const alerted = alertOperator(kind, { chainKey: base.chain.key, txHash: base.txHash }, { unchecked });
+  return { ...base, status: "not_submitted", reason: deposit === "mismatch" ? "deposit_mismatch" : deposit, alerted };
 }
 
 /**
