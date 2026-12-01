@@ -96,6 +96,16 @@ describe("alertOperator", () => {
     expect(fetch).toHaveBeenCalledTimes(6);
   });
 
+  it("keeps an unchecked alert that reached only the log from muting a checked one on the same tx", () => {
+    vi.stubEnv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+    // The public budget spent, then the user's tx named with no build: that one reaches only the log.
+    for (let i = 0; i < 5 + 12; i++)
+      alertOperator("bridge_relay_failed", { ...FIELDS, txHash: `0x${i}` }, { unchecked: true });
+    expect(alertOperator("bridge_relay_failed", FIELDS, { unchecked: true })).toBe(false);
+    expect(alertOperator("bridge_relay_failed", FIELDS)).toBe(true);
+  });
+
   it("lists the alerts the cap held back, tx hashes included, in the post that ends the hour", async () => {
     vi.stubEnv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook");
     vi.useFakeTimers({ now: Date.parse("2026-10-26T12:00:00Z"), toFake: ["Date", "setTimeout", "clearTimeout"] });

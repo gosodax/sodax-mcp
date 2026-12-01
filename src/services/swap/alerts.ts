@@ -120,11 +120,12 @@ const LOG_NAMES: Record<keyof AlertFields, string> = {
  * server didn't check as a deposit, which any key can name, so it spends the public budget.
  */
 export function alertOperator(kind: AlertKind, fields: AlertFields, { unchecked = false } = {}): boolean {
-  // A deposit is the same alert whatever quoteId the agent passes; a tool error, per tool, code, reason and chain.
+  // A deposit is the same alert whatever quoteId the agent passes; a tool error, per tool, code, reason and chain. An
+  // unchecked one is kept apart from a checked one on the same tx: a call any key can make mustn't mute it.
   const key = JSON.stringify(
     isToolError(kind)
       ? [kind, fields.tool, fields.code, fields.reason, fields.chainKey]
-      : [kind, fields.chainKey, fields.txHash],
+      : [kind, fields.chainKey, fields.txHash, unchecked],
   );
   const now = Date.now();
   const last = sent.get(key);
