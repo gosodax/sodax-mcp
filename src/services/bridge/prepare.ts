@@ -176,7 +176,7 @@ export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee)
   if (!toAddress && !defaultsToSender) missing.push("toAddress");
   if (!fromAddress || !toAddress) throw addressesNeeded(missing, from.chain, to.chain, "bridge");
   // Before any upstream call, so a key at its cap of open bridges costs nothing.
-  checkBridgeRoom();
+  await checkBridgeRoom();
 
   // Read alongside the checks and the build: a balance that can't be read is a warning, never a refusal.
   const reading = readBalances(
@@ -210,7 +210,7 @@ export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee)
     source.adapter.family === "EVM"
       ? await buildEvmBridge(request, source, from.token)
       : await buildNonEvmBridge(request, source, from.token.symbol);
-  const kept = putBridge({
+  const kept = await putBridge({
     request,
     relayData: built.relayData,
     delivered,

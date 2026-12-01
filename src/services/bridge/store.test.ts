@@ -1,16 +1,42 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { runWithRequestContext } from "../requestContext.js";
-import { holdForTrack } from "../signWindow.js";
-import { ActionError } from "../swap/errors.js";
+import { REDIS_URLS } from "../swap/__fixtures__/redis.js";
+import type { ActionError } from "../swap/errors.js";
+import type { BridgeStore } from "./bridgeStore.js";
+import { MemoryBridgeStore } from "./memoryBridgeStore.js";
+import { connectRedisBridgeStore } from "./redisBridgeStore.js";
 import {
   type PreparedBridge,
+  bridgesLostOnRestart,
   checkBridgeRoom,
   claimBridge,
+  clearBridgeStore,
   getBridge,
+  holdBridge,
   markHandedOver,
   openBridges,
   putBridge,
+  useBridgeStore,
 } from "./store.js";
+
+const NOW = Date.parse("2026-12-01T12:00:00Z");
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const TX = `0x${"a".repeat(64)}`;
+
+// The same tests run against Redis when there's one to test (swap/__fixtures__/redis.ts).
+const STORES: { kind: BridgeStore["kind"]; open: () => Promise<BridgeStore> }[] = [
+  { kind: "memory", open: async () => new MemoryBridgeStore() },
+  ...REDIS_URLS.map(url => ({
+    kind: "redis" as const,
+    open: async () => {
+      const store = connectRedisBridgeStore(url, `test:${randomUUID()}:`);
+      await vi.waitFor(() => store.open(Date.now()), { timeout: 5_000, interval: 50 });
+      return store;
+    },
+  })),
+];
 
 const entry = {
   request: {
@@ -27,147 +53,197 @@ const entry = {
 };
 const asKey = <T>(apiKey: string, fn: () => T) => runWithRequestContext({ apiKey }, fn);
 const asClient = <T>(clientId: string, apiKey: string, fn: () => T) => runWithRequestContext({ apiKey, clientId }, fn);
-const refusal = (fn: () => unknown) => {
-  try {
-    fn();
-  } catch (error) {
-    return error as ActionError;
+/** What `call` threw. */
+const refusal = (call: Promise<unknown>) =>
+  call.then(
+    () => {
+      throw new Error("not refused");
+    },
+    (error: unknown) => error as ActionError,
+  );
+/** `count` builds, a batch at a time: Redis answers faster so. */
+async function builds(count: number, put: (i: number) => Promise<PreparedBridge>) {
+  const kept: PreparedBridge[] = [];
+  for (let from = 0; from < count; from += 500) {
+    kept.push(...(await Promise.all(Array.from({ length: Math.min(500, count - from) }, (_, i) => put(from + i)))));
   }
-  throw new Error("not refused");
-};
+  return kept;
+}
 
-afterEach(() => {
-  // The store is the module's: leave it empty for the next test, claimed builds too.
-  vi.advanceTimersByTime(25 * 60 * 60 * 1000);
-  expect(openBridges().open).toBe(0);
-  vi.useRealTimers();
-});
+describe.each(STORES)("prepared bridges in $kind", ({ kind, open }) => {
+  let store: BridgeStore;
 
-describe("prepared bridges", () => {
-  it("tells a deploy how many builds a restart would strand, and until when", () => {
-    vi.useFakeTimers();
-    const kept = asKey("deploy", () => putBridge(entry));
-    expect(openBridges()).toEqual({ open: 1, openUntil: new Date(kept.expiresAt).toISOString() });
-    claimBridge(kept.bridgeId, `0x${"a".repeat(64)}`);
+  beforeAll(async () => {
+    store = await open();
+  });
+
+  afterAll(async () => {
+    await store.clear();
+    await store.close();
+    useBridgeStore(new MemoryBridgeStore());
+  });
+
+  beforeEach(async () => {
+    // Real timeouts, so the Redis client and its call timeout run as usual.
+    vi.useFakeTimers({ now: NOW, toFake: ["Date", "setInterval", "clearInterval"] });
+    useBridgeStore(store);
+    await clearBridgeStore();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("tells a deploy how many builds a restart would strand, and until when", async () => {
+    const kept = await asKey("deploy", () => putBridge(entry));
+    expect(await openBridges()).toEqual({ open: 1, openUntil: new Date(kept.expiresAt).toISOString() });
+    expect(await claimBridge(kept, TX)).toBe("claimed");
     // Submitted: the backend has it, and a restart no longer strands it.
-    markHandedOver(kept, "submitted");
-    expect(openBridges()).toEqual({ open: 0, openUntil: null });
+    await markHandedOver(kept, "submitted");
+    expect(await openBridges()).toEqual({ open: 0, openUntil: null });
+    expect(await getBridge(kept.bridgeId)).toMatchObject({ ...entry, handedOver: "submitted", submittedAt: NOW });
   });
 
-  it("refuses a key at its cap of builds not yet sent, before anything is built, and frees one once sent", () => {
-    vi.useFakeTimers();
-    const kept = asKey("full", () => Array.from({ length: 1_000 }, () => putBridge(entry)));
-    const refused = (() => {
-      try {
-        asKey("full", () => checkBridgeRoom());
-      } catch (error) {
-        return error;
-      }
-    })();
-    expect(refused).toBeInstanceOf(ActionError);
-    expect((refused as ActionError).code).toBe("RATE_LIMITED");
-    // Room comes back when the oldest one, never sent nor tracked, passes its 5-minute sign-by.
-    expect((refused as ActionError).details?.retryAfterSec).toBe(5 * 60);
+  it("refuses a key at its cap of builds not yet sent, before anything is built, and frees one once sent", async () => {
+    const kept = await builds(1_000, () => asKey("full", () => putBridge(entry)));
+    const refused = await refusal(asKey("full", () => checkBridgeRoom()));
+    expect(refused.code).toBe("RATE_LIMITED");
+    // Room comes back when the first one, never sent nor tracked, passes its 5-minute sign-by.
+    expect(refused.details?.retryAfterSec).toBe(5 * 60);
     // Another key still has room.
-    expect(() => asKey("other", () => checkBridgeRoom())).not.toThrow();
-    expect(claimBridge(kept[0]?.bridgeId as string, `0x${"a".repeat(64)}`)).toBe("claimed");
-    expect(() => asKey("full", () => checkBridgeRoom())).not.toThrow();
+    await expect(asKey("other", () => checkBridgeRoom())).resolves.toBeUndefined();
+    const [first] = kept as [PreparedBridge];
+    expect(await claimBridge(first, TX)).toBe("claimed");
+    await expect(asKey("full", () => checkBridgeRoom())).resolves.toBeUndefined();
     // Sent but not yet handed over, it still counts as one a restart would strand.
-    expect(openBridges().open).toBe(1_000);
-    markHandedOver(kept[0] as PreparedBridge, "row");
-    expect(openBridges().open).toBe(999);
-  });
+    expect((await openBridges()).open).toBe(1_000);
+    await markHandedOver(first, "row");
+    expect((await openBridges()).open).toBe(999);
+  }, 30_000);
 
-  it("refuses a client at its cap of open builds whatever keys it sends, and no other client", () => {
-    vi.useFakeTimers();
-    for (let i = 0; i < 100; i++) asClient("busy", `sodax_key${i}`, () => putBridge(entry));
-    const refused = refusal(() => asClient("busy", "sodax_fresh", () => checkBridgeRoom()));
+  it("refuses a client at its cap of open builds whatever keys it sends, and no other client", async () => {
+    await builds(100, i => asClient("busy", `sodax_key${i}`, () => putBridge(entry)));
+    const refused = await refusal(asClient("busy", "sodax_fresh", () => checkBridgeRoom()));
     expect(refused).toMatchObject({ code: "RATE_LIMITED", message: "This client has too many open bridges." });
-    expect(() => asClient("other", "sodax_fresh", () => checkBridgeRoom())).not.toThrow();
+    await expect(asClient("other", "sodax_fresh", () => checkBridgeRoom())).resolves.toBeUndefined();
     // Over stdio there's no client to count.
-    expect(() => asKey("sodax_fresh", () => checkBridgeRoom())).not.toThrow();
-    vi.advanceTimersByTime(40 * 60 * 1000);
-    expect(() => asClient("busy", "sodax_fresh", () => checkBridgeRoom())).not.toThrow();
+    await expect(asKey("sodax_fresh", () => checkBridgeRoom())).resolves.toBeUndefined();
+    vi.setSystemTime(NOW + 40 * MINUTE);
+    await expect(asClient("busy", "sodax_fresh", () => checkBridgeRoom())).resolves.toBeUndefined();
   });
 
-  it("makes room when full by dropping the oldest unsent build past its sign window, never a sent one", () => {
-    vi.useFakeTimers();
-    const kept = Array.from({ length: 10_000 }, (_, i) =>
-      asClient(`c${i}`, `sodax_k${i % 20}`, () => putBridge(entry)),
-    );
-    const [sent, unsent] = kept;
-    if (!sent || !unsent) throw new Error("none kept");
-    claimBridge(sent.bridgeId, `0x${"a".repeat(64)}`);
+  it("makes room when full by dropping the unsent build that passed its sign window first, never a sent one", async () => {
+    const sent = await asClient("c-sent", "sodax_k0", () => putBridge(entry));
+    const unsent = await asClient("c-unsent", "sodax_k1", () => putBridge(entry));
+    // The rest a moment younger, so the one that frees first is known.
+    vi.setSystemTime(NOW + 1);
+    await builds(9_998, i => asClient(`c${i}`, `sodax_k${i % 20}`, () => putBridge(entry)));
+    expect(await claimBridge(sent, TX)).toBe("claimed");
     // A sent build is kept apart from the unsent ones it no longer counts among: one more fills them.
-    asClient("c-extra", "sodax_k0", () => putBridge(entry));
+    await asClient("c-extra", "sodax_k0", () => putBridge(entry));
     // Every build still signable: nothing gives way.
-    const full = refusal(() => asClient("late", "sodax_late", () => checkBridgeRoom()));
+    const full = await refusal(asClient("late", "sodax_late", () => checkBridgeRoom()));
     expect(full).toMatchObject({ message: "This server holds too many open bridges right now." });
-    vi.advanceTimersByTime(11 * 60 * 1000);
-    asClient("late", "sodax_late", () => putBridge(entry));
-    expect(getBridge(sent.bridgeId)).toBeDefined();
-    expect(getBridge(unsent.bridgeId)).toBeUndefined();
-  });
+    vi.setSystemTime(NOW + 11 * MINUTE);
+    await asClient("late", "sodax_late", () => putBridge(entry));
+    expect(await getBridge(sent.bridgeId)).toBeDefined();
+    expect(await getBridge(unsent.bridgeId)).toBeUndefined();
+  }, 60_000);
 
-  it("gives a capped key's room to its oldest unheld build past its sign-by, a held one once its hold ends", () => {
-    vi.useFakeTimers();
-    const [tracked, untracked, next] = asKey("busy", () => Array.from({ length: 1_000 }, () => putBridge(entry)));
-    if (!tracked || !untracked || !next) throw new Error("none kept");
-    vi.advanceTimersByTime(4 * 60 * 1000);
-    holdForTrack(tracked);
-    vi.advanceTimersByTime(60 * 1000);
-    const fresh = asKey("busy", () => putBridge(entry));
-    expect(getBridge(fresh.bridgeId)).toBeDefined();
-    expect(getBridge(untracked.bridgeId)).toBeUndefined();
-    expect(getBridge(tracked.bridgeId)).toBeDefined();
+  it("gives a capped key's room to the unheld build that frees first, and a held one once its hold ends", async () => {
+    const tracked = await asKey("busy", () => putBridge(entry));
+    const untracked = await asKey("busy", () => putBridge(entry));
+    vi.setSystemTime(NOW + 4 * MINUTE);
+    await holdBridge(tracked);
+    vi.setSystemTime(NOW + 4.5 * MINUTE);
+    const [next] = (await builds(998, () => asKey("busy", () => putBridge(entry)))) as [PreparedBridge];
+    vi.setSystemTime(NOW + 5 * MINUTE);
+    const fresh = await asKey("busy", () => putBridge(entry));
+    expect(await getBridge(fresh.bridgeId)).toBeDefined();
+    expect(await getBridge(untracked.bridgeId)).toBeUndefined();
+    expect(await getBridge(tracked.bridgeId)).toBeDefined();
     // A track call holds it 5 minutes, not for good: once the hold ends, it gives way as an unsent one.
-    vi.advanceTimersByTime(4 * 60 * 1000);
-    asKey("busy", () => putBridge(entry));
-    expect(getBridge(tracked.bridgeId)).toBeUndefined();
-    expect(getBridge(next.bridgeId)).toBeDefined();
-  });
+    vi.setSystemTime(NOW + 9 * MINUTE);
+    await asKey("busy", () => putBridge(entry));
+    expect(await getBridge(tracked.bridgeId)).toBeUndefined();
+    expect(await getBridge(next.bridgeId)).toBeDefined();
+  }, 30_000);
 
-  it("keeps a build a day once its deposit is checked, counting it open until the deposit is handed over", () => {
-    vi.useFakeTimers();
-    const before = openBridges().open;
-    const build = asKey("claiming", () => putBridge(entry));
-    expect(claimBridge(build.bridgeId, `0x${"a".repeat(64)}`)).toBe("claimed");
+  it("keeps a build a day once its deposit is checked, counting it open until the deposit is handed over", async () => {
+    const build = await asKey("claiming", () => putBridge(entry));
+    expect(await claimBridge(build, TX)).toBe("claimed");
+    expect(await claimBridge({ ...build }, `0x${"b".repeat(64)}`)).toBe("taken");
     // Sent, not yet submitted: a restart would strand it.
-    expect(openBridges().open).toBe(before + 1);
-    vi.advanceTimersByTime(23 * 60 * 60 * 1000);
-    expect(getBridge(build.bridgeId)?.depositTxHash).toBe(`0x${"a".repeat(64)}`);
-    markHandedOver(build, "row");
-    expect(openBridges().open).toBe(before);
-    vi.advanceTimersByTime(2 * 60 * 60 * 1000);
-    expect(getBridge(build.bridgeId)).toBeUndefined();
+    expect((await openBridges()).open).toBe(1);
+    vi.setSystemTime(NOW + 23 * HOUR);
+    expect((await getBridge(build.bridgeId))?.depositTxHash).toBe(TX);
+    await markHandedOver(build, "row");
+    expect((await openBridges()).open).toBe(0);
+    vi.setSystemTime(NOW + 25 * HOUR);
+    expect(await getBridge(build.bridgeId)).toBeUndefined();
   });
 
-  it("gives a full store of checked deposits the oldest one handed over, and keeps one not handed over past it", () => {
-    vi.useFakeTimers();
+  it("gives a full store of checked deposits the oldest one handed over, and keeps one not handed over past it", async () => {
     let deposits = 0;
-    const claimedOne = () => {
-      const build = asKey("busy", () => putBridge(entry));
-      claimBridge(build.bridgeId, `0x${(deposits++).toString(16).padStart(64, "0")}`);
+    const claimedOne = async () => {
+      const build = await asKey("busy", () => putBridge(entry));
+      await claimBridge(build, `0x${(deposits++).toString(16).padStart(64, "0")}`);
       return build;
     };
-    const [first, second, third] = Array.from({ length: 10_000 }, claimedOne);
-    if (!first || !second || !third) throw new Error("none kept");
+    // Claimed in order, a moment apart, so their age is known.
+    const ordered: PreparedBridge[] = [];
+    for (let i = 0; i < 3; i++) {
+      vi.setSystemTime(NOW + i);
+      ordered.push(await claimedOne());
+    }
+    vi.setSystemTime(NOW + 3);
+    await builds(9_997, claimedOne);
+    const [first, second, third] = ordered as [PreparedBridge, PreparedBridge, PreparedBridge];
     // None handed over: only its build submits a deposit, so each stays, past the cap.
-    const over = claimedOne();
-    expect(openBridges().open).toBe(10_001);
-    markHandedOver(second, "row");
-    const last = claimedOne();
-    expect(getBridge(second.bridgeId)).toBeUndefined();
-    for (const kept of [first, third, over, last]) expect(getBridge(kept.bridgeId)).toBeDefined();
+    const over = await claimedOne();
+    expect((await openBridges()).open).toBe(10_001);
+    await markHandedOver(second, "row");
+    const last = await claimedOne();
+    expect(await getBridge(second.bridgeId)).toBeUndefined();
+    for (const kept of [first, third, over, last]) expect(await getBridge(kept.bridgeId)).toBeDefined();
+  }, 120_000);
+
+  it("drops a build once it expires, and its room with it", async () => {
+    const { bridgeId } = await asKey("expiring", () => putBridge(entry));
+    expect((await openBridges()).open).toBe(1);
+    vi.setSystemTime(NOW + 40 * MINUTE);
+    expect(await getBridge(bridgeId)).toBeUndefined();
+    expect((await openBridges()).open).toBe(0);
   });
 
-  it("drops a build once it expires, and its room with it", () => {
-    vi.useFakeTimers();
-    const before = openBridges().open;
-    const { bridgeId } = asKey("expiring", () => putBridge(entry));
-    expect(openBridges().open).toBe(before + 1);
-    vi.advanceTimersByTime(40 * 60 * 1000);
-    expect(getBridge(bridgeId)).toBeUndefined();
-    expect(openBridges().open).toBe(0);
+  it("says a restart loses the open builds in memory, and nothing in Redis, which keeps them", async () => {
+    await asKey("deploy", () => putBridge(entry));
+    await openBridges();
+    expect(bridgesLostOnRestart()).toBe(
+      kind === "memory"
+        ? '1 open bridge(s) lost. A deposit made from one alerts as "Bridge deposit without its build"'
+        : undefined,
+    );
+  });
+});
+
+describe.each(REDIS_URLS)("prepared bridges in Redis, across servers", url => {
+  it("keeps a build, its claim and its hand-over across a restart", async () => {
+    const prefix = `test:${randomUUID()}:`;
+    const before = connectRedisBridgeStore(url, prefix);
+    await vi.waitFor(() => before.open(Date.now()), { timeout: 5_000, interval: 50 });
+    useBridgeStore(before);
+    const kept = await asKey("restart", () => putBridge(entry));
+    await claimBridge(kept, TX);
+    await markHandedOver(kept, "submitted");
+    await before.close();
+
+    const after = connectRedisBridgeStore(url, prefix);
+    await vi.waitFor(() => after.open(Date.now()), { timeout: 5_000, interval: 50 });
+    useBridgeStore(after);
+    expect(await getBridge(kept.bridgeId)).toEqual({ ...kept, depositTxHash: TX, handedOver: "submitted" });
+    await after.clear();
+    await after.close();
+    useBridgeStore(new MemoryBridgeStore());
   });
 });

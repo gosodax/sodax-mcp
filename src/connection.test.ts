@@ -235,6 +235,15 @@ describe("with a key check", () => {
       expect(res.locals.keyCheck).toEqual(OK);
     });
 
+    it("records the bridge verdict on a default connection that can only get bridge tools", () => {
+      const res = fakeRes();
+      const req = fakeReq({}, { "x-api-key": KEY });
+      const keyChecker = checker("enforce", { scopes: ["bridge:read", "bridge:write"] });
+      const connection = resolveConnection(req, res as unknown as Response, false, true, keyChecker);
+      expect(connection?.toolsets).toMatchObject({ swap: false, bridge: true });
+      expect(res.locals.keyCheck).toEqual(OK);
+    });
+
     it("refuses a bridge session's message once its key no longer passes, in enforce", () => {
       const res = fakeRes();
       const req = fakeReq({}, { "x-api-key": KEY });

@@ -140,8 +140,21 @@ interface SelectOptions {
 }
 
 /** The profiles that need a key, and whether this server serves them. */
-const keyedOn = (profile: KeyedToolset, opts: SelectOptions) =>
+type Switches = Pick<SelectOptions, "swapToolsEnabled" | "bridgeToolsEnabled">;
+
+const keyedOn = (profile: KeyedToolset, opts: Switches) =>
   profile === "swap" ? opts.swapToolsEnabled : opts.bridgeToolsEnabled === true;
+
+/**
+ * The keyed toolset whose key verdict a connection's record carries: its profile's own, or for `all` the first one
+ * this server serves (in `KEYED_TOOLSETS` order).
+ */
+export function recordedToolset(requested: unknown, opts: Switches): KeyedToolset {
+  const profile = parseProfile(requested);
+  const own = KEYED_TOOLSETS.find(toolset => toolset === profile);
+  const served = KEYED_TOOLSETS.find(toolset => keyedOn(toolset, opts));
+  return own ?? served ?? KEYED_TOOLSETS[0];
+}
 
 /** The profile a connection asked for, "all" when it named none; undefined for one that isn't a profile. */
 export function parseProfile(requested: unknown): Profile | undefined {
@@ -203,11 +216,20 @@ function keyHintFor(profile: Profile, opts: SelectOptions): string | undefined {
       const keyFix = opts.apiKey === "malformed" ? KEY_DROPPED : SEND_A_KEY;
       return `This connection has no ${locked.join(" or ")} tools: they need a SODAX API key. ${keyFix}`;
     }
-    const refused = locked.flatMap(toolset => {
+    // One sentence per reason: a revoked key locks both toolsets alike, a missing scope each its own way.
+    const refused = new Map<string, KeyedToolset[]>();
+    for (const toolset of locked) {
       const outcome = opts.keyRefused?.[toolset];
-      return outcome ? [`This connection has no ${toolset} tools. ${refusalMessage(outcome, toolset)}`] : [];
-    });
-    if (refused.length > 0) return refused.join(" ");
+      if (outcome) {
+        const message = refusalMessage(outcome, toolset);
+        refused.set(message, [...(refused.get(message) ?? []), toolset]);
+      }
+    }
+    if (refused.size > 0) {
+      return [...refused]
+        .map(([why, toolsets]) => `This connection has no ${toolsets.join(" or ")} tools. ${why}`)
+        .join(" ");
+    }
   }
   return opts.apiKey === "malformed" ? KEY_DROPPED : undefined;
 }

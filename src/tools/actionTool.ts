@@ -68,7 +68,9 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
             : typeof bug;
       // Per chain too: one chain's config or builds going wrong doesn't silence another's.
       const chainKey = failure.details?.chainKey;
-      alertOperator(`${module}_error`, {
+      // The token tools serve both: their `for` says which.
+      const product = (args as Record<string, unknown>).for === "bridge" ? "bridge" : module;
+      alertOperator(`${product}_error`, {
         tool: name,
         code: failure.code,
         reason,

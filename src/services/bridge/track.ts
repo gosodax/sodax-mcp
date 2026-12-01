@@ -11,7 +11,6 @@
 import { HUB_CHAIN_KEY, hubConfig, isBitcoinChainKey, isInjectiveChainKey, spokeChainConfig } from "@sodax/types";
 import { EVM_TX_HASH_PATTERN, sameHex as same } from "../../constants.js";
 import { callerKeyHash } from "../requestContext.js";
-import { holdForTrack } from "../signWindow.js";
 import {
   type EvmReceipt,
   type RelayPacket,
@@ -27,7 +26,15 @@ import type { ChainInfo } from "../sodaxApi.js";
 import { alertOperator } from "../swap/alerts.js";
 import { ActionError } from "../swap/errors.js";
 import { resolveSwapChain, toChain } from "../swap/resolver.js";
-import { chainRead, depositTerms, readSourceTx, seenOnChain, sourceChainFor, sourceTxHash } from "../swap/source.js";
+import {
+  chainRead,
+  depositTerms,
+  readSourceTx,
+  seenOnChain,
+  sourceChainFor,
+  sourceTxHash,
+  swapsIn,
+} from "../swap/source.js";
 import {
   HOOK_FAILED_TOPIC,
   HUB_RELAY_ID,
@@ -36,12 +43,12 @@ import {
   checkDeposit,
   decodeRlpList,
 } from "../swap/sourceTx.js";
-import type { SwapSource } from "../swap/sources/types.js";
+import type { SourceTx, SwapSource } from "../swap/sources/types.js";
 import { readWhileWaiting } from "../trackWait.js";
 import { TtlCache } from "../ttlCache.js";
 import { type BridgeTxStatus, getBridgeTxStatus, submitBridgeTx } from "./bridgeApi.js";
 import { getBridgeCatalog } from "./catalog.js";
-import { type PreparedBridge, claimBridge, getBridge, markHandedOver } from "./store.js";
+import { type PreparedBridge, claimBridge, getBridge, holdBridge, markHandedOver } from "./store.js";
 
 interface BridgeRef {
   txHash: string;
@@ -72,7 +79,8 @@ export type BridgeTrack = BridgeRef &
           | "bridge_used"
           | "submitted_differently"
           | "submit_refused"
-          | "multiple_messages";
+          | "multiple_messages"
+          | "failed_tx_deposit";
         alerted: boolean;
       }
     | { status: "relaying" }
@@ -104,7 +112,7 @@ export function trackBridgeWaiting(input: TrackInput): Promise<BridgeTrack> {
 }
 
 async function trackBridge(input: TrackInput): Promise<BridgeTrack> {
-  const bridge = input.bridgeId ? getBridge(input.bridgeId) : undefined;
+  const bridge = input.bridgeId ? await getBridge(input.bridgeId) : undefined;
   if (bridge && bridge.keyHash !== callerKeyHash()) {
     throw new ActionError("QUOTE_KEY_MISMATCH", "That bridge was prepared with another SODAX API key.");
   }
@@ -165,7 +173,7 @@ export function clearPollClock(): void {
 async function follow(base: BridgeRef, source: SwapSource, bridge: PreparedBridge | undefined): Promise<BridgeTrack> {
   const { txHash } = base;
   // Only once the hash is one the chain can have: a malformed one holds nothing.
-  if (bridge) holdForTrack(bridge);
+  if (bridge) await holdBridge(bridge);
   // A row is this build's only once the tx was checked as its deposit; until then it may be anyone's, so it's read
   // only after that check, and a deposit not mined yet costs no Bridge API call.
   const trusted = !bridge || bridge.depositTxHash === txHash;
@@ -184,7 +192,7 @@ async function follow(base: BridgeRef, source: SwapSource, bridge: PreparedBridg
   const deposit = await checkSource(base, source, bridge);
   if (deposit !== "match") return deposit;
   if (!bridge) throw new ActionError("INTERNAL", "A deposit was checked without its build.");
-  const claim = claimBridge(bridge.bridgeId, txHash);
+  const claim = await claimBridge(bridge, txHash);
   if (claim === "taken") {
     const alerted = alertOperator("bridge_used", { chainKey: source.chain.key, txHash });
     return { ...base, status: "not_submitted", reason: "bridge_used", alerted };
@@ -204,12 +212,12 @@ async function follow(base: BridgeRef, source: SwapSource, bridge: PreparedBridg
     // The deposit is checked and on chain, and no repeat gets it submitted: only an operator can, as the swap tools'
     // `submit_rejected`. Either way it's the operator's now, and a repeat reports it without submitting again.
     const reason = error.details?.reason === "submitted_differently" ? "submitted_differently" : "submit_refused";
-    markHandedOver(bridge, reason);
+    await markHandedOver(bridge, reason);
     const kind = reason === "submitted_differently" ? "bridge_submitted_differently" : "bridge_submit_rejected";
     const alerted = alertOperator(kind, { chainKey: source.chain.key, txHash });
     return { ...base, status: "not_submitted", reason, alerted };
   }
-  markHandedOver(bridge, "submitted");
+  await markHandedOver(bridge, "submitted");
   return { ...base, status: "relaying" };
 }
 
@@ -253,7 +261,8 @@ async function checkSource(
     );
     if (!receipt) return { ...base, status: "awaiting_source", seenOnChain: tx !== null };
     if (receipt.reverted) return { ...base, status: "source_failed" };
-    if (!bridge?.deposit) return unknownBridge(base);
+    // Without its build nothing here tells a hub tx is a bridge deposit, so it's handed off without an alert.
+    if (!bridge?.deposit) return unknownBridge(base, false);
     // A node behind a load balancer can serve the receipt before the tx: it's mined, so the tx comes next.
     if (tx === null) return { ...base, status: "awaiting_source", seenOnChain: true };
     const own =
@@ -266,14 +275,19 @@ async function checkSource(
   const sourceTx = await readSourceTx(source, txHash, sender);
   if (!sourceTx)
     return { ...base, status: "awaiting_source", seenOnChain: (await seenOnChain(source, txHash, sender)) ?? null };
-  if (sourceTx.failed) return { ...base, status: "source_failed" };
+  if (sourceTx.failed) return failedSource(base, source, sourceTx, bridge);
   if (sourceTx.kind !== "spoke") throw new ActionError("INTERNAL", "A spoke read returned a hub tx.");
   if (sourceTx.unreadable) {
     const alerted =
       bridge !== undefined && alertOperator("unknown_bridge", { chainKey: chain.key, txHash, reason: "unreadable" });
     return { ...base, status: "not_submitted", reason: "unverified", alerted };
   }
-  if (!bridge) return unknownBridge(base);
+  if (!bridge) {
+    // A tx with no deposit in it isn't a bridge at all: the user is asked for the bridge's own hash.
+    if (swapsIn(source, sourceTx) === 0)
+      return { ...base, status: "not_submitted", reason: "not_this_bridge", alerted: false };
+    return unknownBridge(base, true);
+  }
   const srcAddress = encodeRecipient(chain.key, bridge.request.srcAddress);
   const srcChain = intentChainId(chain.key);
   if (!srcAddress || !srcChain || source.kind !== "spoke")
@@ -293,11 +307,33 @@ async function checkSource(
   return "match";
 }
 
-/** A mined tx with no build here: the operator finds and submits it if it's a bridge. Only a named build alerts. */
-function unknownBridge(base: BridgeRef): BridgeTrack {
+/**
+ * A mined tx with no build here: the operator finds and submits it if it's a bridge. Only a deposit named with a
+ * bridgeId alerts, as a swap deposit named with a quoteId does: any key can name a made-up one.
+ */
+function unknownBridge(base: BridgeRef, isDeposit: boolean): BridgeTrack {
   const alerted =
-    base.bridgeId !== undefined && alertOperator("unknown_bridge", { chainKey: base.chain.key, txHash: base.txHash });
+    isDeposit &&
+    base.bridgeId !== undefined &&
+    alertOperator("unknown_bridge", { chainKey: base.chain.key, txHash: base.txHash });
   return { ...base, status: "not_submitted", reason: "unknown_bridge", alerted };
+}
+
+/**
+ * A failed tx bridged nothing, unless a deposit in it ran before it failed (a NEAR receipt after `transfer` can): that
+ * one is held, and only an operator recovers it. Only a build held here alerts: any key can name a made-up bridgeId.
+ */
+function failedSource(
+  base: BridgeRef,
+  source: SwapSource,
+  sourceTx: SourceTx,
+  bridge: PreparedBridge | undefined,
+): BridgeTrack {
+  if (swapsIn(source, sourceTx) === 0) return { ...base, status: "source_failed" };
+  const alerted =
+    bridge !== undefined &&
+    alertOperator("bridge_failed_tx_deposit", { chainKey: base.chain.key, txHash: base.txHash });
+  return { ...base, status: "not_submitted", reason: "failed_tx_deposit", alerted };
 }
 
 /**
@@ -306,7 +342,7 @@ function unknownBridge(base: BridgeRef): BridgeTrack {
  */
 async function fromRow(base: BridgeRef, row: BridgeTxStatus, bridge: PreparedBridge | undefined): Promise<BridgeTrack> {
   // Only a build whose deposit this is comes here: the backend has it.
-  if (bridge) markHandedOver(bridge, "row");
+  if (bridge) await markHandedOver(bridge, "row");
   // Without the build, nothing here checked the tx as a deposit: its alerts spend the budget any key can.
   const alert = (kind: "bridge_relay_failed" | "bridge_hook_failed") =>
     alertOperator(kind, { chainKey: base.chain.key, txHash: base.txHash }, { unchecked: !bridge });

@@ -27,6 +27,7 @@ export type AlertKind =
   | "bridge_submitted_differently"
   | "bridge_submit_rejected"
   | "bridge_multiple_messages"
+  | "bridge_failed_tx_deposit"
   | "bridge_relay_failed"
   | "bridge_hook_failed";
 
@@ -51,6 +52,8 @@ const TITLES: Record<AlertKind, string> = {
     "Bridge deposit the bridge service holds with other bridge data: check and relay it by hand",
   bridge_submit_rejected: "Checked bridge deposit refused by submit-tx: submit or relay it by hand",
   bridge_multiple_messages: "Bridge deposit in a transaction with other relay messages: relay it by hand",
+  bridge_failed_tx_deposit:
+    "Bridge deposit in a transaction that failed after it ran: not submitted, recover it by hand",
   bridge_relay_failed: "Bridge the backend gave up on and the relay hasn't delivered: relay it by hand",
   bridge_hook_failed: "Bridge deposit held in a user's hub wallet: its calls failed there",
 };
@@ -74,6 +77,7 @@ const PUBLIC_KINDS: readonly AlertKind[] = [
   "unknown_bridge",
   "other_quote_deposit",
   "failed_tx_deposit",
+  "bridge_failed_tx_deposit",
   "unverified_tx",
 ];
 const HOUR_MS = 60 * 60 * 1000;

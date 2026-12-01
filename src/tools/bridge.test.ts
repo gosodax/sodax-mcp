@@ -171,7 +171,7 @@ describe("sodax_bridge_prepare", () => {
     });
     expect(out.nextStep).toContain("wallet_sendCalls with the batch's params");
     // Kept for track: the relay data checked, and what the recipient gets.
-    expect(getBridge(out.bridgeId)).toMatchObject({ delivered: 5_000_000n, relayData: { address: HUB_WALLET } });
+    expect(await getBridge(out.bridgeId)).toMatchObject({ delivered: 5_000_000n, relayData: { address: HUB_WALLET } });
     // No partner fee is a fee of 0, said as such; the bridge step names the hub wallet it goes through.
     expect(out).toMatchObject({
       partnerFee: { amount: "0", symbol: "USDC" },

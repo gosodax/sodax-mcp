@@ -229,6 +229,13 @@ export function trackDecision(result: BridgeTrack): Decision {
           askHash,
         );
       }
+      if (result.reason === "failed_tx_deposit") {
+        return final(
+          `The bridge transaction failed on ${chain.name} after its deposit ran: the tokens are held by the SODAX asset manager there, not lost, and this server can't submit them. Tell the user not to send it again, and to ${helpDesk}.`,
+          external("help_desk"),
+          "held",
+        );
+      }
       return final(
         `This server can't submit that bridge (${result.reason.replaceAll("_", " ")}). Tell the user not to send it again, and to ${helpDesk}.`,
         external("help_desk"),

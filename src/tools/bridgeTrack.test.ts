@@ -1,9 +1,10 @@
 import { EvmHubProvider } from "@sodax/sdk";
 import { hubConfig } from "@sodax/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getBridge } from "../services/bridge/store.js";
+import { getBridge, putBridge } from "../services/bridge/store.js";
 import { clearPollClock } from "../services/bridge/track.js";
 import { logger } from "../services/logger.js";
+import { runWithRequestContext } from "../services/requestContext.js";
 import {
   type EvmReceipt,
   bridgeLimit,
@@ -18,6 +19,7 @@ import { messageReceipt } from "../services/swap/__fixtures__/deposit.js";
 import { rlpList } from "../services/swap/__fixtures__/encode.js";
 import { clearAlerts } from "../services/swap/alerts.js";
 import { HOOK_FAILED_TOPIC, TRANSFER_TOPIC } from "../services/swap/sourceTx.js";
+import { EVM_SPOKE } from "../services/swap/sources/evm.js";
 import { trackWait } from "../services/trackWait.js";
 import { bridgeClient } from "./__fixtures__/swapClient.js";
 
@@ -141,7 +143,7 @@ function pendingReceipt() {
 async function prepared(args = TO_BASE) {
   const out = await call("sodax_bridge_prepare", { ...args, fromAddress: USER });
   const bridgeId = out.bridgeId as string;
-  const kept = getBridge(bridgeId);
+  const kept = await getBridge(bridgeId);
   if (!kept) throw new Error("not kept");
   const transfer = (to: string) => rlpList([ARB_USDC.toLowerCase(), USER, to, "0x4c4b40", kept.relayData.payload]);
   return { bridgeId, kept, deposit: messageReceipt({ payload: transfer(HUB_WALLET) }), transfer };
@@ -158,8 +160,8 @@ describe("sodax_bridge_submit_and_track", () => {
       { txHash: TX, srcChainKey: "0xa4b1.arbitrum", walletAddress: USER, relayData: kept.relayData },
     ]);
     // Kept a day from here, and no longer one a restart strands.
-    expect(getBridge(bridgeId)).toMatchObject({ depositTxHash: TX, handedOver: "submitted" });
-    expect(getBridge(bridgeId)?.expiresAt).toBeGreaterThan(Date.now() + 23 * 60 * 60 * 1000);
+    expect(await getBridge(bridgeId)).toMatchObject({ depositTxHash: TX, handedOver: "submitted" });
+    expect((await getBridge(bridgeId))?.expiresAt).toBeGreaterThan(Date.now() + 23 * 60 * 60 * 1000);
     // Again: the backend's row now answers, and nothing is resubmitted.
     row = { status: "relaying" };
     await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
@@ -319,7 +321,7 @@ describe("sodax_bridge_submit_and_track", () => {
       const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
       expect(out).toMatchObject({ status: "not_submitted", reason: "multiple_messages", terminal: true });
       expect(submits).toEqual([]);
-      expect(getBridge(bridgeId)?.depositTxHash).toBeUndefined();
+      expect((await getBridge(bridgeId))?.depositTxHash).toBeUndefined();
       expect(logger.error).toHaveBeenCalledWith(
         expect.objectContaining({ alert: "bridge_multiple_messages", "tx.hash": TX }),
         expect.any(String),
@@ -348,12 +350,12 @@ describe("sodax_bridge_submit_and_track", () => {
     vi.mocked(getEvmReceipt).mockResolvedValue(messageReceipt({ payload: transfer(`0x${"d".repeat(40)}`) }));
     const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
     expect(out).toMatchObject({ status: "not_submitted", reason: "not_this_bridge" });
-    expect(getBridge(bridgeId)?.depositTxHash).toBeUndefined();
+    expect((await getBridge(bridgeId))?.depositTxHash).toBeUndefined();
   });
 
   it("from Sonic, takes as its deposit only the tx the build made, its value included", async () => {
     const out = await call("sodax_bridge_prepare", { ...TO_BASE, fromChain: "sonic", fromAddress: USER });
-    const kept = getBridge(out.bridgeId as string);
+    const kept = await getBridge(out.bridgeId as string);
     if (!kept?.deposit) throw new Error("no Sonic deposit kept");
     const { to, data, value } = kept.deposit;
     vi.mocked(getEvmReceipt).mockResolvedValue(hubReceipt([]));
@@ -366,7 +368,7 @@ describe("sodax_bridge_submit_and_track", () => {
 
   it("from Sonic, waits for a mined tx whose node serves the receipt before the tx", async () => {
     const out = await call("sodax_bridge_prepare", { ...TO_BASE, fromChain: "sonic", fromAddress: USER });
-    const kept = getBridge(out.bridgeId as string);
+    const kept = await getBridge(out.bridgeId as string);
     if (!kept?.deposit) throw new Error("no Sonic deposit kept");
     const { to, data, value } = kept.deposit;
     vi.mocked(getEvmReceipt).mockResolvedValue(hubReceipt([]));
@@ -413,7 +415,7 @@ describe("sodax_bridge_submit_and_track", () => {
     expect(out.error?.code).toBe("UPSTREAM_UNAVAILABLE");
     expect(out.terminal).toBe(false);
     // Claimed, not yet submitted: a restart would strand it.
-    expect(getBridge(bridgeId)?.handedOver).toBeUndefined();
+    expect((await getBridge(bridgeId))?.handedOver).toBeUndefined();
     submitAnswer = () => Response.json({ success: true, data: { status: "inserted", message: "ok" } });
     expect(await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX })).toMatchObject({ status: "relaying" });
   });
@@ -451,7 +453,7 @@ describe("sodax_bridge_submit_and_track", () => {
     const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
     expect(out.error).toMatchObject({ code: "UPSTREAM_UNAVAILABLE", retryAfterSec: 60 });
     expect(out.nextStep).not.toContain("API key");
-    expect(getBridge(bridgeId)?.depositTxHash).toBe(TX);
+    expect((await getBridge(bridgeId))?.depositTxHash).toBe(TX);
     // Without a build nothing is bound to the key, so a refusal stays the key's to fix.
     fetchSpy.mockImplementationOnce(async () => Response.json({ message: "Invalid API key" }, { status: 401 }));
     const unbound = await call("sodax_bridge_submit_and_track", { chain: "arbitrum", txHash: TX });
@@ -463,14 +465,14 @@ describe("sodax_bridge_submit_and_track", () => {
     // A hash no chain can have holds nothing.
     const malformed = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: "0x1234" });
     expect(malformed.error).toMatchObject({ code: "INVALID_TX_HASH" });
-    expect(getBridge(bridgeId)?.heldUntil).toBeUndefined();
+    expect((await getBridge(bridgeId))?.heldUntil).toBeUndefined();
     vi.mocked(getEvmReceipt).mockResolvedValueOnce(null);
     expect(await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX })).toMatchObject({
       status: "awaiting_source",
       terminal: false,
     });
     // Named by a track call: its deposit may be on its way, so it's held from giving way to a new build for a while.
-    expect(getBridge(bridgeId)?.heldUntil).toBeGreaterThan(Date.now());
+    expect((await getBridge(bridgeId))?.heldUntil).toBeGreaterThan(Date.now());
     // With the build, the backend's row waits for the deposit check: no Bridge API call while the tx isn't mined.
     expect(fetchSpy.mock.calls.filter(([url]) => String(url).includes("/submit-tx"))).toEqual([]);
     vi.mocked(getEvmReceipt).mockResolvedValueOnce({ reverted: true, blockNumber: 1n, txIndex: 0, logs: [] });
@@ -586,7 +588,7 @@ describe("sodax_bridge_submit_and_track", () => {
 
     it("from Sonic, follows the user's own tx's packet, never the row's word", async () => {
       const out = await call("sodax_bridge_prepare", { ...TO_BASE, fromChain: "sonic", fromAddress: USER });
-      const kept = getBridge(out.bridgeId as string);
+      const kept = await getBridge(out.bridgeId as string);
       if (!kept?.deposit) throw new Error("no Sonic deposit kept");
       const { to, data, value } = kept.deposit;
       vi.mocked(getHubTx).mockResolvedValue({ from: USER, to, input: data, value: BigInt(value) });
@@ -618,7 +620,7 @@ describe("sodax_bridge_submit_and_track", () => {
 
     it("from Sonic, holds a bridge the backend gave up on until the relay delivers it", async () => {
       const out = await call("sodax_bridge_prepare", { ...TO_BASE, fromChain: "sonic", fromAddress: USER });
-      const kept = getBridge(out.bridgeId as string);
+      const kept = await getBridge(out.bridgeId as string);
       if (!kept?.deposit) throw new Error("no Sonic deposit kept");
       const { to, data, value } = kept.deposit;
       vi.mocked(getHubTx).mockResolvedValue({ from: USER, to, input: data, value: BigInt(value) });
@@ -747,6 +749,44 @@ describe("sodax_bridge_submit_and_track", () => {
     expect(relayPackets).toHaveBeenCalledWith("0xa4b1.arbitrum", TX);
   });
 
+  it("reports a deposit that ran in a tx that failed after it as held, and alerts for its build", async () => {
+    const { bridgeId, deposit } = await prepared();
+    // A NEAR tx keeps the receipts that ran before it failed: a deposit among them is held, not lost. An EVM read
+    // stands in for one here.
+    vi.mocked(getEvmReceipt).mockResolvedValue(deposit);
+    const read = EVM_SPOKE.read;
+    vi.spyOn(EVM_SPOKE, "read").mockImplementation(async (...args) => {
+      const sourceTx = await read(...args);
+      return sourceTx && { ...sourceTx, failed: true };
+    });
+    const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
+    expect(out).toMatchObject({ status: "not_submitted", reason: "failed_tx_deposit", alerted: true, outcome: "held" });
+    expect(submits).toEqual([]);
+  });
+
+  it("alerts for a tx named with a bridgeId it has no build for only when the tx holds a deposit", async () => {
+    const named = {
+      bridgeId: "0b7c3f4e-8a1d-4c2e-9f60-5d3b2a1c0e9f",
+      chain: "arbitrum",
+      txHash: `0x${"9".repeat(64)}`,
+    };
+    // No deposit in it (an approve, a transfer): no bridge at all, so the user is asked for the bridge's own hash.
+    vi.mocked(getEvmReceipt).mockResolvedValue({ reverted: false, blockNumber: 1n, txIndex: 0, logs: [] });
+    expect(await call("sodax_bridge_submit_and_track", named)).toMatchObject({
+      status: "not_submitted",
+      reason: "not_this_bridge",
+      alerted: false,
+    });
+    vi.mocked(getEvmReceipt).mockResolvedValue(
+      messageReceipt({ payload: rlpList([ARB_USDC, USER, HUB_WALLET, "0x01", "0x"]) }),
+    );
+    expect(await call("sodax_bridge_submit_and_track", named)).toMatchObject({
+      status: "not_submitted",
+      reason: "unknown_bridge",
+      alerted: true,
+    });
+  });
+
   it("follows a bridge the backend has without its build, and leaves one it hasn't to the operator", async () => {
     row = { status: "relaying" };
     expect(await call("sodax_bridge_submit_and_track", { chain: "arbitrum", txHash: TX })).toMatchObject({
@@ -762,9 +802,12 @@ describe("sodax_bridge_submit_and_track", () => {
   });
 
   it("only lets the key that prepared a bridge track it", async () => {
-    const { bridgeId, kept } = await prepared();
-    kept.keyHash = "another key";
-    const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
+    const { kept } = await prepared();
+    const { request, relayData, delivered } = kept;
+    const other = await runWithRequestContext({ apiKey: "sodax_another-key" }, () =>
+      putBridge({ request, relayData, delivered }),
+    );
+    const out = await call("sodax_bridge_submit_and_track", { bridgeId: other.bridgeId, txHash: TX });
     expect(out.error?.code).toBe("QUOTE_KEY_MISMATCH");
   });
 });

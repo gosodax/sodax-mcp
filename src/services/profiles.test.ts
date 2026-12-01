@@ -146,6 +146,17 @@ describe("selectToolsets with a key enforce refuses", () => {
     expect(selectToolsets("swap", opts)).toEqual({ builder: false, swap: true, bridge: false });
   });
 
+  it("says once why a key refused alike for both toolsets has neither", () => {
+    const both = { ...keyed, ...on, bridgeToolsEnabled: true };
+    const hint = selectToolsets(undefined, {
+      ...both,
+      keyRefused: { swap: "unknown_key", bridge: "unknown_key" },
+    }).keyHint;
+    expect(hint).toBe(
+      `This connection has no swap or bridge tools. ${refusal("swap", refused("unknown_key")).message}`,
+    );
+  });
+
   it("lets an existing refusal win over the keyset's", () => {
     expect(refusal("swap", { ...refused("unknown_key"), ...off }).code).toBe("SWAP_PROFILE_OFF");
     expect(refusal("bogus", refused("unknown_key")).code).toBe("UNKNOWN_PROFILE");

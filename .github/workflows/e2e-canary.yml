@@ -82,7 +82,7 @@ jobs:
       # Builds only, nothing signed: it needs no funded wallet, so it runs whatever the swap did.
       - name: Bridge dry run
         id: bridge
-        if: always()
+        if: ${{ !cancelled() }}
         timeout-minutes: 5
         env:
           MCP_URL: http://127.0.0.1:3000/mcp?profile=bridge

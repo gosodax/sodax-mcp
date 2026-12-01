@@ -16,8 +16,8 @@ import {
   type ToolSelection,
   apiKeyStatus,
   keyRefusalError,
-  parseProfile,
   profileFromRequest,
+  recordedToolset,
   selectToolsets,
 } from "./services/profiles.js";
 import { type RequestContext, parseApiKey } from "./services/requestContext.js";
@@ -95,8 +95,8 @@ export function resolveConnection(
   const keyStatus = apiKeyStatus(rawKey);
   const apiKey = parseApiKey(rawKey);
   const requested = profileFromRequest(req);
-  // Before any refusal, so a refused request's record keeps the verdict: the bridge profile's own, else the swap one's.
-  const recorded = parseProfile(requested) === "bridge" ? "bridge" : "swap";
+  // Before any refusal, so a refused request's record keeps the verdict.
+  const recorded = recordedToolset(requested, { swapToolsEnabled, bridgeToolsEnabled });
   const { check, refused } = checkKey(res, apiKey, keyChecker, recorded);
   try {
     const toolsets = selectToolsets(requested, {

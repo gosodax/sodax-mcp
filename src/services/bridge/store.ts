@@ -1,133 +1,67 @@
 /**
- * Prepared bridges, in memory, each bound to the API key that prepared it, for submit and track to use. A build is
- * offered for signing for 5 minutes and kept 30 more, as a swap quote is kept 30 minutes past its deadline; one with
- * no deposit, past its sign-by and not held by a track call, gives way when a new one needs the room. Once its deposit
- * is checked it's kept a day: track submits the deposit, and proves a delivery to Sonic, only with it, and a bridge
- * relayed by hand can take hours. Past `MAX_CLAIMED` the oldest one the backend or an operator already has gives way.
- * Without it (gone, or a restart), a deposit the backend doesn't have yet is left to the operator (`unknown_bridge`),
- * and one it has is still followed.
+ * Prepared bridges, each bound to the API key that prepared it, for submit and track to use: in memory, or in Redis
+ * when `REDIS_URL` is set (`useBridgeStore`). A build is offered for signing for 5 minutes and kept 30 more, as a swap
+ * quote is kept 30 minutes past its deadline; one with no deposit, past its sign-by and not held by a track call, gives
+ * way when a new one needs the room. Once its deposit is checked it's kept a day: track submits the deposit, and proves
+ * a delivery to Sonic, only with it, and a bridge relayed by hand can take hours. Past `MAX_CLAIMED` the oldest one the
+ * backend or an operator already has gives way. Without it (gone, or a restart in memory), a deposit the backend
+ * doesn't have yet is left to the operator (`unknown_bridge`), and one it has is still followed.
  */
 
 import { randomUUID } from "node:crypto";
+import { logger } from "../logger.js";
 import { callerKeyHash, getRequestContext, runWithRequestContext } from "../requestContext.js";
-import {
-  MAX_OPEN_PER_CLIENT,
-  SIGN_WINDOW_MS,
-  SIGN_WINDOW_TEXT,
-  addOpen,
-  freesAt,
-  releasable,
-  removeOpen,
-  secondsUntil,
-} from "../signWindow.js";
+import { SIGN_WINDOW_MS, SIGN_WINDOW_TEXT, holdForTrack, secondsUntil } from "../signWindow.js";
 import { ActionError } from "../swap/errors.js";
-import type { BridgeRequest, BuiltBridge } from "./bridgeApi.js";
+import {
+  type BridgeHandOver,
+  type BridgeRoom,
+  type BridgeStore,
+  CLAIMED_RETENTION_MS,
+  type OpenBridges,
+  type PreparedBridge,
+} from "./bridgeStore.js";
+import { MemoryBridgeStore } from "./memoryBridgeStore.js";
+
+export type { PreparedBridge } from "./bridgeStore.js";
 
 const GRACE_MS = 30 * 60 * 1000;
-const MAX_BRIDGES = 10_000;
-const MAX_OPEN_PER_KEY = 1_000;
-const CLAIMED_RETENTION_MS = 24 * 60 * 60 * 1000;
-const MAX_CLAIMED = 10_000;
 const SWEEP_INTERVAL_MS = 60 * 1000;
 
-export interface PreparedBridge {
-  bridgeId: string;
-  /** SHA-256 of the API key that prepared it: only that key can use it. */
-  keyHash: string;
-  /** The preparing client's hashed IP, over HTTP. */
-  clientId?: string;
-  /** Epoch ms: the build is no longer offered for signing. */
-  signBy: number;
-  /** Epoch ms: the record goes. */
-  expiresAt: number;
-  request: BridgeRequest;
-  relayData: BuiltBridge["relayData"];
-  /** What the recipient gets, in the received token's base units. */
-  delivered: bigint;
-  /** From Sonic, the deposit tx the wallet signs: a hub tx logs no message to check it by, so the tx itself is. */
-  deposit?: { to: string; data: string; value: string };
-  /** The deposit checked as this build's: one build, one deposit. */
-  depositTxHash?: string;
-  /**
-   * Its deposit is the backend's (`row`: read there, `submitted`: submitted here) or an operator's to relay (refused by
-   * submit-tx): a restart no longer strands it. The latest stands: a resubmit refused, or a row an operator made.
-   */
-  handedOver?: "row" | "submitted" | "submitted_differently" | "submit_refused";
-  /** Epoch ms of the last submit here: a row the backend lost is submitted again, at most once a minute. */
-  submittedAt?: number;
-  /**
-   * Epoch ms: a track call with a well-formed hash holds it this long, its deposit maybe on the way. Only a deposit
-   * checked as its own (`depositTxHash`) keeps it for good.
-   */
-  heldUntil?: number;
-}
-
-// Builds not yet sent, and builds with a checked deposit. Within each every record lives as long, so insertion order is
-// expiry order, which the sweep relies on (and sign-by order, which `makeRoom` does). Only a deposit checked on chain
-// against its build makes a claimed one: nothing but real bridges fills it, and `makeClaimedRoom` bounds it.
-const bridges = new Map<string, PreparedBridge>();
-const claimed = new Map<string, PreparedBridge>();
-// Per key, and per client, its builds not yet sent.
-const openByKey = new Map<string, Set<string>>();
-const openByClient = new Map<string, Set<string>>();
+let store: BridgeStore = new MemoryBridgeStore();
 let sweepTimer: NodeJS.Timeout | undefined;
 
-/**
- * Makes room for a build, or refuses: a key or a client at its cap of builds not yet sent, or a full server, first
- * drops its oldest build nobody sent or tracked by its sign-by. Checked before a bridge is built, so a refusal costs
- * no upstream call, and again when it's kept.
- */
-export function checkBridgeRoom(keyHash = callerKeyHash(), clientId = getRequestContext().clientId): void {
-  sweep();
-  checkCap(openByKey.get(keyHash), MAX_OPEN_PER_KEY, "This API key has too many open bridges.");
-  if (clientId) checkCap(openByClient.get(clientId), MAX_OPEN_PER_CLIENT, "This client has too many open bridges.");
-  if (bridges.size >= MAX_BRIDGES && !makeRoom(bridges.keys())) {
-    throw noRoom("This server holds too many open bridges right now.", bridges.keys());
-  }
+/** Swaps the store, at startup. Redis may hold expired builds already, so it's swept from now on. */
+export function useBridgeStore(next: BridgeStore): void {
+  stopSweeping();
+  store = next;
+  startSweeping();
 }
 
-function checkCap(open: Set<string> | undefined, max: number, message: string): void {
-  if (open && open.size >= max && !makeRoom(open)) throw noRoom(message, open);
+export function bridgeStoreKind(): BridgeStore["kind"] {
+  return store.kind;
+}
+
+export async function closeBridgeStore(): Promise<void> {
+  stopSweeping();
+  await store.close();
 }
 
 /**
- * Drops the oldest releasable build of `ids` (kept order is age order): a deposit sent that late is still followed
- * without its build, as after a restart.
+ * Makes room for a build, or refuses (`BridgeStore.reserve`). Checked before a bridge is built, so a refusal costs no
+ * upstream call, and again when it's kept.
  */
-function makeRoom(ids: Iterable<string>): boolean {
+export async function checkBridgeRoom(keyHash = callerKeyHash(), clientId = getRequestContext().clientId) {
   const now = Date.now();
-  for (const bridgeId of ids) {
-    const bridge = bridges.get(bridgeId);
-    if (!bridge) continue;
-    if (bridge.signBy > now) return false;
-    if (!releasable(bridge, now)) continue;
-    drop(bridge);
-    return true;
-  }
-  return false;
-}
-
-/** Room comes back when the first build holding it can give way: past its sign-by and any hold. */
-function noRoom(message: string, holding: Iterable<string>): ActionError {
-  const now = Date.now();
-  let first = Number.POSITIVE_INFINITY;
-  for (const bridgeId of holding) {
-    const bridge = bridges.get(bridgeId);
-    if (bridge) first = Math.min(first, freesAt(bridge));
-  }
-  return new ActionError("RATE_LIMITED", message, {
-    nextStep: `Tell the user too many bridges were prepared here and not yet sent, and wait retryAfterSec seconds before preparing again: a bridge no one sent gives way ${SIGN_WINDOW_TEXT} after it was prepared. sodax_bridge_preview still works meanwhile: it holds none.`,
-    details: { retryAfterSec: secondsUntil(Math.min(first, now + SIGN_WINDOW_MS), now) },
-  });
+  refuseIfFull(await store.reserve(keyHash, clientId, now), now);
 }
 
 /** Keeps a build, or refuses as `checkBridgeRoom` does. */
-export function putBridge(
+export async function putBridge(
   entry: Omit<PreparedBridge, "bridgeId" | "keyHash" | "signBy" | "expiresAt">,
-): PreparedBridge {
+): Promise<PreparedBridge> {
   const keyHash = callerKeyHash();
   const { clientId } = getRequestContext();
-  checkBridgeRoom(keyHash, clientId);
   const now = Date.now();
   const bridge: PreparedBridge = {
     ...entry,
@@ -137,101 +71,117 @@ export function putBridge(
     signBy: now + SIGN_WINDOW_MS,
     expiresAt: now + SIGN_WINDOW_MS + GRACE_MS,
   };
-  bridges.set(bridge.bridgeId, bridge);
-  addOpen(openByKey, keyHash, bridge.bridgeId);
-  if (clientId) addOpen(openByClient, clientId, bridge.bridgeId);
-  // Created outside any request, so its runs don't carry the one that started it.
-  sweepTimer ??= runWithRequestContext({}, () => setInterval(sweep, SWEEP_INTERVAL_MS).unref());
+  let room: BridgeRoom;
+  try {
+    room = await store.reserve(keyHash, clientId, now, bridge);
+  } catch (error) {
+    // A call that timed out may store it all the same, and it would count toward the caps until it expires.
+    if (error instanceof ActionError && error.code === "UPSTREAM_UNAVAILABLE") {
+      void store.discard(bridge.bridgeId).catch(() => {});
+    }
+    throw error;
+  }
+  refuseIfFull(room, now);
+  startSweeping();
   return bridge;
 }
 
+const FULL = {
+  key: "This API key has too many open bridges.",
+  client: "This client has too many open bridges.",
+  store: "This server holds too many open bridges right now.",
+};
+
+/** Room comes back when the first build holding it can give way: past its sign-by and any hold. */
+function refuseIfFull(room: BridgeRoom, now: number): void {
+  if (!room.full) return;
+  throw new ActionError("RATE_LIMITED", FULL[room.full], {
+    nextStep: `Tell the user too many bridges were prepared here and not yet sent, and wait retryAfterSec seconds before preparing again: a bridge no one sent gives way ${SIGN_WINDOW_TEXT} after it was prepared. sodax_bridge_preview still works meanwhile: it holds none.`,
+    details: { retryAfterSec: secondsUntil(Math.min(room.retryAt, now + SIGN_WINDOW_MS), now) },
+  });
+}
+
 /** A kept build, while it lasts. */
-export function getBridge(bridgeId: string): PreparedBridge | undefined {
-  const bridge = bridges.get(bridgeId) ?? claimed.get(bridgeId);
-  if (!bridge || bridge.expiresAt > Date.now()) return bridge;
-  drop(bridge);
-  return undefined;
+export function getBridge(bridgeId: string): Promise<PreparedBridge | undefined> {
+  return store.get(bridgeId, Date.now());
 }
 
 /**
- * Binds a checked deposit to its build: one build, one deposit. `taken` when another tx holds it, `gone` when the build
- * expired meanwhile.
+ * Binds a checked deposit to its build, atomically: one build, one deposit. `taken` when another tx holds it, `gone`
+ * when the build expired meanwhile.
  */
-export function claimBridge(bridgeId: string, txHash: string): "claimed" | "taken" | "gone" {
-  const bridge = getBridge(bridgeId);
-  if (!bridge) return "gone";
-  if (bridge.depositTxHash) return bridge.depositTxHash === txHash ? "claimed" : "taken";
-  bridge.depositTxHash = txHash;
-  bridge.expiresAt = Date.now() + CLAIMED_RETENTION_MS;
-  bridges.delete(bridgeId);
-  unopen(bridge);
-  makeClaimedRoom();
-  claimed.set(bridgeId, bridge);
-  return "claimed";
-}
-
-/**
- * Drops the oldest builds whose deposit is handed over until there's room: tracked after, one is followed by its
- * backend row, as after a restart. One not handed over stays, past the cap if it must: only its build submits it.
- */
-function makeClaimedRoom(): void {
-  for (const bridge of claimed.values()) {
-    if (claimed.size < MAX_CLAIMED) return;
-    if (bridge.handedOver) drop(bridge);
+export async function claimBridge(bridge: PreparedBridge, txHash: string): Promise<"claimed" | "taken" | "gone"> {
+  const now = Date.now();
+  const keepUntil = now + CLAIMED_RETENTION_MS;
+  const claim = await store.claim(bridge.bridgeId, txHash, now, keepUntil);
+  if (claim === "claimed" && bridge.depositTxHash === undefined) {
+    bridge.depositTxHash = txHash;
+    bridge.expiresAt = keepUntil;
   }
+  return claim;
 }
 
-/** The build's deposit is the backend's, or an operator's to relay: see `handedOver`. */
-export function markHandedOver(bridge: PreparedBridge, how: NonNullable<PreparedBridge["handedOver"]>): void {
+/**
+ * Named by a track call with a well-formed hash: held a while (`holdForTrack`). Best-effort: a hold the store missed
+ * only lets an unsent build give way sooner.
+ */
+export async function holdBridge(bridge: PreparedBridge): Promise<void> {
+  await store.hold(bridge.bridgeId, holdForTrack(bridge)).catch(() => {});
+}
+
+/**
+ * The build's deposit is the backend's, or an operator's to relay: see `handedOver`. That already happened, so a store
+ * that fails here is logged, not the caller's error: told to retry, the agent would have the deposit submitted again.
+ */
+export async function markHandedOver(bridge: PreparedBridge, how: BridgeHandOver): Promise<void> {
   bridge.handedOver = how;
-  if (how === "submitted") bridge.submittedAt = Date.now();
+  const submittedAt = how === "submitted" ? Date.now() : undefined;
+  if (submittedAt !== undefined) bridge.submittedAt = submittedAt;
+  await store.handOver(bridge.bridgeId, how, submittedAt).catch(error => {
+    logger.error(
+      { err: error, "bridge.id": bridge.bridgeId },
+      "Couldn't record a bridge's hand-over in the bridge store",
+    );
+  });
 }
 
 /**
- * Builds a restart would strand, for `/health` and the stop and crash alerts: not sent yet, or sent and not yet handed
- * over. A deposit is submitted only against its build, so a deploy waits until `open` is 0 or `openUntil` has passed.
+ * Builds a restart would strand, for `/health`: not sent yet, or sent and not yet handed over. In memory a deposit is
+ * submitted only against its build, so a deploy waits until `open` is 0 or `openUntil` has passed.
  */
-export function openBridges(): { open: number; openUntil: string | null } {
-  sweep();
-  let open = 0;
-  let until = 0;
-  for (const bridge of [...bridges.values(), ...claimed.values()]) {
-    if (bridge.handedOver) continue;
-    open++;
-    until = Math.max(until, bridge.expiresAt);
-  }
-  return { open, openUntil: open > 0 ? new Date(until).toISOString() : null };
+export async function openBridges(now = Date.now()): Promise<{ open: number; openUntil: string | null }> {
+  return toOpen(await store.open(now));
 }
 
-/** What a restart would lose now, for the stop and crash alerts: the open bridges, in memory. `undefined` if none. */
+const toOpen = ({ open, until }: OpenBridges) => ({ open, openUntil: open > 0 ? new Date(until).toISOString() : null });
+
+/** For the heartbeat and the shutdown log, which can't wait: in Redis, what the last read found. */
+export function openBridgeCount(): number | undefined {
+  return store.openNow(Date.now())?.open;
+}
+
+/** What a restart would lose now, for the stop and crash alerts: in memory, the open builds; Redis keeps them. */
 export function bridgesLostOnRestart(): string | undefined {
-  const { open } = openBridges();
+  if (store.kind === "redis") return undefined;
+  const open = openBridgeCount() ?? 0;
   return open > 0
     ? `${open} open bridge(s) lost. A deposit made from one alerts as "Bridge deposit without its build"`
     : undefined;
 }
 
-function sweep(): void {
-  const now = Date.now();
-  for (const kept of [bridges, claimed]) {
-    for (const bridge of kept.values()) {
-      if (bridge.expiresAt > now) break;
-      drop(bridge);
-    }
-  }
-  if (bridges.size === 0 && claimed.size === 0) {
-    clearInterval(sweepTimer);
-    sweepTimer = undefined;
-  }
+function startSweeping(): void {
+  // Created outside any request, so its runs don't carry the one that started it.
+  sweepTimer ??= runWithRequestContext({}, () =>
+    setInterval(() => void store.sweep(Date.now()).catch(() => {}), SWEEP_INTERVAL_MS).unref(),
+  );
 }
 
-function drop(bridge: PreparedBridge): void {
-  bridges.delete(bridge.bridgeId);
-  claimed.delete(bridge.bridgeId);
-  unopen(bridge);
+function stopSweeping(): void {
+  clearInterval(sweepTimer);
+  sweepTimer = undefined;
 }
 
-function unopen({ keyHash, clientId, bridgeId }: PreparedBridge): void {
-  removeOpen(openByKey, keyHash, bridgeId);
-  if (clientId) removeOpen(openByClient, clientId, bridgeId);
+/** Test only. */
+export async function clearBridgeStore(): Promise<void> {
+  await store.clear();
 }
