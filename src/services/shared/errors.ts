@@ -19,8 +19,6 @@ export const ACTION_ERROR_CODES = [
   "BRIDGE_MISMATCH",
   "PRICE_OFF_MARKET",
   "SECRET_REJECTED",
-  "QUOTE_NOT_FOUND",
-  "QUOTE_MISMATCH",
   "QUOTE_KEY_MISMATCH",
   "API_KEY_REQUIRED",
   "RATE_LIMITED",
@@ -84,9 +82,6 @@ const DEFAULT_NEXT_STEP: Record<ActionErrorCode, (what: Product) => string> = {
     `Tell the user the ${what} service quoted far below market prices (error.usdValue sent, error.usdOut received), so the ${what} wasn't prepared. On a small ${what}, fixed fees (to Bitcoin, for one) can cost this much: ask whether to try a larger amount; otherwise try again later.`,
   SECRET_REJECTED: () =>
     "Tell the user to treat it as exposed and move their funds, and never to paste it into a chat; ask for the wallet's public address instead.",
-  QUOTE_NOT_FOUND: what =>
-    `Call again with chain set to the ${what}'s source chain key, or with the ${what === "bridge" ? "bridgeId" : "quoteId"} from sodax_${what}_prepare.`,
-  QUOTE_MISMATCH: () => "That quoteId is for another source chain: pass the quoteId this transaction was made from.",
   QUOTE_KEY_MISMATCH: what =>
     `This connection's SODAX API key has changed since the ${what === "bridge" ? "bridge was prepared" : "quote was made"}, and only that key can use it: tell the user.`,
   API_KEY_REQUIRED: () => `Ask the user for a valid SODAX API key, sent as the x-api-key header. ${GET_A_KEY}`,

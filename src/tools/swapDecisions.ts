@@ -2,18 +2,18 @@
  * Each swap tool result's decision: its `nextAction`, whether it's `terminal`, its `outcome`, and the `nextStep`
  * sentence, from one function per kind of result so the action and the sentence can't disagree.
  *
- * Actions on a result that found the swap carry its arguments in full (`txHash`, `quoteId`); every other action
- * reuses the arguments the runtime sent (`sameArgs`), so nothing here is written back from the caller's own text.
- * Sentences are built from enums, catalog names, checked hashes and the quote's record only.
+ * Every call an action names carries its arguments in full: a result's own canonical values (chain keys, token
+ * addresses, amounts, ids), or for a failure the arguments the failed call took, as its schema read them. Sentences
+ * and questions are built from enums, catalog names, checked hashes and the quote's record only.
  */
 
 import { ChainKeys } from "@sodax/types";
 import { BRIDGE_HELP, SODAX_HELP_DESK, SWAP_HELP, SWAP_USD_WARN } from "../constants.js";
-import { hashTag } from "../services/requestContext.js";
 import type { BalanceResult } from "../services/shared/balance.js";
 import { type ActionError, hasDefaultNextStep, nextStepOf } from "../services/shared/errors.js";
 import { type Resolution, resolutionOptions, tokenLabel } from "../services/shared/resolver.js";
-import { addressAsk } from "../services/shared/sides.js";
+import { screenSecrets } from "../services/shared/secrets.js";
+import { type AddressField, addressAsk } from "../services/shared/sides.js";
 import type { EvmStep, NonEvmSourceType } from "../services/shared/sources/types.js";
 import { isHubChain } from "../services/sodax.js";
 import type { CancelResult } from "../services/swap/cancel.js";
@@ -22,20 +22,17 @@ import type { NotCancellable } from "../services/swap/status.js";
 import type { TrackResult } from "../services/swap/track.js";
 import {
   type ActionToolName,
-  type CallTool,
+  type AnswerField,
+  type Call,
   type ConfirmSummary,
   type Decision,
-  type Exhausted,
-  NONE,
   type Outcome,
-  callOnce,
-  callRepeated,
-  choose,
-  exhausted,
-  external,
-  final,
+  askAnswer,
+  askOptions,
+  askRetry,
+  callTool,
+  done,
   ongoing,
-  provide,
 } from "./nextAction.js";
 import { stateDecision } from "./trackDecisions.js";
 
@@ -43,38 +40,19 @@ const TRACK = "sodax_swap_submit_and_track";
 const CANCEL = "sodax_swap_cancel";
 const PREPARE = "sodax_swap_prepare";
 
-// Retries of a failure that may pass, so a stuck one ends with an answer for the user.
-const MAX_CALLS = 10;
 // What a failure that names no wait is retried after.
 const DEFAULT_RETRY_AFTER_SEC = 30;
-// Calls a person's answer leads back to, per reason: an agent answering for the user may never stop on its own.
-const MAX_ASKS = 3;
-
-const retryKey = (tool: ActionToolName, ...parts: string[]) => [tool, ...parts].join(":");
-/** One workflow's failures, told apart without writing the caller's arguments back. */
-const argsDigest = (args: Record<string, unknown>) => hashTag(JSON.stringify(args));
-
-/**
- * A call a person's answer leads to, counted per workflow under a key the answers don't change: a new hash or chain
- * each time still runs out.
- */
-export const answered = (call: CallTool, reason: string, onExhausted: Exhausted) =>
-  callRepeated(call, { maxAttempts: MAX_ASKS, retryKey: retryKey(call.tool, "ask", reason) }, onExhausted);
-// Past the bound: before a send nothing is at stake and the workflow ends; after one, whoever can recover it.
-const ENDED = exhausted(NONE, true);
-const HELP_DESK = exhausted(external("help_desk"), false);
 
 const giveUp = (what: "swap" | "bridge") =>
   `tell the user this server can't follow the ${what} right now, that they must not send it again, and to give the ${what}'s transaction hash and this result's requestId to ${SODAX_HELP_DESK}.`;
 
 /**
- * Any failure after the user's wallet sent something: one that may pass is the same call again, a few
- * times at most, and none is a reason to send the swap again. Nothing is claimed about the tx: the
- * failure may have come before it was checked.
+ * Any failure after the user's wallet sent something: one that may pass is the same call again, and none is a
+ * reason to send the swap again. Nothing is claimed about the tx: the failure may have come before it was checked.
  */
 const afterSendAdvice = (tool: string, sent: string, failure: ActionError, seconds: number, what: "swap" | "bridge") =>
   failure.retryable
-    ? `Call ${tool} again in ${seconds} seconds with the same arguments, at most ${MAX_CALLS} times, and don't send the ${sent} again meanwhile. If it still fails, stop: ${giveUp(what)}`
+    ? `Call ${tool} again in ${seconds} seconds with the same arguments, and don't send the ${sent} again meanwhile. If it keeps failing, stop: ${giveUp(what)}`
     : `${nextStepOf(failure, what)} The user must not send the ${what} again.`;
 
 /**
@@ -89,19 +67,19 @@ const wontPass = (sent: boolean, what: "swap" | "bridge") =>
 export const helpFor = (what: "swap" | "bridge") => (what === "bridge" ? BRIDGE_HELP : SWAP_HELP);
 
 /**
- * A failure that may pass, before anything was sent: the same call again, as often as the action makes it. A throw
- * site's own advice stays; the code's generic one is replaced, as it can't say when or how often.
+ * A failure that may pass, before anything was sent: the same call again. A throw site's own advice stays; the code's
+ * generic one is replaced, as it can't say when.
  */
 const beforeSendAdvice = (tool: string, failure: ActionError, seconds: number, what: "swap" | "bridge") => {
   if (!hasDefaultNextStep(failure)) {
-    return `${nextStepOf(failure, what)} Retry at most ${MAX_CALLS} times in a row, ${seconds} seconds apart.`;
+    return `${nextStepOf(failure, what)} To retry, call ${tool} again in ${seconds} seconds with the same arguments.`;
   }
   const unavailable =
     failure.code === "CHAIN_UNAVAILABLE"
       ? "that chain can't be read right now (error.message names it) and to try again later"
       : `the SODAX ${what} service is unavailable right now`;
   const help = failure.code === "INTERNAL" ? ` ${helpFor(what)}` : "";
-  return `Call ${tool} again in ${seconds} seconds with the same arguments, at most ${MAX_CALLS} times in a row. If it still fails, stop: tell the user ${unavailable}.${help}`;
+  return `Call ${tool} again in ${seconds} seconds with the same arguments. If it keeps failing, stop: tell the user ${unavailable}.${help}`;
 };
 
 // A swap deposits the token the user sends into its hub vault and withdraws the one they receive.
@@ -154,7 +132,7 @@ function balanceNextStep(
 
 /** A balance read answers on its own: nothing follows from it. */
 export const balanceDecision = (balances: BalanceResult, purpose: TokenPurpose = "swap"): Decision =>
-  final(balanceNextStep(balances, purpose), NONE);
+  done(balanceNextStep(balances, purpose));
 
 /**
  * Built from catalog symbols, addresses and chain names only, never from the caller's
@@ -201,12 +179,23 @@ export function resolveNextStep(resolution: Resolution, purpose: TokenPurpose = 
 
 export function resolveDecision(resolution: Resolution, purpose: TokenPurpose = "swap"): Decision {
   const nextStep = resolveNextStep(resolution, purpose);
-  if (resolution.status === "resolved") return final(nextStep, NONE);
-  // A pick is looked up again and resolves; a value the user names may not, so that loop is bounded.
-  const again = answered(callOnce("sodax_resolve_token", "same"), resolution.status, ENDED);
+  if (resolution.status === "resolved") return done(nextStep);
+  // The lookup again, for the same toolset, on the chain and token the user picks or names.
+  const lookup = (args: Record<string, unknown>): Call => ({
+    tool: "sodax_resolve_token",
+    args: { for: purpose, ...args },
+  });
   const options = resolutionOptions(resolution, { token: "query", chain: "chain" });
-  if (options.length === 0) return ongoing(nextStep, provide(["chain", "query"], again));
-  return ongoing(nextStep, choose("query", options, again));
+  if (options.length === 0) {
+    return ongoing(nextStep, askAnswer("Which token, on which chain, do you mean?", ["chain", "query"], lookup({})));
+  }
+  return ongoing(
+    nextStep,
+    askOptions(
+      "Which token do you mean?",
+      options.map(({ label, args }) => ({ label, call: lookup(args) })),
+    ),
+  );
 }
 
 // ── Quotes ──────────────────────────────────────────────────────────────
@@ -304,14 +293,38 @@ export const SIGN_NON_EVM_TX: Record<NonEvmSourceType, string> = {
     "the wallet signs signedDoc in direct mode (bodyBytes and authInfoBytes in base64) and broadcasts it, or an EIP-712 wallet sends the same contract execution from that account; any other transaction from the account first makes the signed one unusable",
 };
 
+/** The arguments that price or prepare this quote again, as the catalog names its sides. */
+const pairArgsOf = ({ from, to }: SwapQuote) => ({
+  fromChain: from.chain.key,
+  fromToken: from.address,
+  toChain: to.chain.key,
+  toToken: to.address,
+  amount: from.amount,
+});
+
+/** How the user is asked for the addresses preparing needs. */
+export const addressQuestion = (fields: readonly AddressField[], fromChain: string, toChain: string) =>
+  `What is ${fields
+    .map(field =>
+      field === "fromAddress" ? `your wallet address on ${fromChain}` : `the address to receive at on ${toChain}`,
+    )
+    .join(", and ")}?`;
+
 /**
  * A price asks for what preparing needs; a ready quote is shown to the user, signed in order, and tracked from the
- * moment its last step is broadcast. Track gets the chain too, so a quote this server lost still has its deposit
- * checked.
+ * moment its last step is broadcast.
  */
 export function quoteDecision(quote: SwapQuote): Decision {
   const nextStep = quoteNextStep(quote);
-  if (quote.status === "price") return ongoing(nextStep, provide(quote.prepareNeeds, callOnce(PREPARE, "same")));
+  if (quote.status === "price") {
+    return ongoing(
+      nextStep,
+      askAnswer(addressQuestion(quote.prepareNeeds, quote.from.chain.name, quote.to.chain.name), quote.prepareNeeds, {
+        tool: PREPARE,
+        args: pairArgsOf(quote),
+      }),
+    );
+  }
   const { from, to, partnerFee } = quote;
   const allowance = approveOf(quote);
   const summary: ConfirmSummary = {
@@ -331,23 +344,14 @@ export function quoteDecision(quote: SwapQuote): Decision {
       ...(sendsToOwnAddressElsewhere(quote) ? (["own_address_other_chain"] as const) : []),
     ],
   };
-  const afterSend = {
-    ...callOnce(TRACK, { quoteId: quote.quoteId }),
-    on: "broadcast" as const,
-    needs: ["txHash"] as ["txHash"],
-  };
   return ongoing(nextStep, {
-    type: "confirm",
-    summary,
-    next: {
-      type: "execute",
-      chain: from.chain.key,
-      stepsAt: "steps",
-      ...(quote.batch && { batchAt: "batch" as const }),
-      waitFor: "receipt_success",
-      expiresAt: quote.expiresAt,
-      afterSend,
-    },
+    type: "wallet_send",
+    chain: from.chain.key,
+    stepsAt: "steps",
+    ...(quote.batch && { batchAt: "batch" as const }),
+    confirm: summary,
+    expiresAt: quote.expiresAt,
+    afterSend: { tool: TRACK, args: { quoteId: quote.quoteId }, needs: "txHash" },
   });
 }
 
@@ -377,16 +381,16 @@ export function cancelDecision(result: CancelResult): Decision {
       if (result.reason === "not_submitted") {
         return ongoing(
           `The swap service doesn't have this swap yet, so there's nothing to cancel there: call ${TRACK} with the same txHash and quoteId first, which submits it, and follow its answer. ${noResend}`,
-          callOnce(TRACK, args),
+          callTool(TRACK, args),
         );
       }
       if (result.reason === "not_on_hub_yet") {
         return ongoing(
           `The swap hasn't reached the SODAX hub yet, where a cancel acts: call ${CANCEL} again in about ${DEFAULT_RETRY_AFTER_SEC} seconds with the same arguments. ${noResend}`,
-          callOnce(CANCEL, args, DEFAULT_RETRY_AFTER_SEC),
+          callTool(CANCEL, args, DEFAULT_RETRY_AFTER_SEC),
         );
       }
-      return final(`${NOT_CANCELLABLE[result.reason][0]} ${noResend}`, NONE, NOT_CANCELLABLE[result.reason][1]);
+      return done(`${NOT_CANCELLABLE[result.reason][0]} ${noResend}`, NOT_CANCELLABLE[result.reason][1]);
     case "ready": {
       const [step] = result.steps;
       const send =
@@ -396,29 +400,27 @@ export function cancelDecision(result: CancelResult): Decision {
       return ongoing(
         `Once the user confirms they want to cancel, ${send}. Right after it is broadcast, call ${CANCEL} again with the same arguments plus its hash as cancelTxHash. Cancelling costs gas, and one cancel is taken per swap: don't build another.`,
         {
-          type: "execute",
+          type: "wallet_send",
           chain: result.chain?.key ?? "",
           stepsAt: "steps",
-          waitFor: "receipt_success",
-          afterSend: { ...callOnce(CANCEL, args), on: "broadcast", needs: ["cancelTxHash"] },
+          confirm: { kind: "cancel", chain: result.chain?.key ?? "", txHash },
+          afterSend: { tool: CANCEL, args, needs: "cancelTxHash" },
         },
       );
     }
     case "cancelling":
       return ongoing(
         `The cancel is sent and on its way to the SODAX hub: call ${CANCEL} again in about ${result.retryAfterSec} seconds with the same arguments. The user must not send another cancel or the swap again.`,
-        callOnce(CANCEL, { ...args, cancelTxHash: result.cancelTxHash }, result.retryAfterSec),
+        callTool(CANCEL, { ...args, cancelTxHash: result.cancelTxHash }, result.retryAfterSec),
       );
     case "cancelled":
-      return final(
+      return done(
         `The swap is cancelled: its funds are returned to the user's source address. ${noResend}`,
-        NONE,
         "cancelled",
       );
     case "cancel_unconfirmed":
-      return final(
+      return done(
         `The cancel (${result.cancelTxHash}) was sent, but the swap service doesn't show the swap cancelled. sodax_get_balance on the user's source address shows whether the funds came back; if they haven't, tell the user to give the swap's transaction hash ${txHash} and this result's requestId to ${SODAX_HELP_DESK}. They must not send another cancel or the swap again.`,
-        external("help_desk"),
         "unknown",
       );
   }
@@ -443,29 +445,31 @@ export function errorDecision(failure: ActionError, { tool, args }: FailureConte
   const advice = sent
     ? afterSendAdvice(tool, tool === CANCEL ? "cancel" : what, failure, seconds, what)
     : nextStepOf(failure, what);
-  // The field the throw site named, which the user is asked again; a failure that names none is handed off.
+  // The field the throw site named, which the user is asked again; a failure that names none ends the call.
   const named = failure.details?.field;
   const field = typeof named === "string" ? named : undefined;
-  const same = (overrides?: Record<string, unknown>) => ({
-    ...callOnce(tool, "same"),
-    ...(overrides && { args: overrides }),
-  });
-  // The same call once a person has answered, counted per code: an agent answering for them still stops.
-  const answer = (overrides?: Record<string, unknown>) =>
-    answered(same(overrides), failure.code, sent ? HELP_DESK : ENDED);
-  // After a send, a failure nothing here can fix keeps the hash and goes to whoever can recover it.
-  const stuck = (nextStep = hasDefaultNextStep(failure) ? wontPass(sent, what) : advice) =>
-    ongoing(nextStep, external(sent ? "help_desk" : "service_unavailable"));
-  // After a send, a user who can't answer is sent to whoever can recover the swap.
-  const declined = sent ? HELP_DESK : undefined;
-  const askFor = (fields: string[]) => ongoing(advice, provide(fields, answer(), declined));
-  const pick = (onDecline = declined) => {
+  // The failed call's own arguments, as its schema read them. Each passed the screening the call starts with; one
+  // that wouldn't is never handed back.
+  const refused = Object.keys(args).filter(name => !passesScreen(name, args[name], what));
+  const kept = Object.fromEntries(Object.entries(args).filter(([name]) => !refused.includes(name)));
+  const same = (overrides?: Record<string, unknown>): Call => ({ tool, args: { ...kept, ...overrides } });
+  // The calls end here. After a send that says nothing of the swap: where its funds are isn't known.
+  const over = (nextStep: string) => done(nextStep, sent ? "unknown" : undefined);
+  const stuck = (nextStep = hasDefaultNextStep(failure) ? wontPass(sent, what) : advice) => over(nextStep);
+  const askFor = (fields: (string | AnswerField)[]) =>
+    ongoing(advice, askAnswer(fieldsQuestion(fields), fields, same()));
+  const pick = () => {
     if (!field) return stuck();
     const options = failure.hint?.options ?? [];
-    return options.length > 0 ? ongoing(advice, choose(field, options, answer(), onDecline)) : askFor([field]);
+    if (options.length === 0) return askFor([field]);
+    return ongoing(
+      advice,
+      askOptions(
+        pickQuestion(field),
+        options.map(option => ({ label: option.label, call: same(option.args) })),
+      ),
+    );
   };
-  // This call's own failures, whatever their codes: a flaky upstream alternating 503 and 429 still runs out.
-  const key = retryKey(tool, argsDigest(args));
   switch (failure.code) {
     case "INTERNAL":
     case "RATE_LIMITED":
@@ -473,18 +477,13 @@ export function errorDecision(failure: ActionError, { tool, args }: FailureConte
     case "UPSTREAM_UNAVAILABLE":
       // Its throw site says it won't pass: the same build fails the same way.
       if (!failure.retryable) return stuck();
-      // The same call again, counted while it keeps failing in a row.
       return ongoing(
         sent ? advice : beforeSendAdvice(tool, failure, seconds, what),
-        callRepeated(
-          callOnce(tool, "same", seconds),
-          { maxAttempts: MAX_CALLS, retryKey: key, consecutive: true },
-          sent ? HELP_DESK : exhausted(external("service_unavailable"), false),
-        ),
+        callTool(tool, same().args, seconds),
       );
     case "UNKNOWN_TOKEN":
       // A token this server can't read for the wallet: nothing the user picks changes that.
-      if (failure.details?.reason === "unreadable") return final(advice, NONE);
+      if (failure.details?.reason === "unreadable") return over(advice);
       return pick();
     case "UNSUPPORTED_CHAIN":
     case "UNSUPPORTED_SOURCE":
@@ -492,51 +491,40 @@ export function errorDecision(failure: ActionError, { tool, args }: FailureConte
       return pick();
     case "INVALID_TX_HASH": {
       const format = failure.details?.format;
-      return field
-        ? ongoing(advice, provide([{ name: field, ...(typeof format === "string" && { format }) }], answer(), declined))
-        : stuck();
+      return field ? askFor([{ name: field, ...(typeof format === "string" && { format }) }]) : stuck();
     }
     case "INVALID_ADDRESS": {
       const missing = failure.details?.missing;
       if (Array.isArray(missing)) return askFor(missing.map(String));
       return field ? askFor([field]) : stuck();
     }
-    case "QUOTE_MISMATCH":
-      // A cancel offers the tx its quote was used for; a user whose swap it isn't gives that swap's own quoteId.
-      if (failure.hint?.options) return pick(exhausted(provide(["quoteId"], answer(), declined), false));
-      return field ? askFor([field]) : stuck();
     case "INVALID_AMOUNT":
-    case "QUOTE_NOT_FOUND":
     case "PRICE_OFF_MARKET":
       return field ? askFor([field]) : stuck();
     case "AMOUNT_TOO_LOW": {
+      // Only a tool that takes an amount can be asked for another.
+      if (!("amount" in args)) return stuck();
       const { suggestedAmount, symbol } = failure.details ?? {};
       if (typeof suggestedAmount === "string" && typeof symbol === "string") {
-        return ongoing(advice, {
-          type: "confirm",
-          summary: { kind: "amount", amount: suggestedAmount, symbol },
-          next: answer({ amount: suggestedAmount }),
-        });
+        return ongoing(
+          advice,
+          askOptions(`Do you want to ${what} ${suggestedAmount} ${symbol} instead?`, [
+            { label: `${suggestedAmount} ${symbol}`, call: same({ amount: suggestedAmount }) },
+          ]),
+        );
       }
-      return ongoing(advice, provide(["amount"], answer(), declined));
+      return askFor(["amount"]);
     }
     case "DEADLINE_TOO_SHORT": {
       const minutes = Number(args.deadlineMinutes);
-      // Retried once, at the default: a longer deadline than that means the builds are slow, not the deadline short.
+      // Retried at the default, which this branch can't return twice: a longer deadline than that means the builds
+      // are slow, not the deadline short.
       if (tool === PREPARE && minutes < DEFAULT_DEADLINE_MINUTES) {
-        return ongoing(
-          advice,
-          callRepeated(
-            same({ deadlineMinutes: DEFAULT_DEADLINE_MINUTES }),
-            { maxAttempts: 1, retryKey: `${key}:deadline` },
-            exhausted(external("service_unavailable"), false),
-          ),
-        );
+        return ongoing(advice, callTool(tool, same({ deadlineMinutes: DEFAULT_DEADLINE_MINUTES }).args));
       }
       if (sent) return stuck();
-      return ongoing(
+      return over(
         `Preparing the ${what} took too long to leave time to send it: tell the user the ${what} service is slow right now, and to come back later.`,
-        external("service_unavailable"),
       );
     }
     case "SWAP_REJECTED":
@@ -546,36 +534,91 @@ export function errorDecision(failure: ActionError, { tool, args }: FailureConte
         case "no_liquidity":
         case "amount_too_large":
           // Track and cancel take no amount: after a send there's nothing to ask for.
-          return sent ? stuck() : ongoing(advice, provide(["amount", { name: "toToken", optional: true }], answer()));
+          return sent || !("amount" in args) ? stuck() : askFor(["amount", { name: "toToken", optional: true }]);
         case "not_bridgeable":
           return pick();
         case "same_chain":
         case "above_limit":
           return field && !sent ? askFor([field]) : stuck();
         case "wallet_cannot_build":
-          return failure.hint?.balance ? ongoing(advice, callOnce("sodax_get_balance", failure.hint.balance)) : stuck();
+          return failure.hint?.balance ? ongoing(advice, callTool("sodax_get_balance", failure.hint.balance)) : stuck();
         case "trustline_room":
-          return ongoing(advice, external("wallet_setup", answer()));
+          return ongoing(
+            advice,
+            askRetry("Can you raise that trustline limit in your Stellar wallet, then tell me once it's done?", same()),
+          );
         default:
           if (sent) return stuck();
           // The workflow ends: a try with other inputs is a new one.
-          return final(
+          return over(
             hasDefaultNextStep(failure)
               ? `Tell the user the ${what} service refused this ${what}, so nothing was prepared. If they want to try again, check the tokens, amount and addresses with them and start over.`
               : advice,
-            NONE,
           );
       }
     case "SWAP_MISMATCH":
     case "BRIDGE_MISMATCH":
       // Built wrong: never signed. After a send (a cancel built wrong), the swap itself still stands.
-      return sent ? stuck() : final(advice, NONE);
+      return sent ? stuck() : over(advice);
     case "DESTINATION_NOT_READY":
-      return ongoing(advice, external("destination_not_ready", answer()));
+      return ongoing(
+        advice,
+        askRetry("Can you set the recipient up to receive this token, then tell me once it's done?", same()),
+      );
     case "API_KEY_REQUIRED":
+      return ongoing(advice, askRetry("Can you connect with a valid SODAX API key, then tell me?", same()));
     case "QUOTE_KEY_MISMATCH":
-      return ongoing(advice, external("api_key"));
-    case "SECRET_REJECTED":
-      return ongoing(advice, external("secret_exposed", field ? provide([field], answer()) : undefined));
+      return ongoing(
+        advice,
+        askRetry(`Can you connect with the SODAX API key this ${what} was prepared with, then tell me?`, same()),
+      );
+    case "SECRET_REJECTED": {
+      if (!field) return over(advice);
+      // The field that was refused, and any other that reads as a secret, are asked for again.
+      return askFor([...new Set([field, ...refused])]);
+    }
   }
 }
+
+/** Whether one argument passes the screening every call starts with. */
+function passesScreen(name: string, value: unknown, product: "swap" | "bridge"): boolean {
+  try {
+    screenSecrets({ [name]: value }, product);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// What each argument is, in a question to the user. A field with no entry is asked for by its name.
+const FIELD_ASKS: Record<string, string> = {
+  fromChain: "the chain to send from",
+  toChain: "the chain to receive on",
+  chain: "the chain",
+  fromToken: "the token to send",
+  toToken: "the token to receive",
+  query: "the token",
+  token: "the token",
+  amount: "the amount to send, in token units",
+  fromAddress: "your wallet address on the source chain",
+  toAddress: "the address to receive at on the destination chain",
+  address: "the wallet address",
+  txHash: "the hash of the transaction your wallet sent",
+  cancelTxHash: "the hash of the cancel transaction your wallet sent",
+  quoteId: "the quoteId sodax_swap_prepare returned",
+  bridgeId: "the bridgeId sodax_bridge_prepare returned",
+};
+
+const nameOf = (field: string | AnswerField) => (typeof field === "string" ? field : field.name);
+
+/** The question that asks the user for `fields`. */
+export const fieldsQuestion = (fields: (string | AnswerField)[]) =>
+  `What is ${fields.map(field => FIELD_ASKS[nameOf(field)] ?? nameOf(field)).join(", and ")}?`;
+
+/** The question that offers the user options for `field`. */
+const pickQuestion = (field: string) =>
+  /chain/i.test(field)
+    ? "Which chain do you mean?"
+    : /token|query/i.test(field)
+      ? "Which token do you mean?"
+      : "Which one do you mean?";

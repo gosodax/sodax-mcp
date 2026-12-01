@@ -129,12 +129,15 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
   );
 }
 
-/** The output as structured content and, for clients that pass only `content` on, as compact JSON text. */
+/**
+ * The output as structured content and as text: the instruction first, where a model reading only `content` meets it
+ * before anything else, then the same result as compact JSON.
+ */
 function toResult(output: ActionOutput, isError = false): CallToolResult {
   const { requestId } = getRequestContext();
   const out = requestId ? { ...output, requestId } : output;
   return {
-    content: [{ type: "text", text: JSON.stringify(out) }],
+    content: [{ type: "text", text: `Next: ${output.nextStep}\n\n${JSON.stringify(out)}` }],
     structuredContent: out,
     ...(isError && { isError }),
   };

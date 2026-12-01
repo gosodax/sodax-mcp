@@ -40,7 +40,7 @@ export function registerBridgeTools(server: McpServer): void {
   registerActionTool(
     server,
     "sodax_bridge_tokens",
-    "List the tokens that bridge from one chain to another, as nextAction's options, each with the token it arrives as; without toChain, the chains a bridge reaches from fromChain. Reads no chain and builds nothing: use it to find what to bridge before sodax_bridge_preview or sodax_bridge_prepare.",
+    "List the tokens that bridge from one chain to another (pairs), each with the token it arrives as; without toChain, the chains a bridge reaches from fromChain, as nextAction's options. Reads no chain and builds nothing: use it to find what to bridge before sodax_bridge_preview or sodax_bridge_prepare.",
     {
       fromChain: chainArg().describe("Source chain name, ticker, key or EVM chain id."),
       toChain: chainArg()
@@ -54,8 +54,7 @@ export function registerBridgeTools(server: McpServer): void {
         return { ...reached, ...destinationsDecision(reached) };
       }
       const listed = listBridgePairs(fromChain, toChain);
-      // The pairs go out once, as the decision's options.
-      return { status: listed.status, from: listed.from, to: listed.to, ...pairsDecision(listed) };
+      return { ...listed, ...pairsDecision(listed) };
     },
     BRIDGE_MODULE,
   );

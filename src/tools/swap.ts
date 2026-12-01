@@ -127,7 +127,7 @@ export function registerSwapTools(server: McpServer): void {
         getRequestContext().partnerFee,
       );
       // Nothing submits the deposit unless track is called; a field is harder to miss than a sentence. Kept for
-      // clients that read it, though nextAction's execute.afterSend says the same.
+      // clients that read it, though nextAction's afterSend says the same.
       const afterSend: AfterSend | undefined =
         quote.status === "ready"
           ? { tool: "sodax_swap_submit_and_track", args: { quoteId: quote.quoteId }, needs: "txHash" }
@@ -235,7 +235,7 @@ export function registerTokenTools(server: McpServer, purposes: Purposes = ["swa
   );
 }
 
-/** What a ready quote tells the agent to call once the wallet has sent the swap: `execute.afterSend`, kept as a field. */
+/** What a ready quote tells the agent to call once the wallet has sent the swap: `nextAction.afterSend`, kept as a field. */
 export interface AfterSend {
   tool: "sodax_swap_submit_and_track";
   args: { quoteId: string };

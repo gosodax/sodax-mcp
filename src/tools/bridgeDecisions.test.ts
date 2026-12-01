@@ -16,12 +16,7 @@ import {
   previewed,
   reached,
 } from "./__fixtures__/bridgeResults.js";
-import {
-  type ToolResult,
-  contractBreaks,
-  unboundedAnswers,
-  unboundedTopCall,
-} from "./__fixtures__/nextActionChecks.js";
+import { TOOL_ARGS, TOOL_FIELD, type ToolResult, contractBreaks } from "./__fixtures__/nextActionChecks.js";
 import { pairsDecision, prepareDecision } from "./bridgeDecisions.js";
 import type { ActionToolName, Decision } from "./nextAction.js";
 import { balanceDecision, errorDecision } from "./swapDecisions.js";
@@ -29,42 +24,62 @@ import { balanceDecision, errorDecision } from "./swapDecisions.js";
 const TRACK = "sodax_bridge_submit_and_track";
 const TOOLS: ActionToolName[] = ["sodax_bridge_tokens", "sodax_bridge_preview", "sodax_bridge_prepare", TRACK];
 const decided = (result: ToolResult) => result as unknown as Decision;
-const LOOKUPS: [string, Decision][] = [
-  ["tokens", decided(listed())],
-  ["tokens empty", decided(listed({ ...PAIRS, pairs: [] }))],
-  ["destinations", decided(reached())],
-  ["destinations empty", decided(reached({ ...DESTINATIONS, destinations: [] }))],
-  ["preview", decided(previewed())],
-  ["preview non-EVM", decided(previewed({ ...PREVIEW, prepareNeeds: ["fromAddress", "toAddress"] }))],
-  ["prepare", decided(prepared())],
-  ["prepare non-EVM", decided(prepared(NON_EVM_READY))],
-  ["prepare without approve", decided(prepared({ ...READY, steps: READY.steps.slice(-1), batch: undefined }))],
+type Case = [name: string, tool: ActionToolName | undefined, decision: Decision];
+const TWIN = { ...PAIRS.pairs[0], from: { ...PAIRS.pairs[0].from, address: "0xother" } };
+const LOOKUPS: Case[] = [
+  ["tokens", undefined, decided(listed())],
+  ["tokens, several", undefined, decided(listed({ ...PAIRS, pairs: [...PAIRS.pairs, TWIN] }))],
+  ["tokens empty", undefined, decided(listed({ ...PAIRS, pairs: [] }))],
+  ["destinations", undefined, decided(reached())],
+  ["destinations empty", undefined, decided(reached({ ...DESTINATIONS, destinations: [] }))],
+  ["preview", undefined, decided(previewed())],
+  ["preview non-EVM", undefined, decided(previewed({ ...PREVIEW, prepareNeeds: ["fromAddress", "toAddress"] }))],
+  ["prepare", undefined, decided(prepared())],
+  ["prepare non-EVM", undefined, decided(prepared(NON_EVM_READY))],
+  [
+    "prepare without approve",
+    undefined,
+    decided(prepared({ ...READY, steps: READY.steps.slice(-1), batch: undefined })),
+  ],
   [
     "prepare with fee",
+    undefined,
     decided(
       prepared({ ...READY, partnerFee: { amount: "0.05", symbol: "USDC" }, to: { ...READY.to, amount: "4.95" } }),
     ),
   ],
 ];
-const ERRORS: [string, Decision][] = TOOLS.flatMap(tool =>
+const ERRORS: Case[] = TOOLS.flatMap(tool =>
   ACTION_ERROR_CODES.map(
-    code =>
-      [
-        `${tool} ${code}`,
-        decided(failure(code, tool, { amount: "5" }, { field: tool === TRACK ? "txHash" : "amount" })),
-      ] as [string, Decision],
+    (code): Case => [
+      `${tool} ${code}`,
+      tool,
+      decided(failure(code, tool, TOOL_ARGS[tool], { field: TOOL_FIELD[tool] })),
+    ],
   ),
 );
-const SPECIAL_ERRORS: [string, ActionError][] = [
+// Each as its throw site builds it, from the tools that take the fields it names (`on`), and from all of them as a
+// wording check.
+const PAIR_TOOLS: ActionToolName[] = ["sodax_bridge_preview", "sodax_bridge_prepare"];
+const SPECIAL_ERRORS: [string, ActionError, on?: ActionToolName[]][] = [
   [
     "pair",
     new ActionError("BRIDGE_REJECTED", "No.", {
       details: { reason: "not_bridgeable", field: "toToken" },
       hint: { options: [{ label: "USDC", args: { toToken: "0xtoken" } }] },
     }),
+    PAIR_TOOLS,
   ],
-  ["chain", new ActionError("BRIDGE_REJECTED", "No.", { details: { reason: "same_chain", field: "toChain" } })],
-  ["limit", new ActionError("BRIDGE_REJECTED", "No.", { details: { reason: "above_limit", field: "amount" } })],
+  [
+    "chain",
+    new ActionError("BRIDGE_REJECTED", "No.", { details: { reason: "same_chain", field: "toChain" } }),
+    ["sodax_bridge_tokens", ...PAIR_TOOLS],
+  ],
+  [
+    "limit",
+    new ActionError("BRIDGE_REJECTED", "No.", { details: { reason: "above_limit", field: "amount" } }),
+    PAIR_TOOLS,
+  ],
   ["capacity", new ActionError("BRIDGE_REJECTED", "No.", { details: { reason: "no_capacity" } })],
   [
     "wallet",
@@ -73,7 +88,11 @@ const SPECIAL_ERRORS: [string, ActionError][] = [
       hint: { balance: { chain: "solana", address: "wallet", token: "native", for: "bridge" } },
     }),
   ],
-  ["recipient", new ActionError("INVALID_ADDRESS", "No.", { details: { missing: ["fromAddress", "toAddress"] } })],
+  [
+    "recipient",
+    new ActionError("INVALID_ADDRESS", "No.", { details: { missing: ["fromAddress", "toAddress"] } }),
+    ["sodax_bridge_prepare"],
+  ],
   ["amount", new ActionError("AMOUNT_TOO_LOW", "No.", { details: { suggestedAmount: "1", symbol: "USDC" } })],
   ["unreadable token", new ActionError("UNKNOWN_TOKEN", "No.", { details: { reason: "unreadable" } })],
   // A code that usually passes, which its throw site says won't: handed off in the tool's own words.
@@ -84,18 +103,24 @@ const FOR_BRIDGE = (["sodax_resolve_token", "sodax_get_balance"] as const).flatM
   [...SPECIAL_ERRORS, ["internal", new ActionError("INTERNAL", "No.")] as const].map(
     ([name, error]): [string, Decision] => [
       `${tool} for a bridge ${name}`,
-      errorDecision(error, { tool, args: { for: "bridge" } }),
+      errorDecision(error, { tool, args: { ...TOOL_ARGS[tool], for: "bridge" } }),
     ],
   ),
 );
 const NATIVE = { symbol: "ETH", address: "0x0", amount: "1", baseUnits: "1" };
+// Thrown by a tool that takes what it names: its calls are checked against that tool's inputs.
+const THROWN: Case[] = TOOLS.flatMap(tool =>
+  SPECIAL_ERRORS.filter(([, , on]) => !on || on.includes(tool)).map(
+    ([name, error]): Case => [`${tool} ${name}`, tool, errorDecision(error, { tool, args: TOOL_ARGS[tool] })],
+  ),
+);
+const CHECKED: Case[] = [...LOOKUPS, ...ERRORS, ...THROWN];
 const ALL: [string, Decision][] = [
-  ...LOOKUPS,
-  ...ERRORS,
+  ...CHECKED.map(([name, , decision]): [string, Decision] => [name, decision]),
   ...TOOLS.flatMap(tool =>
-    SPECIAL_ERRORS.map(([name, error]): [string, Decision] => [
+    SPECIAL_ERRORS.filter(([, , on]) => on && !on.includes(tool)).map(([name, error]): [string, Decision] => [
       `${tool} ${name}`,
-      errorDecision(error, { tool, args: {} }),
+      errorDecision(error, { tool, args: TOOL_ARGS[tool] }),
     ]),
   ),
   ...FOR_BRIDGE,
@@ -112,26 +137,24 @@ const ALL: [string, Decision][] = [
   ],
 ];
 
-// The lookups that advance to another call: a pair to its preview, a chain to its pairs.
-const FORWARD: Record<string, ActionToolName> = { tokens: "sodax_bridge_preview", destinations: "sodax_bridge_tokens" };
+const find = (name: string) => {
+  const found = CHECKED.find(([label]) => label === name);
+  if (!found) throw new Error(`no fixture ${name}`);
+  return found[2];
+};
 
 describe("every bridge decision", () => {
-  it.each(ALL)("%s keeps the contract", (_, decision) => {
-    expect(contractBreaks(decision)).toEqual([]);
+  it.each(CHECKED)("%s keeps the contract", (name, from, decision) => {
+    expect(contractBreaks(decision, { from, sends: name.startsWith("prepare") })).toEqual([]);
   });
 
-  it.each(ALL)("%s makes no unbounded call that can loop", (_, decision) => {
-    const call = unboundedTopCall(decision);
-    // A wallet build refusal reads a balance, whose result is terminal.
-    if (call) expect(call.tool).toBe("sodax_get_balance");
-  });
-
-  it.each(ALL)("%s bounds every call an answer leads back to", (name: string, decision: Decision) => {
-    const calls = unboundedAnswers(decision.nextAction);
-    // These advance to a different tool; neither destination returns to its caller.
-    const forward = FORWARD[name] ?? (name.startsWith("preview") ? "sodax_bridge_prepare" : undefined);
-    expect(calls.every(call => call.tool === forward)).toBe(true);
-  });
+  it.each(ALL)(
+    "%s is terminal exactly when it is done, and has the wallet send only a prepared bridge",
+    (name, decision) => {
+      expect(decision.terminal).toBe(decision.nextAction.type === "done");
+      expect(decision.nextAction.type === "wallet_send").toBe(name.startsWith("prepare"));
+    },
+  );
 
   // The decisions shared with the swap tools take their words from the tool: a bridge's never names a swap, but in the
   // help desk's line, which covers both.
@@ -141,13 +164,25 @@ describe("every bridge decision", () => {
 });
 
 describe("bridge choices", () => {
-  it("asks for a pair, then an amount, before previewing its canonical addresses", () => {
+  it("offers each chain a source reaches as the lookup of its pairs", () => {
+    expect(find("destinations").nextAction).toEqual({
+      type: "ask_user",
+      question: "Which chain do you want to bridge to?",
+      options: [
+        { label: "Base", call: { tool: "sodax_bridge_tokens", args: { fromChain: ARBITRUM.key, toChain: BASE.key } } },
+      ],
+    });
+  });
+
+  it("asks for the amount of the only pair, before previewing its canonical addresses", () => {
     expect(pairsDecision(PAIRS)).toMatchObject({
       terminal: false,
       nextAction: {
-        type: "choose",
-        options: [
-          {
+        type: "ask_user",
+        answer: {
+          fields: [{ name: "amount" }],
+          call: {
+            tool: "sodax_bridge_preview",
             args: {
               fromChain: ARBITRUM.key,
               toChain: BASE.key,
@@ -155,32 +190,60 @@ describe("bridge choices", () => {
               toToken: READY.to.address,
             },
           },
-        ],
-        next: {
-          type: "provide",
-          fields: [{ name: "amount" }],
-          next: { type: "call_tool", tool: "sodax_bridge_preview" },
         },
       },
     });
   });
 
-  it("distinguishes pairs with the same symbols by their addresses", () => {
-    const second = { ...PAIRS.pairs[0], from: { ...PAIRS.pairs[0].from, address: "0xother" } };
-    const action = pairsDecision({ ...PAIRS, pairs: [...PAIRS.pairs, second] }).nextAction;
-    if (action.type !== "choose") throw new Error("expected pair choices");
-    expect(new Set(action.options.map(option => option.label)).size).toBe(2);
-    expect(action.options[1].args.fromToken).toBe("0xother");
+  it("asks for the pair too when several bridge, each named apart by its addresses", () => {
+    const { nextAction, nextStep } = pairsDecision({ ...PAIRS, pairs: [...PAIRS.pairs, TWIN] });
+    expect(nextAction).toMatchObject({
+      type: "ask_user",
+      answer: {
+        fields: [{ name: "fromToken" }, { name: "toToken" }, { name: "amount" }],
+        call: { tool: "sodax_bridge_preview", args: { fromChain: ARBITRUM.key, toChain: BASE.key } },
+      },
+    });
+    expect(nextStep).toContain(`USDC to USDC (${PAIRS.pairs[0].from.address} to ${PAIRS.pairs[0].to.address})`);
+    expect(nextStep).toContain(`USDC to USDC (0xother to ${PAIRS.pairs[0].to.address})`);
   });
 
   it("says a pair arrives as another token when its symbols differ", () => {
     const vault = { ...PAIRS.pairs[0], to: { symbol: "sodaUSDC", address: "0xvault" } };
-    const action = pairsDecision({ ...PAIRS, pairs: [...PAIRS.pairs, vault] }).nextAction;
-    if (action.type !== "choose") throw new Error("expected pair choices");
-    expect(action.options.map(option => option.label)).toEqual([
-      "USDC to USDC",
-      "USDC to sodaUSDC (sodaUSDC is a different token from USDC)",
-    ]);
+    const { nextStep } = pairsDecision({ ...PAIRS, pairs: [...PAIRS.pairs, vault] });
+    expect(nextStep).toContain("USDC to USDC, USDC to sodaUSDC (sodaUSDC is a different token from USDC).");
+  });
+
+  it("asks a preview's missing addresses, then prepares the same bridge with its canonical arguments", () => {
+    expect(find("preview non-EVM").nextAction).toEqual({
+      type: "ask_user",
+      question: "What is your wallet address on Arbitrum, and the address to receive at on Base?",
+      answer: {
+        fields: [{ name: "fromAddress" }, { name: "toAddress" }],
+        call: {
+          tool: "sodax_bridge_prepare",
+          args: {
+            fromChain: ARBITRUM.key,
+            fromToken: PREVIEW.from.address,
+            toChain: BASE.key,
+            toToken: PREVIEW.to.address,
+            amount: "5",
+          },
+        },
+      },
+    });
+  });
+
+  it("has the wallet send a prepared bridge once the user agreed, then tracks it with its hash", () => {
+    expect(find("prepare").nextAction).toMatchObject({
+      type: "wallet_send",
+      chain: ARBITRUM.key,
+      stepsAt: "steps",
+      batchAt: "batch",
+      confirm: { kind: "bridge", bridgeId: READY.bridgeId, recipient: READY.toAddress },
+      expiresAt: READY.expiresAt,
+      afterSend: { tool: TRACK, args: { bridgeId: READY.bridgeId }, needs: "txHash" },
+    });
   });
 
   it("names the approve only when there is one", () => {

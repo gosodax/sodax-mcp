@@ -5,8 +5,7 @@
 
 import { SODAX_HELP_DESK } from "../constants.js";
 import type { FollowState, NeedsSupport } from "../services/shared/states.js";
-import { type ActionToolName, type Decision, NONE, callOnce, external, final, ongoing, provide } from "./nextAction.js";
-import { exhausted } from "./nextAction.js";
+import { type ActionToolName, type Decision, askAnswer, askOptions, callTool, done, ongoing } from "./nextAction.js";
 
 /** What a result says of the swap or bridge it tracked, beyond its state. */
 export interface Tracked {
@@ -53,21 +52,24 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
     case "not_found":
       return ongoing(
         `This server has no ${id.field} like that: it expired, or the server restarted since. Ask the user for the ${id.field} ${words.prepare} returned for this transaction, and call again with it. Without it this server can't follow the ${what}: tell the user not to send it again, and to ${helpDesk(txHash)}.`,
-        provide([id.field], callOnce(tool, { txHash }), exhausted(external("help_desk"), true, "unknown")),
+        askAnswer(`What is the ${id.field} ${words.prepare} returned for this transaction?`, [id.field], {
+          tool,
+          args: { txHash },
+        }),
       );
     case "pending":
       return ongoing(
         result.reason === "not_mined"
           ? `The ${what} transaction isn't mined on ${chain} yet; ${again(result.retryAfterSec)}. ${noResend}`
           : `The ${what} is with the SODAX ${what} service, waiting to be processed; ${again(result.retryAfterSec)}. ${noResend}`,
-        callOnce(tool, args, result.retryAfterSec),
+        callTool(tool, args, result.retryAfterSec),
       );
     case "in_progress":
       return ongoing(
         result.stage === "cancelling"
           ? `The cancel is on its way to the SODAX hub; ${again(result.retryAfterSec)}. The user must not send another cancel or the ${what} again.`
           : `The ${what} is being processed (${result.stage}); ${again(result.retryAfterSec)}. ${noResend}`,
-        callOnce(tool, args, result.retryAfterSec),
+        callTool(tool, args, result.retryAfterSec),
       );
     case "delivered": {
       const got = result.minimumReceived;
@@ -75,7 +77,7 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
       const amount = got ? `at least ${got.amount} ${got.symbol}` : "the tokens";
       if (result.arrival === "confirmed") {
         const tx = result.dstTxHash ? ` (transaction ${result.dstTxHash})` : "";
-        return final(`The ${what} is complete: the recipient received ${amount} on ${to}${tx}.`, NONE, "succeeded");
+        return done(`The ${what} is complete: the recipient received ${amount} on ${to}${tx}.`, "succeeded");
       }
       const onItsWay =
         what === "swap"
@@ -84,46 +86,47 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
       if (result.retryAfterSec !== undefined) {
         return ongoing(
           `${onItsWay}; ${again(result.retryAfterSec)} to confirm they arrived. ${noResend}`,
-          callOnce(tool, args, result.retryAfterSec),
+          callTool(tool, args, result.retryAfterSec),
         );
       }
-      return final(
+      return done(
         `${onItsWay}; this server can't see them arrive. Tell the user sodax_get_balance on the recipient or ${to}'s explorer shows it; if they aren't there in 15 minutes, to ${helpDesk(txHash)}. ${noResend}`,
-        NONE,
         "sent",
       );
     }
     case "failed":
       if (result.funds === "returned") {
-        return final(
+        return done(
           `The ${what} was cancelled: its funds are returned to the user's address on ${chain}. ${noResend}`,
-          NONE,
           "cancelled",
         );
       }
       if (result.funds === "returning") {
-        return final(
+        return done(
           `The ${what} won't be filled: its funds are being returned to the user's address on ${chain}. ${noResend}`,
-          NONE,
           "refunding",
+        );
+      }
+      // Only a swap has an intent to cancel, and a cancel tool: a bridge never reports this, and is handed off if it does.
+      if (id.field !== "quoteId") {
+        return done(
+          `${SUPPORT.failed(what)}: the funds aren't lost; tell the user to ${helpDesk(txHash)}. ${noResend}`,
+          "held",
         );
       }
       return ongoing(
         `The SODAX swap service couldn't complete this swap, and its funds wait in the swap's open intent on the SODAX hub: the user gets them back by cancelling it. Ask whether to cancel, then call sodax_swap_cancel with the same arguments. ${noResend}`,
-        {
-          type: "confirm",
-          summary: { kind: "cancel", chain: result.chain?.key ?? "", txHash },
-          next: callOnce("sodax_swap_cancel", args),
-        },
+        askOptions("Do you want to cancel the swap to get its funds back?", [
+          { label: "Cancel the swap", call: { tool: "sodax_swap_cancel", args } },
+        ]),
       );
     case "needs_support": {
       const funds =
         result.reason === "cancel_unconfirmed"
           ? `sodax_get_balance on the user's address on ${chain} shows whether the funds came back; if they haven't,`
           : "the funds aren't lost;";
-      return final(
+      return done(
         `${SUPPORT[result.reason](what)}: ${funds} tell the user to ${helpDesk(txHash)}. ${noResend}`,
-        result.alerted ? NONE : external("help_desk"),
         result.reason === "stalled" || result.reason === "cancel_unconfirmed" ? "unknown" : "held",
       );
     }

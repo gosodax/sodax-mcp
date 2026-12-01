@@ -202,7 +202,7 @@ function registerNextActionContract(server: McpServer): void {
     {
       title: "The nextAction contract",
       description:
-        "How a runtime follows the nextAction every swap and bridge tool result carries: the action types, who acts on each, and the rules on arguments, sending, bounds and handoffs.",
+        "How to follow the nextAction every swap and bridge tool result carries: the action types, who acts on each, and the rules on arguments, waiting and sending.",
       mimeType: "text/markdown",
     },
     uri => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: NEXT_ACTION_CONTRACT }] }),

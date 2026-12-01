@@ -1,7 +1,15 @@
-/** The contract every swap and bridge tool decision keeps, as violations for tests to assert empty. */
+/**
+ * The contract every swap and bridge tool decision keeps, as violations for tests to assert empty. Each call an action
+ * names is checked against that tool's real input schema, with only the values the action says to add filled in: an
+ * agent that follows the action as written makes a call the server accepts.
+ */
 
-import type { CallTool, Decision, NextAction } from "../nextAction.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { registerBridgeTools } from "../bridge.js";
+import { ACTION_TOOL_NAMES, type ActionToolName, type Call, type Decision, type NextAction } from "../nextAction.js";
 import { nextActionSchema } from "../nextActionSchema.js";
+import { registerSwapTools, registerTokenTools } from "../swap.js";
 
 /** A tool's structured content: its result with the decision it carries. */
 export type ToolResult = Record<string, unknown> & {
@@ -11,77 +19,190 @@ export type ToolResult = Record<string, unknown> & {
   outcome?: string;
 };
 
-/** Every way `decision` breaks the contract; empty when it keeps it. */
-export function contractBreaks(decision: Decision): string[] {
-  const breaks: string[] = [];
-  const { nextAction, terminal, outcome } = decision;
-  if (nextAction.type === "none" && !terminal) breaks.push("none must be terminal");
-  if (terminal && nextAction.type !== "none" && nextAction.type !== "external") {
-    breaks.push(`terminal with a ${nextAction.type}`);
+const TX = `0x${"a".repeat(64)}`;
+const ID = "6f1c2d3e-4b5a-4c6d-8e7f-901234567890";
+const WALLET = `0x${"1".repeat(40)}`;
+
+/** Arguments each tool accepts, as a caller would send them: what a failure's decision is built from. */
+export const TOOL_ARGS: Record<ActionToolName, Record<string, unknown>> = {
+  sodax_resolve_token: { chain: "arbitrum", query: "USDC", for: "swap" },
+  sodax_get_balance: { chain: "arbitrum", address: WALLET, token: "USDC", for: "swap" },
+  sodax_swap_price: { fromChain: "arbitrum", fromToken: "USDC", toChain: "sonic", toToken: "S", amount: "5" },
+  sodax_swap_prepare: {
+    fromChain: "arbitrum",
+    fromToken: "USDC",
+    toChain: "sonic",
+    toToken: "S",
+    amount: "5",
+    fromAddress: WALLET,
+    slippageBps: 100,
+    deadlineMinutes: 15,
+  },
+  sodax_swap_submit_and_track: { txHash: TX, quoteId: ID },
+  sodax_swap_cancel: { txHash: TX, quoteId: ID },
+  sodax_bridge_tokens: { fromChain: "arbitrum", toChain: "base" },
+  sodax_bridge_preview: { fromChain: "arbitrum", fromToken: "USDC", toChain: "base", toToken: "USDC", amount: "5" },
+  sodax_bridge_prepare: {
+    fromChain: "arbitrum",
+    fromToken: "USDC",
+    toChain: "base",
+    toToken: "USDC",
+    amount: "5",
+    fromAddress: WALLET,
+  },
+  sodax_bridge_submit_and_track: { txHash: TX, bridgeId: ID },
+};
+
+/** The tools that are called once the user's wallet sent something. */
+export const AFTER_SEND_TOOLS: readonly ActionToolName[] = [
+  "sodax_swap_submit_and_track",
+  "sodax_swap_cancel",
+  "sodax_bridge_submit_and_track",
+];
+
+// What a user or a wallet would plausibly give for a field an action leaves open.
+const PLACEHOLDERS: Record<string, unknown> = {
+  txHash: TX,
+  cancelTxHash: `0x${"c".repeat(64)}`,
+  quoteId: ID,
+  bridgeId: ID,
+  amount: "1",
+  fromAddress: WALLET,
+  toAddress: WALLET,
+  address: WALLET,
+  chain: "sonic",
+  fromChain: "sonic",
+  toChain: "base",
+  query: "USDC",
+  token: "USDC",
+  fromToken: "USDC",
+  toToken: "USDC",
+};
+
+let inputs: Record<string, z.ZodObject<z.ZodRawShape>> | undefined;
+
+/** Each tool's input schema as it is registered, strict: an argument the tool doesn't take is a break too. */
+function toolInputs(): Record<string, z.ZodObject<z.ZodRawShape>> {
+  if (inputs) return inputs;
+  const recorded: Record<string, z.ZodObject<z.ZodRawShape>> = {};
+  const recorder = {
+    registerTool: (name: string, config: { inputSchema: z.ZodRawShape }) => {
+      recorded[name] = z.object(config.inputSchema).strict();
+    },
+  } as unknown as McpServer;
+  registerSwapTools(recorder);
+  registerBridgeTools(recorder);
+  registerTokenTools(recorder, ["swap", "bridge"]);
+  inputs = recorded;
+  return recorded;
+}
+
+/** Every way `tool` would refuse `args` once the fields in `fill` are added. */
+export function callBreaks({ tool, args }: Call, fill: readonly string[] = []): string[] {
+  if (!ACTION_TOOL_NAMES.includes(tool)) return [`${tool} is not an action tool`];
+  const schema = toolInputs()[tool];
+  const breaks = fill.flatMap(field => [
+    ...(field in schema.shape ? [] : [`${tool} takes no ${field}`]),
+    ...(field in args ? [`${tool}'s args already hold ${field}, which is to be filled in`] : []),
+  ]);
+  const filled = { ...args, ...Object.fromEntries(fill.map(field => [field, PLACEHOLDERS[field] ?? "x"])) };
+  for (const issue of schema.safeParse(filled).error?.issues ?? []) {
+    breaks.push(`${tool} args: ${issue.path.join(".")} ${issue.message}`);
   }
-  if (outcome && !terminal) breaks.push("an outcome on a result that isn't terminal");
-  if (!decision.nextStep) breaks.push("no nextStep");
+  return breaks;
+}
+
+/** Every call an action names, each with the fields its caller fills in. */
+export function callsOf(action: NextAction): { call: Call; fill: string[] }[] {
+  switch (action.type) {
+    case "call_tool":
+      return [{ call: action, fill: [] }];
+    case "ask_user": {
+      // Optional fields keep the call's own value when the user gives none.
+      const fill = (action.answer?.fields ?? []).filter(field => !field.optional).map(field => field.name);
+      return [
+        ...(action.options ?? []).map(option => ({ call: option.call, fill: [] })),
+        ...(action.answer ? [{ call: action.answer.call, fill }] : []),
+        ...(action.retry ? [{ call: action.retry, fill: [] }] : []),
+      ];
+    }
+    case "wallet_send":
+      return [{ call: action.afterSend, fill: [action.afterSend.needs] }];
+    case "done":
+      return [];
+  }
+}
+
+// Every key an action may carry, by type: anything else (another action, a count, a pointer to earlier arguments)
+// is outside the contract.
+const ACTION_KEYS: Record<NextAction["type"], string[]> = {
+  call_tool: ["type", "tool", "args", "afterSec"],
+  ask_user: ["type", "question", "options", "answer", "retry"],
+  wallet_send: ["type", "chain", "stepsAt", "batchAt", "confirm", "expiresAt", "afterSend"],
+  done: ["type", "outcome"],
+};
+
+const extraKeys = (value: object, allowed: string[]) => Object.keys(value).filter(key => !allowed.includes(key));
+
+/** The keys `action` carries beyond its type's own, its calls' included. */
+function strayKeys(action: NextAction): string[] {
+  const stray = extraKeys(action, ACTION_KEYS[action.type]);
+  if (action.type === "ask_user") {
+    for (const option of action.options ?? []) stray.push(...extraKeys(option, ["label", "call"]));
+    if (action.answer) stray.push(...extraKeys(action.answer, ["fields", "call"]));
+  }
+  for (const { call } of callsOf(action)) {
+    if (call !== action) stray.push(...extraKeys(call, ["tool", "args", "needs"]));
+  }
+  return stray;
+}
+
+/** A sentence may forbid sending again; it may never ask for it. */
+export const asksToResend = (text: string) =>
+  /\b(send|resend|sign)\b[^.]*\bagain\b/i.test(
+    text.replace(/\b(must not|mustn't|not to|never|don't|do not)\b[^.]*/gi, ""),
+  );
+
+/**
+ * Every way `decision` breaks the contract; empty when it keeps it. `from` is the tool that returned it: after a
+ * send, no sentence may ask for another. `sends` is true for the two results a wallet acts on.
+ */
+export function contractBreaks(
+  decision: Decision,
+  { from, sends = false }: { from?: ActionToolName; sends?: boolean } = {},
+) {
+  const breaks: string[] = [];
+  const { nextAction, terminal, outcome, nextStep } = decision;
+  if (terminal !== (nextAction.type === "done")) breaks.push(`terminal is ${terminal} with a ${nextAction.type}`);
+  if (outcome !== (nextAction.type === "done" ? nextAction.outcome : undefined)) {
+    breaks.push("the decision's outcome isn't the action's");
+  }
+  if (!nextStep) breaks.push("no nextStep");
   for (const issue of nextActionSchema.safeParse(nextAction).error?.issues ?? []) {
     breaks.push(`schema: ${issue.path.join(".")} ${issue.message}`);
   }
-  for (const action of actionsOf(nextAction)) breaks.push(...actionBreaks(action));
+  for (const key of strayKeys(nextAction)) breaks.push(`an action carries ${key}, which the contract doesn't have`);
+  if (nextAction.type === "wallet_send" && !sends) breaks.push("a wallet_send outside a prepare or a cancel's ready");
+  if (nextAction.type === "ask_user") {
+    if (!nextAction.question) breaks.push("an ask_user with no question");
+    if (nextAction.options?.length === 0) breaks.push("an ask_user with an empty options list");
+    if (nextAction.answer?.fields.length === 0) breaks.push("an ask_user answer with no fields");
+  }
+  for (const { call, fill } of callsOf(nextAction)) breaks.push(...callBreaks(call, fill));
+  if (from && AFTER_SEND_TOOLS.includes(from) && asksToResend(nextStep)) breaks.push("asks to send again after a send");
   return breaks;
 }
 
-function actionBreaks(action: NextAction): string[] {
-  switch (action.type) {
-    case "call_tool":
-      return callBreaks(action);
-    case "choose":
-      return action.options.length === 0 || action.options.some(option => Object.keys(option.args).length === 0)
-        ? ["a choose needs options, each setting args"]
-        : [];
-    case "provide":
-      return action.fields.length === 0 ? ["a provide needs fields"] : [];
-    case "execute":
-      return action.afterSend.on === "broadcast" ? [] : ["afterSend must run on broadcast"];
-    case "confirm":
-    case "external":
-    case "none":
-      return [];
-  }
-}
-
-function callBreaks(call: CallTool): string[] {
-  const breaks: string[] = [];
-  if (call.until !== undefined && call.maxAttempts !== undefined) breaks.push("both until and maxAttempts");
-  if (call.maxAttempts !== undefined && !call.retryKey) breaks.push("maxAttempts without a retryKey");
-  if ((call.until !== undefined || call.maxAttempts !== undefined) && !call.onExhausted) {
-    breaks.push("a bounded call without onExhausted");
-  }
-  if (!call.sameArgs && !call.args) breaks.push("a call with no arguments");
-  return breaks;
-}
-
-/** A call at the top of a decision, made without a person or a bound in between. */
-export function unboundedTopCall(decision: Decision): CallTool | undefined {
-  const { nextAction } = decision;
-  if (nextAction.type !== "call_tool") return undefined;
-  return nextAction.until === undefined && nextAction.maxAttempts === undefined ? nextAction : undefined;
-}
-
-/** Calls a person's answer leads to with no bound: an agent answering for them could loop through them forever. */
-export function unboundedAnswers(action: NextAction): CallTool[] {
-  return actionsOf(action).flatMap(held => {
-    if (held.type !== "choose" && held.type !== "provide" && held.type !== "confirm" && held.type !== "external") {
-      return [];
-    }
-    const { next } = held;
-    return next?.type === "call_tool" && next.maxAttempts === undefined && next.until === undefined ? [next] : [];
-  });
-}
-
-/** Every action a decision holds, nested ones included. */
-export function actionsOf(action: NextAction): NextAction[] {
-  const nested: NextAction[] = [];
-  if ("next" in action && action.next) nested.push(action.next);
-  if ("onExhausted" in action && action.onExhausted) nested.push(action.onExhausted.nextAction);
-  if ("onDecline" in action && action.onDecline) nested.push(action.onDecline.nextAction);
-  if (action.type === "execute") nested.push(action.afterSend);
-  return [action, ...nested.flatMap(actionsOf)];
-}
+/** The argument each tool's throw sites most often name as the one to ask for again. */
+export const TOOL_FIELD: Record<ActionToolName, string> = {
+  sodax_resolve_token: "query",
+  sodax_get_balance: "token",
+  sodax_swap_price: "amount",
+  sodax_swap_prepare: "amount",
+  sodax_swap_submit_and_track: "txHash",
+  sodax_swap_cancel: "txHash",
+  sodax_bridge_tokens: "toChain",
+  sodax_bridge_preview: "amount",
+  sodax_bridge_prepare: "amount",
+  sodax_bridge_submit_and_track: "txHash",
+};

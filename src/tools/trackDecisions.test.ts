@@ -1,69 +1,36 @@
 import { describe, expect, it } from "vitest";
-import type { FollowState, NeedsSupport } from "../services/shared/states.js";
-import type { CancelResult } from "../services/swap/cancel.js";
-import { trackDecision as bridgeTrackDecision } from "./bridgeDecisions.js";
-import type { Decision } from "./nextAction.js";
-import { nextActionSchema } from "./nextActionSchema.js";
-import { cancelDecision, trackDecision } from "./swapDecisions.js";
+import type { FollowState } from "../services/shared/states.js";
+import { asksToResend, contractBreaks } from "./__fixtures__/nextActionChecks.js";
+import {
+  ARBITRUM,
+  CANCEL_RESULTS,
+  HUB_TX,
+  ID,
+  STATES,
+  TX,
+  trackedBridge as bridge,
+  trackedSwap as swap,
+} from "./__fixtures__/trackResults.js";
+import type { ActionToolName, Decision } from "./nextAction.js";
+import { cancelDecision } from "./swapDecisions.js";
 
-const TX = `0x${"a".repeat(64)}`;
-const HUB_TX = `0x${"1".repeat(64)}`;
-const ID = "11111111-1111-4111-8111-111111111111";
-const ARBITRUM = { key: "0xa4b1.arbitrum", name: "Arbitrum" };
-const BASE = { key: "0x2105.base", name: "Base" };
-const MINIMUM = { amount: "9.9", symbol: "USDC", chainName: "Base" };
-
-const SUPPORT: NeedsSupport[] = [
-  "failed",
-  "abandoned",
-  "submit_refused",
-  "submitted_differently",
-  "refund_relay_failed",
-  "stalled",
-  "cancel_unconfirmed",
-];
-const STATES: FollowState[] = [
-  { status: "not_found" },
-  { status: "pending", reason: "not_mined", retryAfterSec: 15 },
-  { status: "pending", reason: "submitted", retryAfterSec: 15 },
-  { status: "pending", reason: "queued", retryAfterSec: 15 },
-  { status: "in_progress", stage: "relaying", retryAfterSec: 15 },
-  { status: "in_progress", stage: "cancelling", retryAfterSec: 15 },
-  { status: "delivered", arrival: "confirmed", dstTxHash: "0xdd" },
-  { status: "delivered", arrival: "final_hop", hubTxHash: HUB_TX, retryAfterSec: 15 },
-  { status: "delivered", arrival: "final_hop", hubTxHash: HUB_TX },
-  { status: "failed", funds: "returned" },
-  { status: "failed", funds: "returning" },
-  { status: "failed", funds: "cancel_to_recover" },
-  ...SUPPORT.flatMap(reason => [true, false].map(alerted => ({ status: "needs_support" as const, reason, alerted }))),
-];
-
-const swap = (state: FollowState) =>
-  trackDecision({ txHash: TX, quoteId: ID, chain: ARBITRUM, toChain: BASE, minimumReceived: MINIMUM, ...state });
-const bridge = (state: FollowState) =>
-  bridgeTrackDecision({ txHash: TX, bridgeId: ID, chain: ARBITRUM, toChain: BASE, ...state });
 const label = (state: FollowState) => JSON.stringify(state);
 
-/** A sentence may forbid sending again; it may never ask for it. */
-const asksToResend = (text: string) =>
-  /\b(send|resend|sign)\b[^.]*\bagain\b/i.test(
-    text.replace(/\b(must not|mustn't|not to|never|don't|do not)\b[^.]*/gi, ""),
-  );
-
-function everyDecision(decide: (state: FollowState) => Decision) {
+function everyDecision(decide: (state: FollowState) => Decision, from: ActionToolName) {
   it.each(STATES.map(state => [label(state), state] as const))("%s", (_name, state) => {
     const decision = decide(state);
-    expect(nextActionSchema.safeParse(decision.nextAction).success).toBe(true);
+    // Every call it names is one the tool accepts as written; a tracked result never has the wallet send.
+    expect(contractBreaks(decision, { from })).toEqual([]);
     expect(decision.nextStep.length).toBeGreaterThan(20);
     expect(asksToResend(decision.nextStep)).toBe(false);
     // A result that is over says where the funds ended; one that isn't has someone to act.
     if (decision.terminal) expect(decision.outcome).toBeDefined();
-    else expect(decision.nextAction.type).not.toBe("none");
+    else expect(decision.nextAction.type).not.toBe("done");
   });
 }
 
 describe("what follows a tracked swap", () => {
-  everyDecision(swap);
+  everyDecision(swap, "sodax_swap_submit_and_track");
 
   it("calls the same tool again with the full arguments while the swap waits", () => {
     for (const state of STATES.filter(s => s.status === "pending" || s.status === "in_progress")) {
@@ -97,22 +64,20 @@ describe("what follows a tracked swap", () => {
     expect(swap({ status: "failed", funds: "cancel_to_recover" })).toMatchObject({
       terminal: false,
       nextAction: {
-        type: "confirm",
-        next: { type: "call_tool", tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID } },
+        type: "ask_user",
+        options: [{ label: "Cancel the swap", call: { tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID } } }],
       },
     });
     expect(swap({ status: "failed", funds: "returned" })).toMatchObject({ terminal: true, outcome: "cancelled" });
     expect(swap({ status: "failed", funds: "returning" })).toMatchObject({ terminal: true, outcome: "refunding" });
   });
 
-  it("sends a swap a person must look at to the help desk, unless operators were alerted", () => {
-    expect(swap({ status: "needs_support", reason: "failed", alerted: false })).toMatchObject({
-      terminal: true,
-      outcome: "held",
-      nextAction: { type: "external", reason: "help_desk" },
-    });
+  it("sends a swap a person must look at to the help desk, and ends the calls", () => {
+    const held = swap({ status: "needs_support", reason: "failed", alerted: false });
+    expect(held).toMatchObject({ terminal: true, outcome: "held", nextAction: { type: "done", outcome: "held" } });
+    expect(held.nextStep).toContain(`give the transaction hash ${TX} and this result's requestId to`);
     expect(swap({ status: "needs_support", reason: "submit_refused", alerted: true })).toMatchObject({
-      nextAction: { type: "none" },
+      nextAction: { type: "done", outcome: "held" },
     });
     expect(swap({ status: "needs_support", reason: "stalled", alerted: false })).toMatchObject({ outcome: "unknown" });
   });
@@ -121,16 +86,15 @@ describe("what follows a tracked swap", () => {
     expect(swap({ status: "not_found" })).toMatchObject({
       terminal: false,
       nextAction: {
-        type: "provide",
-        fields: [{ name: "quoteId" }],
-        next: { tool: "sodax_swap_submit_and_track", args: { txHash: TX } },
+        type: "ask_user",
+        answer: { fields: [{ name: "quoteId" }], call: { tool: "sodax_swap_submit_and_track", args: { txHash: TX } } },
       },
     });
   });
 });
 
 describe("what follows a tracked bridge", () => {
-  everyDecision(bridge);
+  everyDecision(bridge, "sodax_bridge_submit_and_track");
 
   it("uses the bridge's own tool, id and words", () => {
     expect(bridge({ status: "pending", reason: "queued", retryAfterSec: 15 })).toMatchObject({
@@ -145,29 +109,11 @@ describe("what follows a tracked bridge", () => {
 });
 
 describe("what follows a cancel", () => {
-  const base = { txHash: TX, quoteId: ID, chain: ARBITRUM };
-  const RESULTS: CancelResult[] = [
-    { txHash: TX, quoteId: ID, status: "not_found" },
-    ...(["not_submitted", "solved", "cancelled", "refunding", "not_on_hub_yet"] as const).map(reason => ({
-      ...base,
-      status: "not_cancellable" as const,
-      reason,
-    })),
-    {
-      ...base,
-      status: "ready",
-      steps: [
-        { kind: "cancel", chainId: 42161, tx: { from: "0x1", to: "0x2", value: "0x0", data: "0x", chainId: "0xa4b1" } },
-      ],
-    },
-    { ...base, status: "cancelling", cancelTxHash: "0xcc", retryAfterSec: 15 },
-    { ...base, status: "cancelled", cancelTxHash: "0xcc" },
-    { ...base, status: "cancel_unconfirmed", cancelTxHash: "0xcc" },
-  ];
+  const RESULTS = CANCEL_RESULTS;
 
   it.each(RESULTS.map(result => [JSON.stringify(result).slice(0, 90), result] as const))("%s", (_name, result) => {
     const decision = cancelDecision(result);
-    expect(nextActionSchema.safeParse(decision.nextAction).success).toBe(true);
+    expect(contractBreaks(decision, { from: "sodax_swap_cancel", sends: result.status === "ready" })).toEqual([]);
     expect(asksToResend(decision.nextStep)).toBe(false);
     if (decision.terminal) expect(decision.outcome).toBeDefined();
   });
@@ -176,9 +122,10 @@ describe("what follows a cancel", () => {
     expect(cancelDecision(RESULTS[6])).toMatchObject({
       terminal: false,
       nextAction: {
-        type: "execute",
+        type: "wallet_send",
         chain: ARBITRUM.key,
-        afterSend: { tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID }, needs: ["cancelTxHash"] },
+        confirm: { kind: "cancel", chain: ARBITRUM.key, txHash: TX },
+        afterSend: { tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID }, needs: "cancelTxHash" },
       },
     });
   });
@@ -192,7 +139,7 @@ describe("what follows a cancel", () => {
   it("never builds another cancel once one was sent", () => {
     for (const result of RESULTS.slice(7)) {
       const { nextAction } = cancelDecision(result);
-      expect(JSON.stringify(nextAction)).not.toContain('"execute"');
+      expect(nextAction.type).not.toBe("wallet_send");
     }
     expect(cancelDecision(RESULTS[9])).toMatchObject({ terminal: true, outcome: "unknown" });
   });

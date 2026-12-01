@@ -23,7 +23,8 @@ class Failure extends Error {}
 interface Result {
   status?: string;
   error?: { code?: string };
-  nextAction?: { type?: string; options?: { label?: string }[]; next?: { afterSend?: { tool?: string } } };
+  nextAction?: { type?: string; afterSend?: { tool?: string } };
+  pairs?: { from?: { symbol?: string }; to?: { symbol?: string } }[];
   steps?: { kind?: string; chainId?: number; chainType?: string; tx?: { to?: string } }[];
   maxAmount?: string;
 }
@@ -59,10 +60,9 @@ async function run(): Promise<void> {
   const env = readEnv();
 
   const listed = await callTool(env, "sodax_bridge_tokens", { fromChain: "arbitrum", toChain: "base" });
-  const pairs = listed.nextAction?.options ?? [];
+  const pairs = listed.pairs ?? [];
   expect(
-    // A label grows a note when another pair shares its symbols.
-    pairs.some(pair => pair.label?.startsWith("USDC to USDC") === true),
+    pairs.some(pair => pair.from?.symbol === "USDC" && pair.to?.symbol === "USDC"),
     "no USDC pair Arbitrum -> Base",
   );
   console.log(`tokens: ${pairs.length} pairs Arbitrum -> Base`);
@@ -80,7 +80,7 @@ async function run(): Promise<void> {
     deposit?.tx?.to?.toLowerCase() === spokeChainConfig["0xa4b1.arbitrum"].addresses.assetManager.toLowerCase(),
     "EVM deposit doesn't call Arbitrum's asset manager",
   );
-  expect(evm.nextAction?.next?.afterSend?.tool === "sodax_bridge_submit_and_track", "prepare doesn't lead to track");
+  expect(evm.nextAction?.afterSend?.tool === "sodax_bridge_submit_and_track", "prepare doesn't lead to track");
   console.log(`prepare EVM: ${evm.steps?.map(step => step.kind).join(", ")}`);
 
   const solana = await callTool(env, "sodax_bridge_prepare", {

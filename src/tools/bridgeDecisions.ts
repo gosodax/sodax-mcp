@@ -8,8 +8,15 @@ import type { BridgeDestinations, BridgePairs } from "../services/bridge/pair.js
 import type { BridgePreview, BridgeQuote, PartnerFeeAmount } from "../services/bridge/prepare.js";
 import type { BridgeTrack } from "../services/bridge/track.js";
 import { addressAsk } from "../services/shared/sides.js";
-import { type ConfirmSummary, type Decision, NONE, callOnce, choose, final, ongoing, provide } from "./nextAction.js";
-import { SEND_BATCH, SIGN_NON_EVM_TX, approveOf, sendsToOwnAddressElsewhere, walletFirst } from "./swapDecisions.js";
+import { type ConfirmSummary, type Decision, askAnswer, askOptions, done, ongoing } from "./nextAction.js";
+import {
+  SEND_BATCH,
+  SIGN_NON_EVM_TX,
+  addressQuestion,
+  approveOf,
+  sendsToOwnAddressElsewhere,
+  walletFirst,
+} from "./swapDecisions.js";
 import { stateDecision } from "./trackDecisions.js";
 
 const TOKENS = "sodax_bridge_tokens";
@@ -32,39 +39,65 @@ const costs = ({ partnerFee, networkFee, from }: BridgePreview | BridgeQuote) =>
 
 /** The chains a source bridges to; the user picks one, and its pairs come next. */
 export function destinationsDecision({ from, destinations }: BridgeDestinations): Decision {
-  if (destinations.length === 0) return final(`Nothing on ${from.name} bridges to another chain.`, NONE);
+  if (destinations.length === 0) return done(`Nothing on ${from.name} bridges to another chain.`);
   const listed = destinations.map(({ chain, symbols }) => `${chain.name} (${symbols.join(", ")})`);
   const options = destinations.map(({ chain }) => ({
     label: chain.name,
-    args: { fromChain: from.key, toChain: chain.key },
+    call: { tool: TOKENS, args: { fromChain: from.key, toChain: chain.key } } as const,
   }));
   return ongoing(
-    `From ${from.name}, tokens bridge to ${listed.join("; ")}. Ask the user which chain to bridge to, then call ${TOKENS} with the chosen option's args.`,
-    choose("toChain", options, callOnce(TOKENS, "same")),
+    `From ${from.name}, tokens bridge to ${listed.join("; ")}. Ask the user which chain to bridge to, then make the chosen option's call.`,
+    askOptions("Which chain do you want to bridge to?", options),
   );
 }
 
-/** What bridges between two chains answers on its own; the user picks a pair to preview or prepare. */
+/**
+ * What bridges between two chains answers on its own; the user names a pair and an amount to preview. With one pair
+ * only the amount is asked for; with several, the tokens too, as the result's `pairs` list them.
+ */
 export function pairsDecision({ from, to, pairs }: BridgePairs): Decision {
   if (pairs.length === 0) {
-    return final(`Nothing on ${from.name} bridges to ${to.name}: ask the user which other chain to bridge to.`, NONE);
+    return done(`Nothing on ${from.name} bridges to ${to.name}: ask the user which other chain to bridge to.`);
   }
   const labels = pairs.map(pair => `${pair.from.symbol} to ${pair.to.symbol}`);
-  const options = pairs.map((pair, i) => {
+  const listed = pairs.map((pair, i) => {
     const twin = labels.filter(label => label === labels[i]).length > 1;
     const label = twin ? `${labels[i]} (${pair.from.address} to ${pair.to.address})` : labels[i];
-    return {
-      label: `${label}${tokenChange(pair)}`,
-      args: { fromChain: from.key, fromToken: pair.from.address, toChain: to.key, toToken: pair.to.address },
-    };
+    return `${label}${tokenChange(pair)}`;
   });
+  const route = { fromChain: from.key, toChain: to.key };
+  const these = `From ${from.name} to ${to.name}, these bridge: ${listed.join(", ")}.`;
+  const [only] = pairs;
+  if (pairs.length === 1) {
+    return ongoing(
+      `${these} Ask the user for the amount to send, then call ${PREVIEW} with nextAction's args and that amount in token units.`,
+      askAnswer(`How much ${only.from.symbol} do you want to bridge from ${from.name} to ${to.name}?`, ["amount"], {
+        tool: PREVIEW,
+        args: { ...route, fromToken: only.from.address, toToken: only.to.address },
+      }),
+    );
+  }
+  const address = "a token address from one of this result's pairs";
   return ongoing(
-    `From ${from.name} to ${to.name}, these bridge: ${options.map(option => option.label).join(", ")}. Ask the user to choose a pair and the amount to send, then call ${PREVIEW} with the chosen option's args and that amount in token units.`,
-    choose("pair", options, provide(["amount"], callOnce(PREVIEW, "same"))),
+    `${these} Ask the user to choose a pair and the amount to send, then call ${PREVIEW} with nextAction's args, that pair's from.address as fromToken and to.address as toToken (this result's pairs), and that amount in token units.`,
+    askAnswer(
+      `Which of these do you want to bridge from ${from.name} to ${to.name}, and how much?`,
+      [{ name: "fromToken", format: address }, { name: "toToken", format: address }, "amount"],
+      { tool: PREVIEW, args: route },
+    ),
   );
 }
 
-/** A preview asks for what preparing needs, then prepares with the same arguments. */
+/** The arguments that preview or prepare this bridge again, as the catalog names its sides. */
+const pairArgsOf = ({ from, to }: BridgePreview) => ({
+  fromChain: from.chain.key,
+  fromToken: from.address,
+  toChain: to.chain.key,
+  toToken: to.address,
+  amount: from.amount,
+});
+
+/** A preview asks for what preparing needs, then prepares the same bridge. */
 export function previewDecision(preview: BridgePreview): Decision {
   const { from, to, partnerFee, maxAmount, prepareNeeds } = preview;
   const needed = prepareNeeds.map(field => addressAsk(field, from.chain.name, to.chain.name));
@@ -75,7 +108,10 @@ export function previewDecision(preview: BridgePreview): Decision {
       `Once the user is ready to sign, call ${PREPARE} with the same arguments plus ${needed.join(" and ")}.`,
       walletFirst(from.chain.name),
     ].join(" "),
-    provide(prepareNeeds, callOnce(PREPARE, "same")),
+    askAnswer(addressQuestion(prepareNeeds, from.chain.name, to.chain.name), prepareNeeds, {
+      tool: PREPARE,
+      args: pairArgsOf(preview),
+    }),
   );
 }
 
@@ -136,23 +172,14 @@ export function prepareDecision(quote: BridgeQuote): Decision {
     ...(allowance && { approve: { spender: allowance.spender, amount: allowance.amount, symbol: allowance.symbol } }),
     warnings: quote.warnings,
   };
-  const afterSend = {
-    ...callOnce(TRACK, { bridgeId: quote.bridgeId }),
-    on: "broadcast" as const,
-    needs: ["txHash"] as ["txHash"],
-  };
   return ongoing(prepareNextStep(quote), {
-    type: "confirm",
-    summary,
-    next: {
-      type: "execute",
-      chain: from.chain.key,
-      stepsAt: "steps",
-      ...(quote.batch && { batchAt: "batch" as const }),
-      waitFor: "receipt_success",
-      expiresAt: quote.expiresAt,
-      afterSend,
-    },
+    type: "wallet_send",
+    chain: from.chain.key,
+    stepsAt: "steps",
+    ...(quote.batch && { batchAt: "batch" as const }),
+    confirm: summary,
+    expiresAt: quote.expiresAt,
+    afterSend: { tool: TRACK, args: { bridgeId: quote.bridgeId }, needs: "txHash" },
   });
 }
 

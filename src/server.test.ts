@@ -131,7 +131,7 @@ describe("the nextAction contract", () => {
       expect(served).toMatchObject({ mimeType: "application/schema+json" });
       // The schema of a result's nextAction: every action type's shape, from the schema the decisions are tested on.
       const json = JSON.parse(String(served && "text" in served ? served.text : ""));
-      expect(json.properties.nextAction.anyOf).toHaveLength(7);
+      expect(json.properties.nextAction.anyOf).toHaveLength(4);
       expect(contents).toEqual([
         {
           uri: "sodax://next-action",

@@ -31,7 +31,7 @@ describe("sodax_resolve_token", () => {
     ]);
   });
 
-  it("returns the resolution with a next step, as structured content and the same JSON as text", async () => {
+  it("returns the resolution with a next step, as structured content and, after the instruction, the same JSON as text", async () => {
     const client = await swapClient();
     const result = await client.callTool({
       name: "sodax_resolve_token",
@@ -41,7 +41,9 @@ describe("sodax_resolve_token", () => {
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).toMatchObject({ status: "not_found", nextStep: expect.any(String) });
     const [text] = result.content as { type: string; text: string }[];
-    expect(JSON.parse(text.text)).toEqual(result.structuredContent);
+    const { nextStep } = result.structuredContent as { nextStep: string };
+    expect(text.text.startsWith(`Next: ${nextStep}\n\n`)).toBe(true);
+    expect(JSON.parse(text.text.slice(text.text.indexOf("\n\n") + 2))).toEqual(result.structuredContent);
   });
 
   it("returns a failure as an error with a code and a next step", async () => {

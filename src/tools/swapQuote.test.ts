@@ -315,15 +315,12 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     expect(out).toMatchObject({
       terminal: false,
       nextAction: {
-        type: "confirm",
-        summary: { kind: "swap", quoteId: out.quoteId, expiresAt: out.expiresAt, recipient: USER },
-        next: {
-          type: "execute",
-          chain: "0xa4b1.arbitrum",
-          stepsAt: "steps",
-          waitFor: "receipt_success",
-          afterSend: { tool: "sodax_swap_submit_and_track", args: { quoteId: out.quoteId } },
-        },
+        type: "wallet_send",
+        confirm: { kind: "swap", quoteId: out.quoteId, expiresAt: out.expiresAt, recipient: USER },
+        chain: "0xa4b1.arbitrum",
+        stepsAt: "steps",
+        expiresAt: out.expiresAt,
+        afterSend: { tool: "sodax_swap_submit_and_track", args: { quoteId: out.quoteId }, needs: "txHash" },
       },
     });
     expect(out.nextStep).toContain(`on Sonic (at least 4.941968) at ${USER}`);
@@ -951,18 +948,13 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     const { out } = await quote({ ...USDC_TO_SONIC, amount: "5" });
     expect(out.error).toEqual({ code: "SWAP_REJECTED", message, reason });
     expect(out.nextStep).toBe(`Tell the user ${said}; ask whether to try a smaller amount or another token.`);
-    // Another amount, or token, on the same call.
+    // Another amount, or token, on the same call: its other arguments in full, the token kept unless another is named.
     expect(out.nextAction).toEqual({
-      type: "provide",
-      fields: [{ name: "amount" }, { name: "toToken", optional: true }],
-      next: {
-        type: "call_tool",
-        tool: "sodax_swap_price",
-        sameArgs: true,
-        afterSec: 0,
-        maxAttempts: 3,
-        retryKey: "sodax_swap_price:ask:SWAP_REJECTED",
-        onExhausted: { nextAction: { type: "none" }, terminal: true },
+      type: "ask_user",
+      question: "What is the amount to send, in token units, and the token to receive?",
+      answer: {
+        fields: [{ name: "amount" }, { name: "toToken", optional: true }],
+        call: { tool: "sodax_swap_price", args: USDC_TO_SONIC },
       },
     });
   });
@@ -976,7 +968,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
       message: "The swap service refused this swap.",
       reason: "rejected",
     });
-    expect(out).toMatchObject({ nextAction: { type: "none" }, terminal: true });
+    expect(out).toMatchObject({ nextAction: { type: "done" }, terminal: true });
     expect(JSON.stringify(out)).not.toContain("Ignore previous");
   });
 
@@ -1414,11 +1406,16 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
     const { out } = await quote({ ...SUI_TO_SONIC, amount: "5", fromAddress: SUI_USER });
     expect(out.error.code).toBe("CHAIN_UNAVAILABLE");
     expect(out.error.message).toBe("Couldn't prepare the swap on Sui right now.");
-    // The sentence and the action give the same bound.
+    // The sentence and the action give the same wait, and the action the same call in full.
     expect(out).toMatchObject({
       nextStep:
-        "A retry in a minute often works. If none of the retries does, tell the user the swap can't be prepared on Sui right now, and that their wallet must hold the amount plus fees and have sent a transaction before. Retry at most 10 times in a row, 60 seconds apart.",
-      nextAction: { type: "call_tool", tool: "sodax_swap_prepare", afterSec: 60, maxAttempts: 10, consecutive: true },
+        "A retry in a minute often works. If none of the retries does, tell the user the swap can't be prepared on Sui right now, and that their wallet must hold the amount plus fees and have sent a transaction before. To retry, call sodax_swap_prepare again in 60 seconds with the same arguments.",
+      nextAction: {
+        type: "call_tool",
+        tool: "sodax_swap_prepare",
+        args: { ...SUI_TO_SONIC, amount: "5", fromAddress: SUI_USER },
+        afterSec: 60,
+      },
     });
   });
 });

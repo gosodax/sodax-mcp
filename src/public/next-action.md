@@ -1,50 +1,40 @@
 # The nextAction contract
 
-Every swap and bridge tool result, errors included, carries a machine-readable `nextAction`, `terminal` (no tool call
-can move the result on any more) and, once a sent swap or bridge has ended, its `outcome`: `succeeded`, `sent` (the relay
-sent a bridge on to a chain this server can't follow to its end, whose explorer shows the arrival), `cancelled`,
-`refunding`, `failed` (nothing was swapped or bridged), `held` (the deposit is safe on chain and SODAX recovers it) or
-`unknown`. `nextStep` says the same in a sentence: both come from one decision, so they don't disagree. Each type's
-fields are in the JSON Schema the server serves as the MCP resource `sodax://next-action/schema`.
+Every swap and bridge tool result, errors included, carries one `nextAction`: what happens next and who does it.
+`nextStep` says the same as an instruction in a sentence; both come from one decision, so they don't disagree.
+`terminal` is true exactly when the action is `done`, and `outcome` then says where the funds ended up: `succeeded`,
+`sent` (on their way to the recipient, by a last step this server can't see), `cancelled`, `refunding`, `failed`
+(nothing was swapped or bridged), `held` (not lost, and SODAX's team recovers them) or `unknown`. Each type's fields
+are in the JSON Schema served as the MCP resource `sodax://next-action/schema`.
 
-| `type` | Who acts | What the runtime does |
+There are four types. None contains another action, and every call is given with its arguments in full.
+
+| `type` | Who acts | What to do |
 |---|---|---|
-| `call_tool` | the agent | calls `tool` after `afterSec`, with `args` (on top of the last call's arguments when `sameArgs`); with `until` or `maxAttempts` it repeats while the result asks again, counting per `retryKey` across the workflow (only calls in a row when `consecutive`), then follows `onExhausted` |
-| `choose` | the user | picks one of `options`, whose `args` go into `next`; picking none follows `onDecline` where there is one |
-| `provide` | the user | gives `fields`, by name, for `next`; declining follows `onDecline` where there is one |
-| `confirm` | the user, or the wallet when `by: "wallet"` | agrees to `summary` (`kind`: `swap`, `bridge`, `cancel`, `amount`, or `unsent_cancel`: that cancel can never land), then `next` |
-| `execute` | the wallet | sends the result's `steps` (or its `batch`) in order, each receipt a success before the next; once the last is broadcast, makes the `afterSend` call with its hash. A bounded `afterSend` is counted before anything is signed, and past its bound nothing is |
-| `external` | the user, outside these tools | sees `reason`; `next`, if there is one, once they say they've done it; if they don't, `onDecline` where there is one |
-| `none` | nobody | the workflow is over |
+| `call_tool` | the agent | Call `tool` with `args`, `afterSec` seconds from now. |
+| `ask_user` | the user | Ask `question`. With `options`, the user picks one: make that option's `call` as it is. With `answer`, the user gives the fields it names: add them to `answer.call`'s `args` and make that call. With neither, the user has something to do outside these tools; once they have, make `retry` if there is one. |
+| `wallet_send` | the user's wallet | Show `confirm` to the user. Once they agree, the wallet sends the result's `steps` in order, each mined successfully before the next (or its `batch` in place of the steps that names). Right after the last is broadcast, call `afterSend.tool` with `afterSend.args` plus that transaction's hash as the field `afterSend.needs` names. |
+| `done` | nobody | Nothing more to call. Tell the user what `nextStep` says. |
 
-What a runtime keeps to:
+What to keep to:
 
-- **Arguments.** A result that found the swap gives complete `args`; everything else reuses the arguments of the call
-  that returned it (`sameArgs`), with only the named fields replaced. The server never writes back a value it refused.
-- **Sending.** Don't start an `execute` past its `expiresAt`: prepare and confirm again. Save `afterSend`'s arguments
-  and the hash the moment the last step is broadcast, and make the call even if the quote just expired or the receipt
-  then fails (a NEAR tx can fail after its deposit ran). From a batch, save the batch id at once and track the hash
-  `wallet_getCallsStatus` reports: a resumed session reads it again and never resends the batch. Save every track
-  call's arguments before making it, so a session resumed after the user corrected a hash or a chain uses theirs, and
-  drop them again if the MCP SDK refuses them: the tool never saw them. A cancel's hash stays pending though, unless
-  the refusal names it: the wallet may have broadcast it, so nothing offers another cancel until a call with that hash
-  and corrected arguments.
-- **Bounds.** A call goes unbounded only when the server's clock forces a new answer (past a deadline) or it hands
-  over to another tool's bounded actions. A call a person's answer leads back to is bounded too, under a key the
-  answers don't change, so an agent answering for the user still stops: before a send the workflow then ends, after
-  one it goes to the help desk. A workflow is one swap; keep its counts with what was sent.
-- **Cancels.** A cancel already sent is followed, never sent again. Any cancel call carrying a `cancelTxHash` (from
-  the wallet, the user or the start, even with the swap already saved) makes it pending, and so does a cancel the
-  wallet sent as a batch, by its batch id until `wallet_getCallsStatus` has the hash: a resumed session reads it with
-  that hash first (while the batch has none, it tracks the swap, which sends nothing), a `confirm` of a cancel re-reads
-  it (or waits for the batch's hash), and once it's relayed (`cancel_relayed`) its own bounded track takes over.
-  A cancel's retries carry its hash. A new cancel replaces a pending one only once the wallet's own record shows it can never
-  land (`confirm` of `unsent_cancel`, `by: "wallet"`): its nonce went to another transaction, or its blockhash
-  expired. An agent's yes isn't that record. One swap gets at most three cancels, however they failed. A cancel the swap
-  service has no record of is retried, then handed to track with the same arguments, which submits nothing in that
-  state: it says what holds the deposit and alerts on it.
-- **Handoffs.** A person declining ends the loop; the saved hash resumes it later. An unknown `type` goes to a person.
-  On a terminal `external`, show it before stopping.
+- **Arguments.** Use each call's `args` as given. The only values to add are the fields an `ask_user`'s `answer`
+  names and the hash a `wallet_send`'s `afterSend.needs` names. Never carry arguments over from an earlier call.
+- **Waiting.** Nothing here is counted. While a swap or bridge waits, the result is a `call_tool` of the same tool;
+  the server knows how long it has waited and answers `needs_support` once that is too long. A failure that may pass
+  is a `call_tool` of the same call: if it keeps failing, stop and tell the user what its `nextStep` says.
+- **Sending.** Don't start a `wallet_send` past its `expiresAt`: prepare again. Save `afterSend`'s arguments and the
+  hash the moment the last step is broadcast, and make that call even if the quote has just expired or the receipt
+  then fails: it is the call that hands the transaction to SODAX. From a batch, save the batch id at once and use the
+  transaction hash `wallet_getCallsStatus` reports, never the batch id.
+- **Never send again.** After a `wallet_send`, no result asks for the swap or the bridge to be sent a second time,
+  and none should be: a result that can't say where the funds are sends the user to SODAX's help desk with the
+  transaction hash and the result's `requestId`.
+- **Cancels.** One cancel is taken per swap: once a cancel that ran was given, every later answer follows it and no
+  other is built. A cancel that failed on chain cancelled nothing, and its result says to build another.
 - **No contract.** A result with no `nextAction` came from the MCP SDK refusing the arguments before the tool ran (a
-  text error with no `structuredContent`), or its output after: fix the arguments only when the message says the
-  input was invalid, otherwise hand off, keeping any hash already sent.
+  text error with no `structuredContent`): fix the arguments only when the message says the input was invalid,
+  otherwise stop, keeping any hash already sent.
+
+The text content of a result starts with `Next: ` and the instruction, then the full result as JSON;
+`structuredContent` is that same result.

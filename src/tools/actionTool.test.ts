@@ -10,7 +10,7 @@ import { runWithRequestContext } from "../services/requestContext.js";
 import { clearAlerts } from "../services/shared/alerts.js";
 import { ActionError } from "../services/shared/errors.js";
 import { registerActionTool } from "./actionTool.js";
-import { type Decision, NONE, final } from "./nextAction.js";
+import { type Decision, done } from "./nextAction.js";
 
 /**
  * A tool that takes one string, `value`, and runs `run` with it, wrapped as every served tool is; without
@@ -47,7 +47,7 @@ const callFailingTool = (error: unknown) =>
   });
 
 /** A result that keeps the contract. */
-const DONE = { status: "ok", ...final("Done.", NONE) };
+const DONE = { status: "ok", ...done("Done.") };
 
 let errors: MockInstance<(fields: Record<string, unknown>, msg?: string) => void>;
 
@@ -76,14 +76,14 @@ describe("registerActionTool", () => {
       status: "error",
       error: { code: "UNSUPPORTED_CHAIN", message: "No.", hint: 1 },
       nextStep: "Ask the user.",
-      // It names no field to ask for again: a person takes it from here.
-      nextAction: { type: "external", reason: "service_unavailable" },
-      terminal: false,
+      // It names no field to ask for again: the calls end here.
+      nextAction: { type: "done" },
+      terminal: true,
       requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
     });
   });
 
-  it("carries the request's id on a result and a failure, with the text the same output as compact JSON", async () => {
+  it("carries the request's id on a result and a failure, with the text the instruction, then the same output as JSON", async () => {
     const results = await runWithRequestContext({ requestId: "req-1" }, () =>
       Promise.all([callTool("x", async () => DONE), callFailingTool(new ActionError("UPSTREAM_UNAVAILABLE", "Down."))]),
     );
@@ -91,14 +91,20 @@ describe("registerActionTool", () => {
     expect(ok.structuredContent).toEqual({
       status: "ok",
       nextStep: "Done.",
-      nextAction: { type: "none" },
+      nextAction: { type: "done" },
       terminal: true,
       requestId: "req-1",
     });
     expect(failed.structuredContent).toMatchObject({ status: "error", requestId: "req-1" });
     for (const result of results) {
-      expect(result.content).toEqual([{ type: "text", text: JSON.stringify(result.structuredContent) }]);
+      const [{ text }, ...rest] = result.content as { type: string; text: string }[];
+      expect(rest).toEqual([]);
+      const { nextStep } = result.structuredContent as { nextStep: string };
+      // The instruction first, for a model that reads only the text; then the whole result, after a blank line.
+      expect(text.startsWith(`Next: ${nextStep}\n\n`)).toBe(true);
+      expect(JSON.parse(text.slice(`Next: ${nextStep}\n\n`.length))).toEqual(result.structuredContent);
     }
+    expect((ok.content as { text: string }[])[0].text).toBe(`Next: Done.\n\n${JSON.stringify(ok.structuredContent)}`);
   });
 
   it("carries no requestId when the call has none", async () => {
@@ -106,21 +112,21 @@ describe("registerActionTool", () => {
     expect(result.structuredContent).toEqual({
       status: "ok",
       nextStep: "Done.",
-      nextAction: { type: "none" },
+      nextAction: { type: "done" },
       terminal: true,
     });
   });
 
   // The SDK checks every result against the declared contract and replaces one that breaks it.
   // Caught before the SDK would swap it for text: a bug, logged and alerted as one, never retried.
-  it("returns an output that breaks the contract as an INTERNAL failure a runtime hands off", async () => {
+  it("returns an output that breaks the contract as an INTERNAL failure that ends the calls", async () => {
     const result = await callTool("x", async () => ({ status: "ok", nextStep: "Done." }) as never);
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({
       status: "error",
       error: { code: "INTERNAL", reason: "output_contract" },
-      nextAction: { type: "external", reason: "service_unavailable" },
-      terminal: false,
+      nextAction: { type: "done" },
+      terminal: true,
     });
     expect(alertFields()).toEqual([expect.objectContaining({ "error.type": "INTERNAL" })]);
     // Its "Tool call" record is the bug: error level, with its class and stack.
@@ -138,7 +144,7 @@ describe("registerActionTool", () => {
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({
       error: { code: "INTERNAL", reason: "output_contract" },
-      nextAction: { type: "external", reason: "service_unavailable" },
+      nextAction: { type: "done" },
     });
   });
 
@@ -172,8 +178,8 @@ describe("registerActionTool", () => {
     expect(result.structuredContent).toMatchObject({ error: { code: "UNSUPPORTED_CHAIN", message: "No." } });
   });
 
-  it("gives each code a default next step, and a retry its bound", async () => {
-    // Named as its throw sites name it: with no field to ask for, a failure is handed off.
+  it("gives each code a default next step, and a retry the same call with its arguments", async () => {
+    // Named as its throw sites name it: with no field to ask for, a failure ends the calls.
     const amount = await callFailingTool(new ActionError("INVALID_AMOUNT", "No.", { details: { field: "amount" } }));
     expect(amount.structuredContent).toMatchObject({
       nextStep: expect.stringContaining("Ask the user for the amount"),
@@ -181,7 +187,9 @@ describe("registerActionTool", () => {
     const down = await callFailingTool(new ActionError("UPSTREAM_UNAVAILABLE", "Down."));
     expect(down.structuredContent).toMatchObject({
       nextStep:
-        "Call sodax_swap_price again in 30 seconds with the same arguments, at most 10 times in a row. If it still fails, stop: tell the user the SODAX swap service is unavailable right now.",
+        "Call sodax_swap_price again in 30 seconds with the same arguments. If it keeps failing, stop: tell the user the SODAX swap service is unavailable right now.",
+      nextAction: { type: "call_tool", tool: "sodax_swap_price", args: { value: "x" }, afterSec: 30 },
+      terminal: false,
     });
   });
 

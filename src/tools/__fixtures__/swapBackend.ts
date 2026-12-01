@@ -9,7 +9,7 @@ import { catalogFetch } from "../../services/shared/__fixtures__/catalog.js";
 import { CREATOR, DEPOSIT_TX, USER } from "../../services/shared/__fixtures__/deposit.js";
 import type { StoredRecord } from "../../services/shared/recordStore.js";
 import { type SwapRecord, swapRecords } from "../../services/swap/records.js";
-import { SWAP_GRACE_MS, deadlineMs } from "../../services/swap/status.js";
+import { SWAP_KEEP_MS, deadlineMs } from "../../services/swap/status.js";
 
 export const NOW = Date.parse("2026-10-26T12:00:00Z");
 export const DEADLINE = String(NOW / 1000 + 15 * 60);
@@ -34,7 +34,7 @@ export const INTENT = {
   data: "0x",
 };
 
-/** A quote kept for the current caller as prepare keeps it: until its intent's deadline and the grace past it. */
+/** A quote kept for the current caller, for as long as prepare keeps one. */
 export function cacheQuote(overrides: Partial<Omit<SwapRecord, keyof StoredRecord>> = {}): Promise<SwapRecord> {
   const entry = {
     srcChainKey: ARBITRUM,
@@ -45,7 +45,7 @@ export function cacheQuote(overrides: Partial<Omit<SwapRecord, keyof StoredRecor
     minimumReceived: { amount: "4.941968", symbol: "USDC", chainName: "Sonic" },
     ...overrides,
   };
-  return swapRecords.put(entry, deadlineMs(entry) + SWAP_GRACE_MS);
+  return swapRecords.put(entry, deadlineMs(entry) + SWAP_KEEP_MS);
 }
 
 /** The current caller's quote, as track and cancel read it. */
