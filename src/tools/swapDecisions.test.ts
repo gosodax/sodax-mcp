@@ -60,6 +60,10 @@ const TRACK_RESULTS: [string, Record<string, unknown>, typeof ARBITRUM?][] = [
   ["source_failed, not this quote", { status: "source_failed", depositHeld: true, alerted: true, notThisQuote: true }],
   ["not_submitted not_a_deposit", { status: "not_submitted", reason: "not_a_deposit" }],
   ["not_submitted deposit_mismatch", { status: "not_submitted", reason: "deposit_mismatch", alerted: false }],
+  [
+    "not_submitted deposit_mismatch, submitted",
+    { status: "not_submitted", reason: "deposit_mismatch", alerted: false, submitted: true },
+  ],
   ["not_submitted other_sender", { status: "not_submitted", reason: "other_sender", alerted: true }],
   ["not_submitted quote_used", { status: "not_submitted", reason: "quote_used", alerted: false }],
   ["not_submitted multiple_deposits", { status: "not_submitted", reason: "multiple_deposits", alerted: true }],

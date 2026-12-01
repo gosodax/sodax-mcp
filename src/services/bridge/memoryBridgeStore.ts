@@ -4,6 +4,7 @@
  */
 
 import {
+  type BridgeClaim,
   type BridgeHandOver,
   type BridgeRoom,
   type BridgeStore,
@@ -22,6 +23,8 @@ export class MemoryBridgeStore implements BridgeStore {
   private readonly claimed = new Map<string, PreparedBridge>();
   // Per key, its builds not yet sent, in the order they were kept.
   private readonly openByKey = new Map<string, Set<string>>();
+  // The claimed build of each deposit tx.
+  private readonly byTx = new Map<string, string>();
 
   async reserve(keyHash: string, now: number, bridge?: PreparedBridge): Promise<BridgeRoom> {
     this.sweepNow(now);
@@ -54,17 +57,29 @@ export class MemoryBridgeStore implements BridgeStore {
     if (bridge) this.drop(bridge);
   }
 
-  async claim(bridgeId: string, txHash: string, now: number, keepUntil: number): Promise<"claimed" | "taken" | "gone"> {
+  async claim(bridgeId: string, txHash: string, now: number, keepUntil: number): Promise<BridgeClaim> {
     const bridge = this.find(bridgeId, now);
     if (!bridge) return "gone";
-    if (bridge.depositTxHash) return bridge.depositTxHash === txHash ? "claimed" : "taken";
+    if (bridge.depositTxHash === txHash) return "claimed";
+    if (this.holder(txHash, now)) return "elsewhere";
+    if (bridge.depositTxHash) return "taken";
     bridge.depositTxHash = txHash;
+    this.byTx.set(txHash, bridgeId);
     bridge.expiresAt = keepUntil;
     this.bridges.delete(bridgeId);
     this.unopen(bridge);
     this.makeClaimedRoom();
     this.claimed.set(bridgeId, bridge);
     return "claimed";
+  }
+
+  async holderOf(txHash: string, now: number): Promise<string | undefined> {
+    return this.holder(txHash, now);
+  }
+
+  private holder(txHash: string, now: number): string | undefined {
+    const bridgeId = this.byTx.get(txHash);
+    return bridgeId !== undefined && this.find(bridgeId, now) ? bridgeId : undefined;
   }
 
   /** The oldest claimed builds already handed over go until there's room; one not handed over stays, past the cap. */
@@ -106,6 +121,7 @@ export class MemoryBridgeStore implements BridgeStore {
     this.bridges.clear();
     this.claimed.clear();
     this.openByKey.clear();
+    this.byTx.clear();
   }
 
   async close(): Promise<void> {}
@@ -130,6 +146,7 @@ export class MemoryBridgeStore implements BridgeStore {
   private drop(bridge: PreparedBridge): void {
     this.bridges.delete(bridge.bridgeId);
     this.claimed.delete(bridge.bridgeId);
+    if (bridge.depositTxHash) this.byTx.delete(bridge.depositTxHash);
     this.unopen(bridge);
   }
 

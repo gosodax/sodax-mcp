@@ -437,7 +437,7 @@ See [Swapping](#swapping) for the order they're called in.
 |------|-------------|
 | `sodax_bridge_tokens` | The tokens that bridge from one chain to another, each with the token it arrives as, as `nextAction`'s options; without `toChain`, the chains a bridge reaches. Reads no chain |
 | `sodax_bridge_preview` | What a bridge would deliver and the most its route takes now (`maxAmount`, in the token sent); builds and holds nothing |
-| `sodax_bridge_submit_and_track` | Where a sent bridge is, safe to call again: its first call checks the deposit against its build and submits it once, then it's followed to the hub and on. A call waits up to 20 seconds for the next step, and each stage is polled until `pollUntil` on this server's clock, then handed to a person |
+| `sodax_bridge_submit_and_track` | Where a sent bridge is, safe to call again: its first call checks the deposit against its build and submits it once, then it's followed to the hub and on. One transaction is one build's deposit: named with another prepare's bridgeId, the result points at its own. A call waits up to 20 seconds for the next step, and each stage is polled until `pollUntil` on this server's clock, then handed to a person |
 | `sodax_bridge_prepare` | Prepare a bridge: the same asset on another chain, 1:1 less any partner fee (`partnerFee`, 0 when none); the transactions for the user's wallet to sign, checked against the SDK's own build (the bridge step's `bridges` names the user's hub wallet it goes through), its bridgeId, and `warnings` from the sender's balance, which never refuse it |
 
 `sodax_get_balance` and `sodax_resolve_token` serve the bridge tools too, with `for: "bridge"`: some tokens bridge but

@@ -105,7 +105,7 @@ export function registerBridgeTools(server: McpServer): void {
         trackTool: "sodax_bridge_submit_and_track",
       })
         .optional()
-        .describe("The bridgeId from sodax_bridge_prepare."),
+        .describe("The bridgeId from the sodax_bridge_prepare call whose bridge step this transaction is."),
       chain: chainArg().optional().describe("Source chain name, key or EVM chain id; needed only without bridgeId."),
     },
     { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },

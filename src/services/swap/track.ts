@@ -96,6 +96,8 @@ export type TrackState =
       status: "not_submitted";
       reason: "deposit_mismatch" | "other_sender" | "quote_used" | "multiple_deposits" | "unverified";
       alerted: boolean;
+      /** A `deposit_mismatch` the swap service already has: it needs no one, and is tracked without this quoteId. */
+      submitted?: true;
     }
   | { status: "not_submitted_unknown_quote"; isDeposit: boolean; alerted: boolean }
   /** A spoke's deposit relayed past its deadline: its hub intent is refunded. */
@@ -202,7 +204,7 @@ async function track(txHash: string, source: SwapSource, quoteId?: string): Prom
     const alerted = alertStranded(source, "multiple_deposits", { chainKey: chain.key, txHash, quoteId: quote.quoteId });
     return { ...base, status: "not_submitted", reason: "multiple_deposits", alerted };
   }
-  if (deposit !== "match") return notThisDeposit(base, deposit, quote);
+  if (deposit !== "match") return notThisDeposit(base, deposit, quote, row !== null);
   const claim = await claimDeposit(quote, txHash);
   // Dropped from the cache during the reads above.
   if (claim === "gone") return withoutQuote(base, source, receipt);
@@ -388,8 +390,16 @@ function unverified(base: SwapRef, failed: boolean, quote?: CachedQuote): TrackR
  * A mined tx that isn't this quote's deposit. A deposit the agent may have no other quoteId for alerts:
  * this quote's sent from another address, or its sender's for another intent.
  */
-function notThisDeposit(base: SwapRef, deposit: Exclude<DepositCheck, "match">, quote: CachedQuote): TrackResult {
+function notThisDeposit(
+  base: SwapRef,
+  deposit: Exclude<DepositCheck, "match">,
+  quote: CachedQuote,
+  submitted: boolean,
+): TrackResult {
   if (deposit === "not_a_deposit") return { ...base, status: "not_submitted", reason: deposit };
+  if (deposit === "mismatch" && submitted) {
+    return { ...base, status: "not_submitted", reason: "deposit_mismatch", alerted: false, submitted: true };
+  }
   const fields = { chainKey: base.chain.key, txHash: base.txHash, quoteId: quote.quoteId };
   const alerted = alertOperator(deposit === "other_sender" ? "other_sender_deposit" : "other_quote_deposit", fields);
   return { ...base, status: "not_submitted", reason: deposit === "mismatch" ? "deposit_mismatch" : deposit, alerted };

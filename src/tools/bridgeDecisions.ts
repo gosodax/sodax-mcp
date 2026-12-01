@@ -13,6 +13,7 @@ import { trackWait } from "../services/trackWait.js";
 import {
   type ConfirmSummary,
   type Decision,
+  type Exhausted,
   NONE,
   callOnce,
   callRepeated,
@@ -188,6 +189,9 @@ export function trackDecision(result: BridgeTrack): Decision {
   // The hash asked again keeps the bridge's other arguments; the asks are bounded, then a person.
   const trackArgs = { chain: chain.key, ...(result.bridgeId && { bridgeId: result.bridgeId }) };
   const askHash = askTxHash(TRACK, trackArgs);
+  // The same tx tracked under the bridgeId it was prepared with; the asks are bounded too.
+  const askBridgeId = (declined: Exhausted) =>
+    provide(["bridgeId"], answered(callOnce(TRACK, { txHash, chain: chain.key }), "bridgeId", declined), declined);
   const helpDesk = `give the transaction hash ${txHash} and this result's requestId to the SODAX team`;
   // Polled until the server's clock says the stage took too long (`pollUntil`); then, or once past it, `stalled`.
   const pollOr = (afterSec: number, moving: string, stalled: Decision): Decision => {
@@ -238,10 +242,36 @@ export function trackDecision(result: BridgeTrack): Decision {
       if (result.reason === "deposit_mismatch") {
         // Another build of the user's (one prepared again, say): tracked under its own bridgeId, it's submitted.
         const declined = exhausted(result.alerted ? NONE : external("help_desk"), true, "held");
-        const own = callOnce(TRACK, { txHash, chain: chain.key });
         return ongoing(
           `That transaction on ${chain.name} is a SODAX deposit from the user's address, but for another bridge build: track it with the bridgeId it was prepared under. Without that bridgeId, tell the user not to send it again${result.alerted ? ": SODAX operators were alerted to relay it" : `, and to ${helpDesk}`}.`,
-          provide(["bridgeId"], answered(own, "bridgeId", declined), declined),
+          askBridgeId(declined),
+        );
+      }
+      if (result.reason === "other_bridge") {
+        const { itsBridgeId } = result;
+        return ongoing(
+          `That transaction on ${chain.name} isn't the deposit of the bridge named: it's ${itsBridgeId ? `the deposit of bridgeId ${itsBridgeId}` : "another bridge's, which the bridge service already has"}. Call ${TRACK} again with ${itsBridgeId ? "that bridgeId" : "its hash and chain alone, no bridgeId,"} to follow it. If the bridge named was sent too, track it with its own transaction's hash; the user must not send either again.`,
+          answered(
+            callOnce(TRACK, { txHash, chain: chain.key, ...(itsBridgeId && { bridgeId: itsBridgeId }) }),
+            "otherBridge",
+            exhausted(external("help_desk"), false),
+          ),
+        );
+      }
+      if (result.reason === "bridge_used") {
+        // The same bridge prepared more than once builds the same deposit: this one may be another prepare's.
+        const declined = exhausted(result.alerted ? NONE : external("help_desk"), true, "held");
+        return ongoing(
+          `That transaction on ${chain.name} is a deposit for this bridge, but another transaction was already tracked with this bridgeId. If the bridge was prepared more than once, track this transaction with the bridgeId of a prepare not tracked yet. Without one, tell the user not to send it again${result.alerted ? ": SODAX operators were alerted to relay it" : `, and to ${helpDesk}`}.`,
+          askBridgeId(declined),
+        );
+      }
+      if (result.reason === "unknown_bridge" && !result.bridgeId) {
+        // Tracked without its bridgeId: with it, a deposit prepared here is submitted.
+        const declined = exhausted(external("help_desk"), true, "unknown");
+        return ongoing(
+          `This server has no bridge for that transaction on ${chain.name}. If it came from sodax_bridge_prepare, call again with the same arguments plus its bridgeId. Without one, tell the user not to send it again, and to ${helpDesk}.`,
+          askBridgeId(declined),
         );
       }
       if (result.reason === "other_sender") {

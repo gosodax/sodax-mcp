@@ -42,6 +42,7 @@ const REFUSALS: Record<Refusal, true> = {
   unverified: true,
   unknown_bridge: true,
   bridge_used: true,
+  other_bridge: true,
   submitted_differently: true,
   submit_refused: true,
   multiple_messages: true,
@@ -215,6 +216,12 @@ describe("every bridge decision", () => {
       if (action.sameArgs) continue;
       if (asksBridgeId) {
         expect(action.args).toEqual({ txHash: TX, chain: expect.stringMatching(/^(sonic|0xa4b1.arbitrum)$/) });
+        continue;
+      }
+      // Another bridge's deposit: the same tx, under its own bridgeId or none, never the one named.
+      if (action.retryKey?.endsWith(":otherBridge")) {
+        expect(action.args).toMatchObject({ txHash: TX, chain: expect.stringMatching(/^(sonic|0xa4b1.arbitrum)$/) });
+        expect(action.args?.bridgeId).not.toBe(BRIDGE_ID);
         continue;
       }
       expect(action.args).toMatchObject({

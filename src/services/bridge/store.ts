@@ -13,6 +13,7 @@ import { logger } from "../logger.js";
 import { callerKeyHash, runWithRequestContext } from "../requestContext.js";
 import { ActionError } from "../swap/errors.js";
 import {
+  type BridgeClaim,
   type BridgeHandOver,
   type BridgeRoom,
   type BridgeStore,
@@ -106,11 +107,8 @@ export function getBridge(bridgeId: string): Promise<PreparedBridge | undefined>
   return store.get(bridgeId, Date.now());
 }
 
-/**
- * Binds a checked deposit to its build, atomically: one build, one deposit. `taken` when another tx holds it, `gone`
- * when the build expired meanwhile.
- */
-export async function claimBridge(bridge: PreparedBridge, txHash: string): Promise<"claimed" | "taken" | "gone"> {
+/** Binds a checked deposit to its build, atomically: one build, one deposit, and one deposit, one build. */
+export async function claimBridge(bridge: PreparedBridge, txHash: string): Promise<BridgeClaim> {
   const now = Date.now();
   const keepUntil = now + CLAIMED_RETENTION_MS;
   const claim = await store.claim(bridge.bridgeId, txHash, now, keepUntil);
@@ -119,6 +117,18 @@ export async function claimBridge(bridge: PreparedBridge, txHash: string): Promi
     bridge.expiresAt = keepUntil;
   }
   return claim;
+}
+
+/**
+ * The caller's build that `txHash` is the checked deposit of, on `chainKey`: a tx named with another bridgeId, or
+ * with one prepared again, is followed with it. Another key's build is none of the caller's.
+ */
+export async function bridgeHolding(txHash: string, chainKey: string): Promise<PreparedBridge | undefined> {
+  const now = Date.now();
+  const bridgeId = await store.holderOf(txHash, now);
+  const bridge = bridgeId === undefined ? undefined : await store.get(bridgeId, now);
+  const held = bridge?.keyHash === callerKeyHash() && bridge.request.srcChainKey === chainKey;
+  return held && bridge.depositTxHash === txHash ? bridge : undefined;
 }
 
 /**

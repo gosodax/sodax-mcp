@@ -8,6 +8,7 @@ import { MemoryBridgeStore } from "./memoryBridgeStore.js";
 import { connectRedisBridgeStore } from "./redisBridgeStore.js";
 import {
   type PreparedBridge,
+  bridgeHolding,
   bridgesLostOnRestart,
   checkBridgeRoom,
   claimBridge,
@@ -160,6 +161,29 @@ describe.each(STORES)("prepared bridges in $kind", ({ kind, open }) => {
     expect((await openBridges()).open).toBe(0);
     vi.setSystemTime(NOW + 25 * HOUR);
     expect(await getBridge(build.bridgeId)).toBeUndefined();
+  });
+
+  it("gives a deposit tx to one build only, and frees it when that build goes", async () => {
+    const other = `0x${"b".repeat(64)}`;
+    const [first, second] = await asKey("claiming", () => Promise.all([putBridge(entry), putBridge(entry)]));
+    expect(await claimBridge(first, TX)).toBe("claimed");
+    // The same deposit built twice: the second build can't take the first's tx, and stays free for its own.
+    expect(await claimBridge(second, TX)).toBe("elsewhere");
+    expect((await getBridge(second.bridgeId))?.depositTxHash).toBeUndefined();
+    expect(await claimBridge(second, other)).toBe("claimed");
+    // Named with the other's tx once both are sent, it's still that build's; a tx no build has is a second deposit.
+    expect(await claimBridge({ ...first }, other)).toBe("elsewhere");
+    expect(await claimBridge({ ...first }, `0x${"c".repeat(64)}`)).toBe("taken");
+    expect((await asKey("claiming", () => bridgeHolding(TX, entry.request.srcChainKey)))?.bridgeId).toBe(
+      first.bridgeId,
+    );
+    // Only its key's, on its chain.
+    expect(await asKey("another", () => bridgeHolding(TX, entry.request.srcChainKey))).toBeUndefined();
+    expect(await asKey("claiming", () => bridgeHolding(TX, "0x2105.base"))).toBeUndefined();
+    vi.setSystemTime(NOW + 25 * HOUR);
+    expect(await asKey("claiming", () => bridgeHolding(TX, entry.request.srcChainKey))).toBeUndefined();
+    const later = await asKey("claiming", () => putBridge(entry));
+    expect(await claimBridge(later, TX)).toBe("claimed");
   });
 
   it("gives a full store of checked deposits the oldest one handed over, and keeps one not handed over past it", async () => {

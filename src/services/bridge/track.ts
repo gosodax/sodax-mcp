@@ -48,7 +48,7 @@ import { readWhileWaiting } from "../trackWait.js";
 import { TtlCache } from "../ttlCache.js";
 import { type BridgeTxStatus, getBridgeTxStatus, submitBridgeTx } from "./bridgeApi.js";
 import { getBridgeCatalog } from "./catalog.js";
-import { type PreparedBridge, claimBridge, getBridge, markHandedOver } from "./store.js";
+import { type PreparedBridge, bridgeHolding, claimBridge, getBridge, markHandedOver } from "./store.js";
 
 interface BridgeRef {
   txHash: string;
@@ -79,12 +79,15 @@ export type BridgeTrack = BridgeRef &
           | "unverified"
           | "unknown_bridge"
           | "bridge_used"
+          | "other_bridge"
           | "submitted_differently"
           | "submit_refused"
           | "multiple_messages"
           | "failed_tx_deposit"
           | "failed_tx_other_deposit";
         alerted: boolean;
+        /** `other_bridge`: the caller's build the tx is the checked deposit of, when it's kept here. */
+        itsBridgeId?: string;
       }
     | { status: "relaying" }
     | { status: "relay_failed"; alerted: boolean }
@@ -178,6 +181,10 @@ async function follow(base: BridgeRef, source: SwapSource, bridge: PreparedBridg
   // A row is this build's only once the tx was checked as its deposit; until then it may be anyone's, so it's read
   // only after that check, and a deposit not mined yet costs no Bridge API call.
   const trusted = !bridge || bridge.depositTxHash === txHash;
+  if (!trusted) {
+    const other = await otherBridge(base);
+    if (other) return other;
+  }
   const known = trusted ? await getBridgeTxStatus(txHash, source.chain.key) : null;
   if (known) return fromRow(base, known, bridge);
   const how = bridge?.handedOver;
@@ -194,8 +201,11 @@ async function follow(base: BridgeRef, source: SwapSource, bridge: PreparedBridg
   if (deposit !== "match") return deposit;
   if (!bridge) throw new ActionError("INTERNAL", "A deposit was checked without its build.");
   const claim = await claimBridge(bridge, txHash);
-  // Dropped from the store during the reads above: unbound, it isn't submitted, as one without its build.
-  if (claim === "gone") {
+  // Claimed for another build during the reads above.
+  const other = claim === "elsewhere" ? await otherBridge(base) : undefined;
+  if (other) return other;
+  // Dropped from the store during those reads, or another key's: unbound, it isn't submitted, as one without its build.
+  if (claim === "gone" || claim === "elsewhere") {
     const row = await getBridgeTxStatus(txHash, source.chain.key);
     return row ? fromRow(base, row, undefined) : unknownBridge(base, true);
   }
@@ -228,6 +238,16 @@ async function follow(base: BridgeRef, source: SwapSource, bridge: PreparedBridg
 }
 
 /**
+ * A tx that is already the checked deposit of another of the caller's builds than the one named: the same bridge
+ * prepared twice builds the same deposit, so the names are easy to mix up. It's that build's to answer for, and the one
+ * named stays free for its own deposit.
+ */
+async function otherBridge(base: BridgeRef): Promise<BridgeTrack | undefined> {
+  const its = await bridgeHolding(base.txHash, base.chain.key);
+  return its && { ...base, status: "not_submitted", reason: "other_bridge", alerted: false, itsBridgeId: its.bridgeId };
+}
+
+/**
  * A failure that calling again won't fix. A key refusal (401/403) is of the request, not the bridge, so it isn't one:
  * as in the swap tools' track.
  */
@@ -243,7 +263,7 @@ function sourceOf({ bridgeId, chain }: TrackInput, bridge: PreparedBridge | unde
       : "A bridge's transaction hash needs its source chain, or the bridgeId from sodax_bridge_prepare.";
     throw new ActionError("QUOTE_NOT_FOUND", message, {
       nextStep:
-        "Call again with chain set to the bridge's source chain key, or with the bridgeId from sodax_bridge_prepare. The user must not send the bridge again.",
+        "Call again with chain set to the bridge's source chain key, or with the bridgeId from sodax_bridge_prepare.",
       details: { field: "chain" },
     });
   }
@@ -298,6 +318,11 @@ async function checkSource(
   const deposit = checkBuildDeposit(source, bridge, sourceTx.messages);
   if (deposit === "not_a_deposit")
     return { ...base, status: "not_submitted", reason: "not_this_bridge", alerted: false };
+  if (deposit === "mismatch") {
+    // Another build's deposit the backend already has needs no one: it's tracked without this bridgeId.
+    const row = await getBridgeTxStatus(txHash, chain.key);
+    if (row) return { ...base, status: "not_submitted", reason: "other_bridge", alerted: false };
+  }
   if (deposit !== "match") return otherDeposit(base, deposit);
   // The backend keys a bridge on its tx and follows the tx's first packet, whoever sent it: any other message in the tx
   // (another deposit, a cancel, a direct message; an ERC-4337 bundle can carry other users') may be the one it follows.

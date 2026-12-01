@@ -10,6 +10,7 @@
 import { SODAX_ENV } from "../../constants.js";
 import { type RedisClient, RedisStore, connectRedisStore } from "../redisStore.js";
 import {
+  type BridgeClaim,
   type BridgeHandOver,
   type BridgeRoom,
   type BridgeStore,
@@ -30,7 +31,7 @@ const INDEX_TTL_MS = CLAIMED_RETENTION_MS + EXPIRY_SLACK_MS;
 
 // Shared by every script. ARGV[1..4]: prefix, now, expiry slack, index TTL. Indexes, by bridgeId, each scored by
 // expiresAt: all, pending (not handed over), unsent (not claimed), open:<keyHash> (not claimed, per key), claimed,
-// handed (claimed and handed over).
+// handed (claimed and handed over). tx:<txHash> names the build a deposit tx is claimed for.
 const LUA_COMMON = `
 local p, now, slack, indexTtl = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
 local function k(name) return p .. name end
@@ -46,10 +47,20 @@ local function unopen(id, keyHash)
   if keyHash then redis.call('ZREM', k('open:' .. keyHash), id) end
 end
 local function drop(id)
-  local keyHash = redis.call('HGET', k('b:' .. id), 'keyHash')
+  local held = redis.call('HMGET', k('b:' .. id), 'keyHash', 'depositTxHash')
+  local keyHash = held[1]
+  if held[2] then redis.call('DEL', k('tx:' .. held[2])) end
   redis.call('DEL', k('b:' .. id))
   for _, name in ipairs({'all', 'pending', 'claimed', 'handed'}) do redis.call('ZREM', k(name), id) end
   unopen(id, keyHash)
+end
+-- The live build a deposit tx is claimed for. A name left by a build Redis dropped itself points at nothing.
+local function holder(tx)
+  local id = redis.call('GET', k('tx:' .. tx))
+  if not id then return nil end
+  local f = redis.call('HMGET', k('b:' .. id), 'expiresAt', 'depositTxHash')
+  if f[1] and tonumber(f[1]) > now and f[2] == tx then return id end
+  return nil
 end
 local function sweep()
   for _, id in ipairs(redis.call('ZRANGEBYSCORE', k('all'), '-inf', now)) do drop(id) end
@@ -101,22 +112,27 @@ local id, tx, keepUntil, maxClaimed = ARGV[5], ARGV[6], tonumber(ARGV[7]), tonum
 local b = k('b:' .. id)
 local f = redis.call('HMGET', b, 'expiresAt', 'depositTxHash', 'keyHash', 'handedOver')
 if not f[1] or tonumber(f[1]) <= now then return 'gone' end
-if f[2] then
-  if f[2] == tx then return 'claimed' end
-  return 'taken'
-end
+if f[2] == tx then return 'claimed' end
+if holder(tx) then return 'elsewhere' end
+if f[2] then return 'taken' end
 while redis.call('ZCARD', k('claimed')) >= maxClaimed do
   local oldest = redis.call('ZRANGE', k('handed'), 0, 0)[1]
   if not oldest then break end
   drop(oldest)
 end
 redis.call('HSET', b, 'depositTxHash', tx, 'expiresAt', string.format('%d', keepUntil))
+redis.call('SET', k('tx:' .. tx), id, 'PX', math.max(keepUntil - now + slack, 1000))
 unopen(id, f[3])
 keep(id, keepUntil)
 index('all', keepUntil, id)
 index('claimed', keepUntil, id)
 if f[4] then index('handed', keepUntil, id) else index('pending', keepUntil, id) end
 return 'claimed'
+`;
+
+// ARGV[5]: txHash. Returns the bridgeId, or false.
+const HOLDER_OF = `${LUA_COMMON}
+return holder(ARGV[5]) or false
 `;
 
 // ARGV[5..7]: bridgeId, how, submittedAt ('' with none).
@@ -204,7 +220,11 @@ export class RedisBridgeStore extends RedisStore implements BridgeStore {
   }
 
   async claim(bridgeId: string, txHash: string, now: number, keepUntil: number) {
-    return (await this.run(CLAIM, now, [bridgeId, txHash, keepUntil, MAX_CLAIMED])) as "claimed" | "taken" | "gone";
+    return (await this.run(CLAIM, now, [bridgeId, txHash, keepUntil, MAX_CLAIMED])) as BridgeClaim;
+  }
+
+  async holderOf(txHash: string, now: number): Promise<string | undefined> {
+    return ((await this.run(HOLDER_OF, now, [txHash])) as string | null) ?? undefined;
   }
 
   async handOver(bridgeId: string, how: BridgeHandOver, submittedAt?: number): Promise<void> {

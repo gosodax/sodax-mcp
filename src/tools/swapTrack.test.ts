@@ -680,7 +680,15 @@ describe("sodax_swap_submit_and_track", () => {
     const calls = stubBackend({ row: { status: "solved", result: { dstIntentTxHash: HUB_TX } } });
     const { quoteId } = await cacheQuote({ relayData: { address: USER, payload: "0x01" } });
     const { out } = await track({ txHash: TX, quoteId });
-    expect(out).toMatchObject({ status: "not_submitted", reason: "deposit_mismatch" });
+    // The backend has it, so no one is alerted to relay it: it's tracked without this quoteId.
+    expect(out).toMatchObject({ status: "not_submitted", reason: "deposit_mismatch", alerted: false, submitted: true });
+    expect(out.nextAction).toMatchObject({
+      type: "call_tool",
+      tool: "sodax_swap_submit_and_track",
+      args: { txHash: TX, chain: "0xa4b1.arbitrum" },
+      maxAttempts: 3,
+    });
+    expect((out.nextAction as { args: object }).args).not.toHaveProperty("quoteId");
     expect(out.minimumReceived).toBeUndefined();
     expect(submits(calls)).toEqual([]);
   });

@@ -485,6 +485,12 @@ function notSubmittedDecision(result: Extract<TrackResult, { status: "not_submit
   const deposit = safe(result);
   switch (result.reason) {
     case "deposit_mismatch": {
+      if (result.submitted) {
+        return ongoing(
+          "That transaction isn't this quote's swap: it's another quote's, which the swap service already has. Call sodax_swap_submit_and_track again with its hash and chain alone, no quoteId, to follow it. If this quote's swap was sent too, track it with its own transaction's hash; the user must not send either again.",
+          answered(callOnce(TRACK, { txHash: result.txHash, chain: result.chain.key }), "otherQuote", HELP_DESK),
+        );
+      }
       const declined = heldIfDeclined(result.alerted, result.chain);
       return ongoing(
         `That transaction is a SODAX deposit for another quote: track it with the quoteId it was made from. Without that quoteId, ${deposit}.`,

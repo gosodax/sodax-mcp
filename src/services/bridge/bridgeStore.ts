@@ -40,6 +40,12 @@ export const CLAIMED_RETENTION_MS = 24 * 60 * 60 * 1000;
 /** Whether a new build fits; if not, whose cap is full and when the first build holding it expires (epoch ms). */
 export type BridgeRoom = { full?: undefined } | { full: "key" | "store"; retryAt: number };
 
+/**
+ * `taken`: another tx holds the build. `elsewhere`: another build holds the tx, as when the user prepared the same
+ * bridge twice and names the wrong one. `gone`: the build expired.
+ */
+export type BridgeClaim = "claimed" | "taken" | "elsewhere" | "gone";
+
 /** The builds a restart would strand: how many, and when the last of them goes (epoch ms). */
 export type OpenBridges = { open: number; until: number };
 
@@ -59,10 +65,12 @@ export interface BridgeStore {
   /** Drops a build whose `reserve` failed: a Redis that answered too late may have stored it all the same. */
   discard(bridgeId: string): Promise<void>;
   /**
-   * Atomic: binds a checked deposit to its build, then kept until `keepUntil`, past `MAX_CLAIMED` too: past it the
-   * oldest claimed one already handed over gives way. `taken` when another tx holds it, `gone` once it expired.
+   * Atomic: binds a checked deposit to its build, one tx to one build, then kept until `keepUntil`, past
+   * `MAX_CLAIMED` too: past it the oldest claimed one already handed over gives way.
    */
-  claim(bridgeId: string, txHash: string, now: number, keepUntil: number): Promise<"claimed" | "taken" | "gone">;
+  claim(bridgeId: string, txHash: string, now: number, keepUntil: number): Promise<BridgeClaim>;
+  /** The bridgeId of the build whose checked deposit `txHash` is, while that build lasts. */
+  holderOf(txHash: string, now: number): Promise<string | undefined>;
   /** The latest way its deposit was handed over; `submittedAt` with a submit. */
   handOver(bridgeId: string, how: BridgeHandOver, submittedAt?: number): Promise<void>;
   open(now: number): Promise<OpenBridges>;
