@@ -185,7 +185,8 @@ export function prepareDecision(quote: BridgeQuote): Decision {
 export function trackDecision(result: BridgeTrack): Decision {
   const { txHash, chain } = result;
   // The hash asked again keeps the bridge's other arguments; the asks are bounded, then a person.
-  const askHash = askTxHash(TRACK, { chain: chain.key, ...(result.bridgeId && { bridgeId: result.bridgeId }) });
+  const trackArgs = { chain: chain.key, ...(result.bridgeId && { bridgeId: result.bridgeId }) };
+  const askHash = askTxHash(TRACK, trackArgs);
   const helpDesk = `give the transaction hash ${txHash} and this result's requestId to the SODAX team`;
   // Polled until the server's clock says the stage took too long (`pollUntil`); then, or once past it, `stalled`.
   const pollOr = (afterSec: number, moving: string, stalled: Decision): Decision => {
@@ -247,11 +248,27 @@ export function trackDecision(result: BridgeTrack): Decision {
           hub ? "unknown" : "held",
         );
       }
+      if (result.reason === "unverified") {
+        // It may not be the bridge's tx at all, so the user is asked for that one first.
+        return ongoing(
+          `This server can't read all of that transaction's events on ${chain.name}, so it can't tell whether it holds this bridge, and won't submit it. If it isn't the bridge's transaction, ask the user for that one's hash, then call again with it. If it is, tell the user not to send it again, and to ${helpDesk}.`,
+          askTxHash(TRACK, trackArgs, exhausted(external("help_desk"), true, "unknown")),
+        );
+      }
       if (result.reason === "failed_tx_deposit") {
         return final(
           `The bridge transaction failed on ${chain.name} after its deposit ran: the tokens are held by the SODAX asset manager there, not lost, and this server can't submit them. Tell the user not to send it again, and to ${helpDesk}.`,
           external("help_desk"),
           "held",
+        );
+      }
+      if (result.reason === "failed_tx_other_deposit") {
+        const recover = result.alerted
+          ? "SODAX operators were alerted to recover it"
+          : `whoever sent it can ${helpDesk} to recover it`;
+        return ongoing(
+          `That transaction failed on ${chain.name} after a SODAX deposit in it went through, but not this bridge's: ${recover}. Ask the user for this bridge's transaction hash, then call again with it; if this one is theirs too, they must not send it again.`,
+          askHash,
         );
       }
       return final(

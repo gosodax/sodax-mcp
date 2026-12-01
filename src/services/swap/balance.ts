@@ -50,7 +50,7 @@ export async function readBalances(
 ): Promise<BalanceResult> {
   const chain = resolveSwapChain(catalog, input.chain);
   const chainType = catalog.chains[chain.key]?.type;
-  const native = nativeToken(catalog, chain.key);
+  const native = nativeToken(catalog, chain.key) ?? catalog.natives?.[chain.key];
   if (!native)
     throw new ActionError(
       "UPSTREAM_UNAVAILABLE",

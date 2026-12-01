@@ -26,6 +26,7 @@ export type AlertKind =
   | "bridge_used"
   | "bridge_other_sender"
   | "bridge_other_deposit"
+  | "bridge_unverified_tx"
   | "bridge_submitted_differently"
   | "bridge_submit_rejected"
   | "bridge_multiple_messages"
@@ -52,6 +53,7 @@ const TITLES: Record<AlertKind, string> = {
   bridge_used: "Second deposit for one bridge build: submit it by hand",
   bridge_other_sender: "Bridge deposit sent from another address than its build's: relay it by hand",
   bridge_other_deposit: "Bridge deposit tracked under another build: relay it by hand if its own isn't tracked",
+  bridge_unverified_tx: "Bridge transaction whose events this server can't read: not submitted, check it by hand",
   bridge_submitted_differently:
     "Bridge deposit the bridge service holds with other bridge data: check and relay it by hand",
   bridge_submit_rejected: "Checked bridge deposit refused by submit-tx: submit or relay it by hand",
@@ -81,6 +83,7 @@ const PUBLIC_KINDS: readonly AlertKind[] = [
   "unknown_bridge",
   "other_quote_deposit",
   "bridge_other_deposit",
+  "bridge_unverified_tx",
   "failed_tx_deposit",
   "bridge_failed_tx_deposit",
   "unverified_tx",
@@ -184,11 +187,11 @@ function spend(budget: Budget, now: number): "post" | "hold" | "drop" {
 
 function postHeld(): void {
   const lines = [...held.checked, ...held.public, ...held.tools];
-  logger.error({ held: lines.length, dropped }, "Swap alerts over the hourly budget");
+  logger.error({ held: lines.length, dropped }, "Swap and bridge alerts over the hourly budget");
   const count = lines.length + dropped;
   if (dropped > 0) lines.push(`${dropped} more only in the logs (alert: <kind>)`);
   post(
-    `🚨 ${count} more swap alerts in the last hour, held back by the hourly cap`,
+    `🚨 ${count} more swap and bridge alerts in the last hour, held back by the hourly cap`,
     [{ name: "env", value: SODAX_ENV, inline: true }],
     truncate(lines.join("\n"), HELD_TEXT_MAX),
   );

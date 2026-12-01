@@ -46,6 +46,7 @@ const REFUSALS: Record<Refusal, true> = {
   submit_refused: true,
   multiple_messages: true,
   failed_tx_deposit: true,
+  failed_tx_other_deposit: true,
 };
 // A new service status must have at least one decision case here.
 const STATES: { [Status in TrackState["status"]]: Extract<TrackState, { status: Status }>[] } = {
@@ -249,6 +250,16 @@ describe("bridge choices", () => {
     if (action.type !== "choose") throw new Error("expected pair choices");
     expect(new Set(action.options.map(option => option.label)).size).toBe(2);
     expect(action.options[1].args.fromToken).toBe("0xother");
+  });
+
+  it("asks for the bridge's hash before handing off a tx whose events can't be read", () => {
+    const decision = trackDecision({ ...ref(), status: "not_submitted", reason: "unverified", alerted: true });
+    expect(decision.terminal).toBe(false);
+    expect(decision.nextAction).toMatchObject({
+      type: "provide",
+      fields: [{ name: "txHash" }],
+      onDecline: { nextAction: { type: "external", reason: "help_desk" }, terminal: true, outcome: "unknown" },
+    });
   });
 
   it("keeps the hash-correction budget stable when the answers change", () => {

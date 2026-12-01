@@ -7,7 +7,7 @@
  */
 
 import { sodaxConfig, spokeChainConfig } from "@sodax/types";
-import { type SwapCatalog, parseCatalog } from "../swap/tokens.js";
+import { type SwapCatalog, nativeToken, parseCatalog } from "../swap/tokens.js";
 
 interface PackagedToken {
   hubAsset: string;
@@ -20,7 +20,7 @@ const chains = spokeChainConfig as Record<string, { supportedTokens?: Record<str
 let catalog: SwapCatalog | undefined;
 
 export function getBridgeCatalog(): SwapCatalog {
-  catalog ??= parseCatalog(bridgeTokens(), spokeChainConfig, "bridge");
+  catalog ??= withNatives(parseCatalog(bridgeTokens(), spokeChainConfig, "bridge"));
   return catalog;
 }
 
@@ -28,10 +28,30 @@ function bridgeTokens(): Record<string, PackagedToken[]> {
   const leverageShares = new Set(sodaxConfig.leverageYield.vaults.map(({ vault }) => vault.toLowerCase()));
   const bridgeable = (token: PackagedToken) =>
     token.hubAsset !== "0x" && token.vault !== "0x" && !leverageShares.has(token.hubAsset.toLowerCase());
+  return packagedTokens(bridgeable);
+}
+
+function packagedTokens(keep: (token: PackagedToken) => boolean): Record<string, PackagedToken[]> {
   return Object.fromEntries(
     Object.entries(chains).map(([chainKey, chain]) => [
       chainKey,
-      Object.values(chain?.supportedTokens ?? {}).filter(bridgeable),
+      Object.values(chain?.supportedTokens ?? {}).filter(keep),
     ]),
   );
+}
+
+/** The wallet pays gas in its chain's native token, bridgeable or not. */
+function withNatives(bridge: SwapCatalog): SwapCatalog {
+  const all = parseCatalog(
+    packagedTokens(() => true),
+    spokeChainConfig,
+    "bridge",
+  );
+  const natives = Object.fromEntries(
+    Object.keys(bridge.tokens).flatMap(chainKey => {
+      const native = nativeToken(bridge, chainKey) ? undefined : nativeToken(all, chainKey);
+      return native ? [[chainKey, native]] : [];
+    }),
+  );
+  return { ...bridge, natives };
 }

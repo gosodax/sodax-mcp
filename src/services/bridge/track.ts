@@ -35,6 +35,7 @@ import {
   swapsIn,
 } from "../swap/source.js";
 import {
+  type DepositCheck,
   HOOK_FAILED_TOPIC,
   HUB_RELAY_ID,
   TRANSFER_TOPIC,
@@ -42,7 +43,7 @@ import {
   checkDeposit,
   decodeRlpList,
 } from "../swap/sourceTx.js";
-import type { SourceTx, SwapSource } from "../swap/sources/types.js";
+import type { ConnectionMessage, SourceTx, SwapSource } from "../swap/sources/types.js";
 import { readWhileWaiting } from "../trackWait.js";
 import { TtlCache } from "../ttlCache.js";
 import { type BridgeTxStatus, getBridgeTxStatus, submitBridgeTx } from "./bridgeApi.js";
@@ -81,7 +82,8 @@ export type BridgeTrack = BridgeRef &
           | "submitted_differently"
           | "submit_refused"
           | "multiple_messages"
-          | "failed_tx_deposit";
+          | "failed_tx_deposit"
+          | "failed_tx_other_deposit";
         alerted: boolean;
       }
     | { status: "relaying" }
@@ -192,6 +194,11 @@ async function follow(base: BridgeRef, source: SwapSource, bridge: PreparedBridg
   if (deposit !== "match") return deposit;
   if (!bridge) throw new ActionError("INTERNAL", "A deposit was checked without its build.");
   const claim = await claimBridge(bridge, txHash);
+  // Dropped from the store during the reads above: unbound, it isn't submitted, as one without its build.
+  if (claim === "gone") {
+    const row = await getBridgeTxStatus(txHash, source.chain.key);
+    return row ? fromRow(base, row, undefined) : unknownBridge(base, true);
+  }
   if (claim === "taken") {
     const alerted = alertOperator("bridge_used", { chainKey: source.chain.key, txHash });
     return { ...base, status: "not_submitted", reason: "bridge_used", alerted };
@@ -259,9 +266,8 @@ async function checkSource(
       Promise.all([getHubTx(txHash), getEvmReceipt(chain.key, txHash)]),
     );
     if (!receipt) return { ...base, status: "awaiting_source", seenOnChain: tx !== null };
-    if (receipt.reverted) return { ...base, status: "source_failed" };
     // Without its build nothing here tells a hub tx is a bridge deposit, so it's handed off without an alert.
-    if (!bridge?.deposit) return unknownBridge(base, false);
+    if (!bridge?.deposit) return receipt.reverted ? { ...base, status: "source_failed" } : unknownBridge(base, false);
     // A node behind a load balancer can serve the receipt before the tx: it's mined, so the tx comes next.
     if (tx === null) return { ...base, status: "awaiting_source", seenOnChain: true };
     const built =
@@ -269,6 +275,7 @@ async function checkSource(
       tx.value === BigInt(bridge.deposit.value) &&
       same(tx.input, bridge.deposit.data);
     if (!built) return { ...base, status: "not_submitted", reason: "not_this_bridge", alerted: false };
+    if (receipt.reverted) return { ...base, status: "source_failed" };
     // Nothing shows the build's calldata names its sender, so any key may match it to someone's tx: the public budget.
     return same(tx.from, bridge.request.srcAddress) ? "match" : otherDeposit(base, "other_sender", true);
   }
@@ -278,8 +285,7 @@ async function checkSource(
   if (sourceTx.failed) return failedSource(base, source, sourceTx, bridge);
   if (sourceTx.kind !== "spoke") throw new ActionError("INTERNAL", "A spoke read returned a hub tx.");
   if (sourceTx.unreadable) {
-    const alerted =
-      bridge !== undefined && alertOperator("unknown_bridge", { chainKey: chain.key, txHash, reason: "unreadable" });
+    const alerted = bridge !== undefined && alertOperator("bridge_unverified_tx", { chainKey: chain.key, txHash });
     return { ...base, status: "not_submitted", reason: "unverified", alerted };
   }
   if (!bridge) {
@@ -288,14 +294,7 @@ async function checkSource(
       return { ...base, status: "not_submitted", reason: "not_this_bridge", alerted: false };
     return unknownBridge(base, true);
   }
-  const srcAddress = encodeRecipient(chain.key, bridge.request.srcAddress);
-  const srcChain = intentChainId(chain.key);
-  if (!srcAddress || !srcChain || source.kind !== "spoke")
-    throw new ActionError("INTERNAL", "The build's sender can't be encoded.");
-  const deposit = checkDeposit(
-    sourceTx.messages,
-    depositTerms(source, { intent: { srcChain, srcAddress }, relayData: bridge.relayData }),
-  );
+  const deposit = checkBuildDeposit(source, bridge, sourceTx.messages);
   if (deposit === "not_a_deposit")
     return { ...base, status: "not_submitted", reason: "not_this_bridge", alerted: false };
   if (deposit !== "match") return otherDeposit(base, deposit);
@@ -307,6 +306,19 @@ async function checkSource(
     return { ...base, status: "not_submitted", reason: "multiple_messages", alerted };
   }
   return "match";
+}
+
+/** Whether the messages hold the build's deposit, or whose deposit they hold instead. */
+function checkBuildDeposit(source: SwapSource, bridge: PreparedBridge, messages: ConnectionMessage[]): DepositCheck {
+  const { key } = source.chain;
+  const srcAddress = encodeRecipient(key, bridge.request.srcAddress);
+  const srcChain = intentChainId(key);
+  if (!srcAddress || !srcChain || source.kind !== "spoke")
+    throw new ActionError("INTERNAL", "The build's sender can't be encoded.");
+  return checkDeposit(
+    messages,
+    depositTerms(source, { intent: { srcChain, srcAddress }, relayData: bridge.relayData }),
+  );
 }
 
 /**
@@ -342,10 +354,16 @@ function failedSource(
   bridge: PreparedBridge | undefined,
 ): BridgeTrack {
   if (swapsIn(source, sourceTx) === 0) return { ...base, status: "source_failed" };
+  // A held deposit is recovered by hand whoever's it is; the alert says when it isn't this build's.
+  const own = !bridge || sourceTx.kind !== "spoke" || checkBuildDeposit(source, bridge, sourceTx.messages) === "match";
   const alerted =
     bridge !== undefined &&
-    alertOperator("bridge_failed_tx_deposit", { chainKey: base.chain.key, txHash: base.txHash });
-  return { ...base, status: "not_submitted", reason: "failed_tx_deposit", alerted };
+    alertOperator("bridge_failed_tx_deposit", {
+      chainKey: base.chain.key,
+      txHash: base.txHash,
+      ...(!own && { reason: "not this build's" }),
+    });
+  return { ...base, status: "not_submitted", reason: own ? "failed_tx_deposit" : "failed_tx_other_deposit", alerted };
 }
 
 /**

@@ -1,7 +1,7 @@
 import { EvmHubProvider } from "@sodax/sdk";
 import { hubConfig } from "@sodax/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getBridge, putBridge } from "../services/bridge/store.js";
+import { clearBridgeStore, getBridge, putBridge } from "../services/bridge/store.js";
 import { clearPollClock } from "../services/bridge/track.js";
 import { logger } from "../services/logger.js";
 import { runWithRequestContext } from "../services/requestContext.js";
@@ -491,6 +491,35 @@ describe("sodax_bridge_submit_and_track", () => {
     }
   });
 
+  it("never submits a deposit whose build was dropped during the check, leaving it to the operator", async () => {
+    vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    clearAlerts();
+    const { bridgeId, deposit } = await prepared();
+    // The build expires while the chain is read, so the claim finds it gone.
+    vi.mocked(getEvmReceipt).mockImplementation(async () => {
+      await clearBridgeStore();
+      return deposit;
+    });
+    const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
+    expect(out).toMatchObject({ status: "not_submitted", reason: "unknown_bridge", alerted: true });
+    expect(submits).toEqual([]);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ alert: "unknown_bridge", "tx.hash": TX }),
+      expect.any(String),
+    );
+    // One the backend has already is followed from its row.
+    const second = await prepared();
+    vi.mocked(getEvmReceipt).mockImplementation(async () => {
+      await clearBridgeStore();
+      return second.deposit;
+    });
+    row = { status: "relaying" };
+    expect(await call("sodax_bridge_submit_and_track", { bridgeId: second.bridgeId, txHash: TX })).toMatchObject({
+      status: "relaying",
+    });
+    expect(submits).toEqual([]);
+  });
+
   it("past the claim, retries a key refusal: a new key couldn't track the bridge", async () => {
     submitAnswer = () => Response.json({ message: "Invalid API key" }, { status: 401 });
     const { bridgeId, deposit } = await prepared();
@@ -801,6 +830,38 @@ describe("sodax_bridge_submit_and_track", () => {
     const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
     expect(out).toMatchObject({ status: "not_submitted", reason: "failed_tx_deposit", alerted: true, outcome: "held" });
     expect(submits).toEqual([]);
+  });
+
+  it("asks for the bridge's own hash when a failed tx held someone else's deposit, alerting it as not this build's", async () => {
+    vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    clearAlerts();
+    const { bridgeId, transfer } = await prepared();
+    vi.mocked(getEvmReceipt).mockResolvedValue(messageReceipt({ payload: transfer(`0x${"d".repeat(40)}`) }));
+    const read = EVM_SPOKE.read;
+    vi.spyOn(EVM_SPOKE, "read").mockImplementation(async (...args) => {
+      const sourceTx = await read(...args);
+      return sourceTx && { ...sourceTx, failed: true };
+    });
+    const out = await call("sodax_bridge_submit_and_track", { bridgeId, txHash: TX });
+    expect(out).toMatchObject({ status: "not_submitted", reason: "failed_tx_other_deposit", alerted: true });
+    expect(out.nextAction).toMatchObject({ type: "provide", fields: [{ name: "txHash" }] });
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ alert: "bridge_failed_tx_deposit", reason: "not this build's" }),
+      expect.any(String),
+    );
+  });
+
+  it("from Sonic, never ends the bridge on a reverted tx that isn't its build's", async () => {
+    const out = await call("sodax_bridge_prepare", { ...TO_BASE, fromChain: "sonic", fromAddress: USER });
+    const kept = await getBridge(out.bridgeId as string);
+    if (!kept?.deposit) throw new Error("no Sonic deposit kept");
+    const { to, data, value } = kept.deposit;
+    vi.mocked(getEvmReceipt).mockResolvedValue({ reverted: true, blockNumber: 1n, txIndex: 0, logs: [] });
+    vi.mocked(getHubTx).mockResolvedValue({ from: USER, to: `0x${"d".repeat(40)}`, input: "0x", value: 0n });
+    const track = () => call("sodax_bridge_submit_and_track", { bridgeId: kept.bridgeId, txHash: TX });
+    expect(await track()).toMatchObject({ status: "not_submitted", reason: "not_this_bridge" });
+    vi.mocked(getHubTx).mockResolvedValue({ from: USER, to, input: data, value: BigInt(value) });
+    expect(await track()).toMatchObject({ status: "source_failed", outcome: "failed" });
   });
 
   it("alerts for a tx named with a bridgeId it has no build for only when the tx holds a deposit", async () => {

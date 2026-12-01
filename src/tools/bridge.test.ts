@@ -27,6 +27,7 @@ const actual = await vi.importActual<typeof import("../services/sodax.js")>("../
 await initSodax();
 
 const USER = "0x1234567890123456789012345678901234567890";
+const ICON_USER = `hx${"1".repeat(40)}`;
 const HUB_WALLET = `0x${"c".repeat(40)}`;
 const ARB_USDC = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
 const BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
@@ -409,6 +410,14 @@ describe("the token tools, for a bridge", () => {
     vi.mocked(walletBalance).mockResolvedValue(1_500_000n);
     const { out } = await call("sodax_get_balance", { chain: "base", address: USER, token: "USDT", for: "bridge" });
     expect(out).toMatchObject({ status: "ok", token: { symbol: "USDT", amount: "1.5" } });
+  });
+
+  it("read the gas balance on a chain whose native token can't be bridged, never listing it", async () => {
+    vi.mocked(walletBalance).mockResolvedValue(2n * 10n ** 18n);
+    const { out } = await call("sodax_get_balance", { chain: "icon", address: ICON_USER, for: "bridge" });
+    expect(out).toMatchObject({ status: "ok", native: { symbol: "ICX", amount: "2" } });
+    const listed = await call("sodax_resolve_token", { chain: "icon", query: "native", for: "bridge" });
+    expect(listed.out).toMatchObject({ status: "not_found" });
   });
 
   it("look in the bridge's list by default when the swap tools aren't served", async () => {

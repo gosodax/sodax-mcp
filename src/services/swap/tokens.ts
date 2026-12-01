@@ -74,6 +74,8 @@ export interface SwapCatalog {
   product: Product;
   tokens: Record<string, SwapsApiToken[]>;
   chains: Record<string, SwapChain>;
+  /** A chain's native token `tokens` leaves out (the bridge's has no vault for ICX): only its gas is read in it. */
+  natives?: Record<string, SwapsApiToken>;
 }
 
 /** A swap deposits the token sent into its hub vault and withdraws the one received. */

@@ -70,7 +70,7 @@ describe("alertOperator", () => {
 
     vi.advanceTimersByTime(60 * 60 * 1000);
     expect(fetch).toHaveBeenCalledTimes(26);
-    expect(String(fetch.mock.calls[25][1]?.body)).toContain("25 more swap alerts in the last hour");
+    expect(String(fetch.mock.calls[25][1]?.body)).toContain("25 more swap and bridge alerts in the last hour");
 
     flood("unknown_quote", 100, 1);
     expect(fetch).toHaveBeenCalledTimes(27);
@@ -166,7 +166,7 @@ describe("alertOperator", () => {
     expect(logger.error).toHaveBeenCalledTimes(18);
 
     vi.advanceTimersByTime(60 * 60 * 1000);
-    expect(String(fetch.mock.calls.at(-1)?.[1]?.body)).toContain("13 more swap alerts");
+    expect(String(fetch.mock.calls.at(-1)?.[1]?.body)).toContain("13 more swap and bridge alerts");
     // A new hour, a new budget: tried again.
     expect(alertOperator("unknown_quote", dropped)).toBe(true);
   });
