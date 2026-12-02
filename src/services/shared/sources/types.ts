@@ -4,7 +4,7 @@
  */
 
 import type { ChainInfo } from "../../sodaxApi.js";
-import type { BuiltIntent, Intent, IntentRequest } from "../../swap/swapsApi.js";
+import type { Approval, BuiltIntent, Intent, IntentRequest } from "../../swap/swapsApi.js";
 import type { EvmTx } from "../evmTx.js";
 
 /**
@@ -86,6 +86,9 @@ export interface Batch {
   params: [{ version: "2.0.0"; chainId: string; from: string; atomicRequired: true }];
 }
 
+/** The Swaps API's cancel for a spoke's intent, which the swap module passes in: shared code calls none of it. */
+export type BuildCancel = (srcChainKey: string, intent: Intent) => Promise<EvmTx>;
+
 /** A swap whose intent the quote checked, for its source to build the steps of. */
 export interface SwapToBuild {
   request: IntentRequest;
@@ -94,6 +97,8 @@ export interface SwapToBuild {
   approved: boolean;
   symbol: string;
   decimals: number;
+  /** The Swaps API's approval for the amount, which the swap module passes in: shared code calls none of it. */
+  buildApprove(request: IntentRequest): Promise<Approval>;
 }
 
 /**
@@ -114,7 +119,7 @@ export interface SourceAdapter {
   /** The steps the user's wallet sends for the checked intent, checked as far as the family allows. */
   prepareSwap(source: Source, swap: SwapToBuild): Promise<{ steps: Step[]; batch?: Batch }>;
   /** The cancel step for the hub's intent, checked before anyone signs it. */
-  cancelStep(source: Source, intent: Intent): Promise<CancelStep>;
+  cancelStep(source: Source, intent: Intent, buildCancel: BuildCancel): Promise<CancelStep>;
   /**
    * A non-EVM family's bridge deposit as its wallet signs it, from the raw tx the SDK built: checked as a swap's
    * (`callsPinned`, against `expected`, the Bridge API's own build's target), then readied (`finish`).

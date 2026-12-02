@@ -36,6 +36,7 @@ import { SWAP_KEEP_MS } from "./status.js";
 import {
   type BuiltIntent,
   type IntentRequest,
+  buildApprove,
   buildIntent,
   checkAllowance,
   getDeadline,
@@ -274,7 +275,7 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
   if (intentMismatch) throw swapMismatch(request, intentMismatch, built.tx);
   const prepared = await source.adapter.prepareSwap(
     { ...source, chain: from.chain },
-    { request, built, approved, symbol: from.token.symbol, decimals: from.token.decimals },
+    { request, built, approved, symbol: from.token.symbol, decimals: from.token.decimals, buildApprove },
   );
   // The builds above can take most of a minute, which a short deadline can't spare.
   if (!leavesTimeToSend(deadline)) {

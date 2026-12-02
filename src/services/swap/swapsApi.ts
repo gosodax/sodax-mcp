@@ -38,7 +38,7 @@ const intentSchema = z.object({
   data: z.string().regex(HEX_DATA),
 });
 
-// The swap tx's shape is the source family's: an EVM one is parsed where it's used (`parseEvmTx`).
+// The swap tx's shape is the source family's: an EVM one is parsed where it's used (`evmTx.ts`'s `parseEvmTx`).
 const builtIntentSchema = z.object({
   tx: z.unknown(),
   intent: intentSchema,
@@ -46,12 +46,6 @@ const builtIntentSchema = z.object({
 });
 export type BuiltIntent = z.infer<typeof builtIntentSchema>;
 
-/** The Swaps API's swap tx from an EVM source; any other shape is a swap it built wrong. */
-export function parseEvmTx(tx: unknown): EvmTx {
-  const evmTx = asEvmTx(tx);
-  if (!evmTx) throw new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX swap service returned an unexpected response.");
-  return evmTx;
-}
 export type Intent = BuiltIntent["intent"];
 
 // Non-EVM destinations have their own fill hash formats.

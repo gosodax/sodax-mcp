@@ -8,19 +8,22 @@ import { createHash } from "node:crypto";
 import { EVM_TX_HASH_PATTERN, sameHex as same } from "../../../constants.js";
 import { logger } from "../../logger.js";
 import { type SwapTx, approveCalldata, blockNumber, cancelPayload, hubCancelTx, rebuildSwapTx } from "../../sodax.js";
-import {
-  type Approval,
-  type Intent,
-  type IntentRequest,
-  buildApprove,
-  buildCancel,
-  parseEvmTx,
-} from "../../swap/swapsApi.js";
+import type { Approval, Intent, IntentRequest } from "../../swap/swapsApi.js";
 import { ActionError } from "../errors.js";
-import { type EvmTx, asEvmTx } from "../evmTx.js";
+import { type EvmTx, asEvmTx, parseEvmTx } from "../evmTx.js";
 import { HUB_RELAY_ID, decodeSendMessage } from "../sourceTx.js";
 import { formatUnits } from "../units.js";
-import type { Batch, CancelStep, EvmStep, Source, SourceAdapter, Step, StepTx, SwapToBuild } from "./types.js";
+import type {
+  Batch,
+  BuildCancel,
+  CancelStep,
+  EvmStep,
+  Source,
+  SourceAdapter,
+  Step,
+  StepTx,
+  SwapToBuild,
+} from "./types.js";
 
 const evm: Omit<SourceAdapter, "cancelStep"> = {
   family: "EVM",
@@ -54,7 +57,7 @@ export const HUB: SourceAdapter = {
  */
 async function prepareEvmSwap(
   source: Source,
-  { request, built, approved, symbol, decimals }: SwapToBuild,
+  { request, built, approved, symbol, decimals, buildApprove }: SwapToBuild,
 ): Promise<{ steps: Step[]; batch?: Batch }> {
   const tx = parseEvmTx(built.tx);
   const approvals = approved ? [] : approveTxs(await buildApprove(request), request.inputAmount);
@@ -197,7 +200,7 @@ const cancelOf = (source: Source, tx: EvmTx): CancelStep => {
  * to the chain's `connection`, no value, sending the user's hub wallet exactly the SDK's `cancelIntent(intent)` call.
  * That payload is what the wallet runs, so nothing else may pass.
  */
-async function spokeCancelStep(source: Source, intent: Intent): Promise<CancelStep> {
+async function spokeCancelStep(source: Source, intent: Intent, buildCancel: BuildCancel): Promise<CancelStep> {
   if (source.kind !== "spoke") throw new Error("not a spoke");
   const tx = await buildCancel(source.chain.key, intent);
   const message = decodeSendMessage(tx.data);

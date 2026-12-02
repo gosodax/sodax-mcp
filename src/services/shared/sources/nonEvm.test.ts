@@ -15,7 +15,7 @@ import { jsonSafe, toNonEvmStep } from "./nonEvm.js";
 import { SOLANA } from "./solana.js";
 import { STELLAR } from "./stellar.js";
 import { SUI } from "./sui.js";
-import type { Source, SwapToBuild } from "./types.js";
+import type { BuildCancel, Source, SwapToBuild } from "./types.js";
 
 // The SDK's builds are scripted per test: what's checked is what the adapters do with them.
 vi.mock("../../sodax.js", async importOriginal => {
@@ -36,6 +36,11 @@ const sourceOf = (chainKey: string): Source => ({
   chain: toChain(chainKey),
 });
 /** The swap a quote checked, as far as a non-EVM build reads it; `to` is what the Swaps API's own build calls. */
+// A non-EVM source builds its cancel with the SDK: the Swaps API's is never called.
+const noSwapsApi: BuildCancel = () => {
+  throw new Error("a non-EVM cancel called the Swaps API");
+};
+
 const swapOf = (chainKey: keyof typeof fixtures, to?: string): SwapToBuild =>
   ({
     request: { srcChainKey: chainKey, srcAddress: "user", inputToken: "token", inputAmount: 1000n },
@@ -106,7 +111,7 @@ describe("a non-EVM build", () => {
       await expect(deposit(built)).rejects.toMatchObject({ code: "SWAP_MISMATCH" });
     }
     vi.mocked(buildNonEvmCancel).mockResolvedValue(solana.cancel);
-    await expect(SOLANA.cancelStep(sourceOf("solana"), fixtures.solana.intent)).resolves.toMatchObject({
+    await expect(SOLANA.cancelStep(sourceOf("solana"), fixtures.solana.intent, noSwapsApi)).resolves.toMatchObject({
       kind: "cancel",
     });
     for (const built of [
@@ -114,7 +119,7 @@ describe("a non-EVM build", () => {
       { ...solana.cancel, data: solana.deposit.data },
     ]) {
       vi.mocked(buildNonEvmCancel).mockResolvedValue(built);
-      await expect(SOLANA.cancelStep(sourceOf("solana"), fixtures.solana.intent)).rejects.toMatchObject({
+      await expect(SOLANA.cancelStep(sourceOf("solana"), fixtures.solana.intent, noSwapsApi)).rejects.toMatchObject({
         code: "SWAP_MISMATCH",
       });
     }
@@ -159,12 +164,14 @@ describe("a non-EVM build", () => {
 
   it("from Sui, cancels through the packaged connection only", async () => {
     vi.mocked(buildNonEvmCancel).mockResolvedValue(builds.sui.cancel);
-    await expect(SUI.cancelStep(sourceOf("sui"), fixtures.sui.intent)).resolves.toMatchObject({ kind: "cancel" });
+    await expect(SUI.cancelStep(sourceOf("sui"), fixtures.sui.intent, noSwapsApi)).resolves.toMatchObject({
+      kind: "cancel",
+    });
     const { cancel } = builds.sui;
     const { connection } = spokeChainConfig.sui.addresses;
     for (const data of [builds.sui.deposit.data, otherState(cancel.data, connection)]) {
       vi.mocked(buildNonEvmCancel).mockResolvedValue({ ...cancel, data });
-      await expect(SUI.cancelStep(sourceOf("sui"), fixtures.sui.intent)).rejects.toMatchObject({
+      await expect(SUI.cancelStep(sourceOf("sui"), fixtures.sui.intent, noSwapsApi)).rejects.toMatchObject({
         code: "SWAP_MISMATCH",
       });
     }

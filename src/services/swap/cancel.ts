@@ -15,7 +15,7 @@ import { cancelPayload, intentHash } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { type SwapRecord, sourceOf, swapRecord, swapRecords } from "./records.js";
 import { type NotCancellable, cancelWaited, followedUntil, rowIsOf, whyNotCancellable } from "./status.js";
-import { type SubmitTxStatus, getSubmitTxStatus, relaySpokeTx } from "./swapsApi.js";
+import { type SubmitTxStatus, buildCancel, getSubmitTxStatus, relaySpokeTx } from "./swapsApi.js";
 
 export type CancelState =
   /** No quote for that id here: it expired, or this server restarted. */
@@ -155,7 +155,7 @@ async function cancelState(found: SwapRecord, source: Source, txHash: string): P
   // Past the time a swap is followed, a cancel taken now would outlive the quote it is kept on.
   const reason = whyNotCancellable(row) ?? (now >= followedUntil(found) ? "too_late" : undefined);
   if (reason) return { status: "not_cancellable", reason };
-  const step = await source.adapter.cancelStep(source, found.intent).catch(error => {
+  const step = await source.adapter.cancelStep(source, found.intent, buildCancel).catch(error => {
     throw afterSend(error, "swap");
   });
   return { status: "ready", steps: [step] };

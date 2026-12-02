@@ -36,10 +36,8 @@ describe("module boundaries", () => {
     expect(sources("shared").flatMap(file => reaches(file, "bridge"))).toEqual([]);
   });
 
-  // The EVM adapter builds a swap's approve and cancel through the Swaps API: the one place shared code calls it.
-  it("shared code runs nothing of the swap module, but the EVM adapter's Swaps API calls", () => {
-    expect(sources("shared").flatMap(file => reaches(file, "swap", true))).toEqual([
-      "shared/sources/evm.ts -> swap/swapsApi.js",
-    ]);
+  // The EVM adapter builds a swap's approve and cancel with the Swaps API calls the swap module passes it.
+  it("shared code runs nothing of the swap module", () => {
+    expect(sources("shared").flatMap(file => reaches(file, "swap", true))).toEqual([]);
   });
 });
