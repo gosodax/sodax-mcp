@@ -121,7 +121,9 @@ describe("follow", () => {
     vi.mocked(checkSent).mockResolvedValue(sent);
     const error = await refusal(run());
     expect(error).toMatchObject({ code: "INVALID_TX_HASH", details: { field: "txHash", reason: sent } });
-    expect(error.recovery).toEqual({ kind: "ask", fields: [{ name: "txHash" }] });
+    // Another swap's transaction: the quoteId may be the wrong one, so it is asked for too.
+    const fields = sent === "other" ? [{ name: "txHash" }, { name: "quoteId" }] : [{ name: "txHash" }];
+    expect(error.recovery).toEqual({ kind: "ask", fields });
     expect(submit).not.toHaveBeenCalled();
   });
 

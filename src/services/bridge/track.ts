@@ -5,13 +5,17 @@
  */
 
 import { logger } from "../logger.js";
+import { getRelayTransactionPackets } from "../relay.js";
 import { sourceChainFor, sourceTxHash } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
 import { type Followed, follow, followWaiting, once } from "../shared/follow.js";
 import { toChain } from "../shared/resolver.js";
+import { HUB_RELAY_ID } from "../shared/sourceTx.js";
 import type { Source } from "../shared/sources/types.js";
-import type { FollowState } from "../shared/states.js";
+import { type FollowState, RETRY_AFTER_SEC, executedOnSend } from "../shared/states.js";
+import { bounded, intentChainId, isHubChain } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
+import { TtlCache } from "../ttlCache.js";
 import { type BridgeTxStatus, getBridgeTxStatus, submitBridgeTx } from "./bridgeApi.js";
 import { getBridgeCatalog } from "./catalog.js";
 import { BRIDGE_WAIT_MS, type BridgeRecord, bridgeRecords } from "./records.js";
@@ -47,9 +51,44 @@ const BRIDGE: Followed<BridgeRecord, BridgeTxStatus> = {
   },
   // From a spoke the deposit's message carries the build's relay payload; from Sonic nothing names the build.
   mark: ({ record, source }) => (source.kind === "spoke" ? record.relayData.payload : undefined),
-  toState: ({ record }, row) => bridgeState(record, row),
+  toState: ({ record }, row, now) => arrival(record, bridgeState(record, row), now),
   waitUntil: (_record, trackedSince) => trackedSince + BRIDGE_WAIT_MS,
 };
+
+/** How long the hub's packet to the destination chain is waited for, from the first call that saw the hub run. */
+export const LAST_HOP_WAIT_MS = 3 * 60 * 1000;
+const PACKET_READ_MS = 8_000;
+const TX_HASH = /^[A-Za-z0-9:_-]{1,128}$/;
+// When this server first saw the hub run a bridge. Kept here, not on the record: a restart only waits again.
+const hubRanSince = new TtlCache(60 * 60 * 1000, 10_000);
+
+/** Test only. */
+export const clearLastHopMemo = (): void => hubRanSince.clear();
+
+/**
+ * A bridge the hub ran for another chain: whether the relay delivered the hub transaction's packet there, asked of
+ * the relay. A hub transaction whose calls failed sends no packet, so only an executed one is the arrival; until
+ * then the bridge is on its way, asked again for `LAST_HOP_WAIT_MS`. To Sonic the hub pays in that same transaction,
+ * which nothing here reads; where a delivered packet only says the relay sent the transaction, there is nothing to ask.
+ */
+async function arrival(record: BridgeRecord, state: FollowState, now: number): Promise<FollowState> {
+  if (state.status !== "delivered" || state.arrival === "confirmed" || !state.hubTxHash) return state;
+  const dstChainId = intentChainId(record.dstChainKey);
+  if (!dstChainId || isHubChain(record.dstChainKey) || executedOnSend(record.dstChainKey)) return state;
+  const params = { chain_id: HUB_RELAY_ID.toString(), tx_hash: state.hubTxHash };
+  const packets = await bounded({ label: "relay packets", timeoutMs: PACKET_READ_MS }, () =>
+    getRelayTransactionPackets(params),
+  ).catch(() => undefined);
+  const delivered = packets?.success
+    ? packets.data.find(packet => String(packet.dst_chain_id) === dstChainId && packet.status === "executed")
+    : undefined;
+  if (delivered && TX_HASH.test(delivered.dst_tx_hash)) {
+    return { ...state, arrival: "confirmed", dstTxHash: delivered.dst_tx_hash };
+  }
+  const since = hubRanSince.get<number>(record.id) ?? now;
+  hubRanSince.set(record.id, since);
+  return now - since < LAST_HOP_WAIT_MS ? { ...state, retryAfterSec: RETRY_AFTER_SEC } : state;
+}
 
 function sourceOf(record: BridgeRecord): Source {
   const chain = toChain(record.srcChainKey);

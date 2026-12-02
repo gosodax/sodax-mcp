@@ -138,7 +138,8 @@ function wrongTx(product: Product, chain: string, reason: "reverted" | "no_log" 
   return new ActionError("INVALID_TX_HASH", message, {
     explain,
     details: { field: "txHash", reason },
-    recovery: ask("txHash"),
+    // Another's transaction: either argument may be the wrong one, so both are asked for (as the cancel does).
+    recovery: reason === "other" ? ask("txHash", id) : ask("txHash"),
     ...(reason === "reverted" && { nothingSent: true }),
   });
 }

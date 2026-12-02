@@ -7,7 +7,7 @@ import type { BridgeRecord } from "./records.js";
 
 /**
  * An executed row ends where the relay delivered the transaction it was given. From a spoke that is the hub, which
- * pays the recipient there or sends the tokens on: nothing here reads that last step, so it is never called arrived.
+ * pays the recipient there or sends the tokens on: the row doesn't say that last step ran (`track.ts` asks the relay).
  * From Sonic the transaction is the hub's own, and the relay delivered it on the destination chain: the arrival.
  */
 function executed(record: BridgeRecord, deliveredIn: string | undefined): FollowState {
