@@ -21,7 +21,7 @@ function fakeRes() {
 /** Resolves a connection, by default with the switch on and no key check. */
 function resolve(req: Request, swapToolsEnabled = true, keyChecker?: KeyChecker) {
   const res = fakeRes();
-  return { connection: resolveConnection(req, res as unknown as Response, swapToolsEnabled, keyChecker), res };
+  return { connection: resolveConnection(req, res as unknown as Response, swapToolsEnabled, false, keyChecker), res };
 }
 
 let warn: ReturnType<typeof vi.spyOn>;
@@ -36,8 +36,8 @@ afterEach(() => {
 
 describe("resolveConnection", () => {
   it.each([
-    [{ profile: "swap" }, { builder: false, swap: true }],
-    [{}, { builder: true, swap: true }],
+    [{ profile: "swap" }, { builder: false, swap: true, bridge: false }],
+    [{}, { builder: true, swap: true, bridge: false }],
   ])("forwards a SODAX key and serves its profile (%j)", (query, toolsets) => {
     const { connection, res } = resolve(fakeReq(query, { "x-api-key": KEY }));
     expect(connection).toEqual({ context: { apiKey: KEY }, toolsets });
@@ -130,7 +130,7 @@ describe("resolveConnection", () => {
 
     it("serves a keyed default connection the builder tools only, forwarding its key", () => {
       const { connection, res } = resolve(fakeReq({}, { "x-api-key": KEY }), false);
-      expect(connection).toEqual({ context: { apiKey: KEY }, toolsets: { builder: true, swap: false } });
+      expect(connection).toEqual({ context: { apiKey: KEY }, toolsets: { builder: true, swap: false, bridge: false } });
       expect(res.status).not.toHaveBeenCalled();
     });
   });
@@ -206,10 +206,60 @@ describe("with a key check", () => {
   }
   const OK = { outcome: "ok", orgId: "org-1" };
 
+  describe("bridge scopes", () => {
+    const BRIDGE_ONLY = "This connection has no bridge tools. This API key lacks the bridge:read and bridge:write";
+    const connect = (query: Record<string, string>, keyChecker: KeyChecker) => {
+      const res = fakeRes();
+      const req = fakeReq(query, { "x-api-key": KEY });
+      return { connection: resolveConnection(req, res as unknown as Response, true, true, keyChecker), res };
+    };
+
+    it("refuses a bridge connection whose key lacks them, as a key minted before bridges does", () => {
+      const { connection, res } = connect({ profile: "bridge" }, checker("enforce"));
+      expect(connection).toBeUndefined();
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.locals.refusal).toBe("API_KEY_SCOPE");
+      expect(res.locals.keyCheck).toEqual({ outcome: "insufficient_scope", orgId: "org-1" });
+    });
+
+    it("gives such a key on the default profile the tools it passes for, and says why the bridge ones are missing", () => {
+      const { connection } = connect({}, checker("enforce"));
+      expect(connection?.toolsets).toMatchObject({ builder: true, swap: true, bridge: false });
+      expect(connection?.toolsets.keyHint).toContain(BRIDGE_ONLY);
+    });
+
+    it("serves the bridge tools to a key with the bridge scopes", () => {
+      const scopes = ["swaps:read", "swaps:write", "bridge:read", "bridge:write"];
+      const { connection, res } = connect({ profile: "bridge" }, checker("enforce", { scopes }));
+      expect(connection?.toolsets).toEqual({ builder: false, swap: false, bridge: true });
+      expect(res.locals.keyCheck).toEqual(OK);
+    });
+
+    it("records the bridge verdict on a default connection that can only get bridge tools", () => {
+      const res = fakeRes();
+      const req = fakeReq({}, { "x-api-key": KEY });
+      const keyChecker = checker("enforce", { scopes: ["bridge:read", "bridge:write"] });
+      const connection = resolveConnection(req, res as unknown as Response, false, true, keyChecker);
+      expect(connection?.toolsets).toMatchObject({ swap: false, bridge: true });
+      expect(res.locals.keyCheck).toEqual(OK);
+    });
+
+    it("refuses a bridge session's message once its key no longer passes, in enforce", () => {
+      const res = fakeRes();
+      const req = fakeReq({}, { "x-api-key": KEY });
+      const context = messageContext({ apiKey: KEY }, req, res as unknown as Response, checker("enforce"), ["bridge"]);
+      expect(context).toBeUndefined();
+      expect(res.locals.refusal).toBe("API_KEY_SCOPE");
+    });
+  });
+
   describe("resolveConnection", () => {
     it("serves a key the keyset accepts, with its verdict on the context and the record", () => {
       const { connection, res } = resolve(fakeReq({ profile: "swap" }, { "x-api-key": KEY }), true, checker("enforce"));
-      expect(connection).toEqual({ context: { apiKey: KEY, keyCheck: OK }, toolsets: { builder: false, swap: true } });
+      expect(connection).toEqual({
+        context: { apiKey: KEY, keyCheck: OK },
+        toolsets: { builder: false, swap: true, bridge: false },
+      });
       expect(res.locals.keyCheck).toEqual(OK);
     });
 
@@ -269,7 +319,7 @@ describe("with a key check", () => {
     ] as const)("only records a %s key in monitor", (outcome, entry, held) => {
       const keyChecker = checker("monitor", entry, held);
       const { connection, res } = resolve(fakeReq({ profile: "swap" }, { "x-api-key": KEY }), true, keyChecker);
-      expect(connection?.toolsets).toEqual({ builder: false, swap: true });
+      expect(connection?.toolsets).toEqual({ builder: false, swap: true, bridge: false });
       expect(connection?.context.keyCheck?.outcome).toBe(outcome);
       expect(res.status).not.toHaveBeenCalled();
     });
@@ -288,7 +338,13 @@ describe("with a key check", () => {
     function onMessage(session: RequestContext, headers: Record<string, string>, keyChecker: KeyChecker, swap = true) {
       const res = fakeRes();
       return {
-        context: messageContext(session, fakeReq({}, headers), res as unknown as Response, keyChecker, swap),
+        context: messageContext(
+          session,
+          fakeReq({}, headers),
+          res as unknown as Response,
+          keyChecker,
+          swap ? ["swap"] : [],
+        ),
         res,
       };
     }

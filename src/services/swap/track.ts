@@ -11,6 +11,7 @@ import { SODAX_HELP_DESK, sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import { callerKeyHash } from "../requestContext.js";
 import { intentHash, isHubChain } from "../sodax.js";
+import { readWhileWaiting } from "../trackWait.js";
 import { TtlCache } from "../ttlCache.js";
 import { alertOperator } from "./alerts.js";
 import { ActionError } from "./errors.js";
@@ -95,6 +96,8 @@ export type TrackState =
       status: "not_submitted";
       reason: "deposit_mismatch" | "other_sender" | "quote_used" | "multiple_deposits" | "unverified";
       alerted: boolean;
+      /** A `deposit_mismatch` the swap service already has: it needs no one, and is tracked without this quoteId. */
+      submitted?: true;
     }
   | { status: "not_submitted_unknown_quote"; isDeposit: boolean; alerted: boolean }
   /** A spoke's deposit relayed past its deadline: its hub intent is refunded. */
@@ -126,36 +129,20 @@ export type TrackResult = SwapRef & TrackState;
 // One check per caller, quote and tx at a time: submit-tx allows 10 a minute per IP unless the key's org has a limit.
 const inFlight = new Map<string, Promise<TrackResult>>();
 
-// Agents can't wait between calls, so a call waits briefly for the swap to move on. Mutable for tests.
-export const trackWait = {
-  stepMs: 5_000,
-  maxMs: 20_000,
-  sleep: (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
-};
 const WAITABLE: readonly string[] = ["awaiting_source_confirmation", "queued", "in_progress"];
 
-/** `trackSwap`, repeated every few seconds while the swap waits, until its state changes or `maxMs` passes. */
-export async function trackSwapWaiting(input: {
-  txHash: string;
-  quoteId?: string;
-  chain?: string;
-}): Promise<TrackResult> {
-  const started = Date.now();
-  const stateOf = (result: TrackResult) => `${result.status}:${"stage" in result ? result.stage : ""}`;
-  let result = await trackSwap(input);
-  const first = stateOf(result);
-  while (WAITABLE.includes(result.status) && Date.now() - started + trackWait.stepMs <= trackWait.maxMs) {
-    await trackWait.sleep(trackWait.stepMs);
-    result = await trackSwap(input);
-    if (stateOf(result) !== first) break;
-  }
-  return result;
+/** `trackSwap`, repeated every few seconds while the swap waits (`readWhileWaiting`). */
+export function trackSwapWaiting(input: { txHash: string; quoteId?: string; chain?: string }): Promise<TrackResult> {
+  return readWhileWaiting(
+    () => trackSwap(input),
+    result => WAITABLE.includes(result.status),
+    result => `${result.status}:${"stage" in result ? result.stage : ""}`,
+  );
 }
 
 export async function trackSwap(input: { txHash: string; quoteId?: string; chain?: string }): Promise<TrackResult> {
   const source = await resolveSource(input);
-  // The backend keys rows on the exact string, so one spelling per hash.
-  const txHash = sourceTxHash(source, input.txHash);
+  const txHash = sourceTxHash(source, input.txHash, "swap");
   const key = JSON.stringify([callerKeyHash(), source.chain.key, txHash, input.quoteId ?? null]);
   let pending = inFlight.get(key);
   if (!pending) {
@@ -217,7 +204,7 @@ async function track(txHash: string, source: SwapSource, quoteId?: string): Prom
     const alerted = alertStranded(source, "multiple_deposits", { chainKey: chain.key, txHash, quoteId: quote.quoteId });
     return { ...base, status: "not_submitted", reason: "multiple_deposits", alerted };
   }
-  if (deposit !== "match") return notThisDeposit(base, deposit, quote);
+  if (deposit !== "match") return notThisDeposit(base, deposit, quote, row !== null);
   const claim = await claimDeposit(quote, txHash);
   // Dropped from the cache during the reads above.
   if (claim === "gone") return withoutQuote(base, source, receipt);
@@ -345,8 +332,9 @@ export function clearUnseenMemo(): void {
 }
 
 /**
- * Whether the tx holds this quote's swap, and no other: the backend keys a swap on its tx and takes its first,
- * so it can't tell one from another. From the hub the intents contract must have logged the quoted intent's hash;
+ * Whether the tx holds this quote's swap, and no other: the backend keys a swap on its tx and follows the tx's first
+ * relay packet, whoever sent it, so any other message in the tx (another deposit, a cancel) may be the one it follows.
+ * From the hub the intents contract must have logged the quoted intent's hash;
  * from a spoke, of any family, a deposit message must bind the quote's sender, hub wallet and relay payload
  * (`checkDeposit`), as the relay will read it.
  */
@@ -363,7 +351,7 @@ export function checkQuoteDeposit(
   }
   const deposit = checkDeposit(sourceTx.messages, depositTerms(source, quote));
   if (deposit !== "match") return deposit;
-  return swapsIn(source, sourceTx) > 1 ? "multiple_deposits" : "match";
+  return sourceTx.messages.length > 1 ? "multiple_deposits" : "match";
 }
 
 /**
@@ -402,8 +390,16 @@ function unverified(base: SwapRef, failed: boolean, quote?: CachedQuote): TrackR
  * A mined tx that isn't this quote's deposit. A deposit the agent may have no other quoteId for alerts:
  * this quote's sent from another address, or its sender's for another intent.
  */
-function notThisDeposit(base: SwapRef, deposit: Exclude<DepositCheck, "match">, quote: CachedQuote): TrackResult {
+function notThisDeposit(
+  base: SwapRef,
+  deposit: Exclude<DepositCheck, "match">,
+  quote: CachedQuote,
+  submitted: boolean,
+): TrackResult {
   if (deposit === "not_a_deposit") return { ...base, status: "not_submitted", reason: deposit };
+  if (deposit === "mismatch" && submitted) {
+    return { ...base, status: "not_submitted", reason: "deposit_mismatch", alerted: false, submitted: true };
+  }
   const fields = { chainKey: base.chain.key, txHash: base.txHash, quoteId: quote.quoteId };
   const alerted = alertOperator(deposit === "other_sender" ? "other_sender_deposit" : "other_quote_deposit", fields);
   return { ...base, status: "not_submitted", reason: deposit === "mismatch" ? "deposit_mismatch" : deposit, alerted };

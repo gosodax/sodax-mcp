@@ -96,7 +96,7 @@ function refuseIfFull(room: Room): void {
     throw new ActionError("RATE_LIMITED", "This API key has too many open swap quotes.", {
       nextStep:
         "Wait retryAfterSec seconds for a quote to expire, then try again. To watch a price meanwhile, use sodax_swap_price, which holds none.",
-      details: { retryAfterSec: Math.ceil((room.retryAt - Date.now()) / 1000) },
+      details: { retryAfterSec: Math.max(1, Math.ceil((room.retryAt - Date.now()) / 1000)) },
     });
   }
   if (room.full === "store") {

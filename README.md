@@ -64,12 +64,13 @@ tools work without one; the swap tools need it. An organisation's Owner or Admin
 the SODAX data API, solver and Swaps API, and nowhere else (not to the relay either). Over stdio, set `SODAX_API_KEY`
 instead. A value that isn't a SODAX key (`sodax_…`) is ignored, except by the `swap` profile, which refuses it.
 
-Over HTTP the server also checks the key against SODAX's active keys (`API_KEY_ENFORCEMENT`). The `swap` profile
-refuses a key that is mistyped or revoked (HTTP 403, `API_KEY_UNKNOWN`), whose organisation is suspended (403,
-`ORG_SUSPENDED`) or that lacks the `swaps:read` and `swaps:write` scopes (403, `API_KEY_SCOPE`), and answers 503
-(`KEY_CHECK_UNAVAILABLE`) while it can't check keys yet. The default profile serves such a key the builder tools only,
-with a note saying why. A revoked key stops working about 15 seconds later. An open SSE session that has the swap
-tools then gets every message refused the same way, until it reconnects.
+Over HTTP the server also checks the key against SODAX's active keys (`API_KEY_ENFORCEMENT`). The `swap` and `bridge`
+profiles refuse a key that is mistyped or revoked (HTTP 403, `API_KEY_UNKNOWN`), whose organisation is suspended (403,
+`ORG_SUSPENDED`) or that lacks the profile's scopes (403, `API_KEY_SCOPE`): `swaps:read` and `swaps:write` for swaps,
+`bridge:read` and `bridge:write` for bridges, which a key minted before bridges existed lacks. They answer 503
+(`KEY_CHECK_UNAVAILABLE`) while they can't check keys yet. The default profile serves such a key only the tools it
+passes for, with a note saying why. A revoked key stops working about 15 seconds later. An open SSE session that has
+swap or bridge tools then gets every message refused the same way, until it reconnects.
 
 SSE clients send `x-api-key` on `GET /sse` and on every `POST /messages`: each message runs only with the key it
 carries, and a session opened with a key refuses a message without that key (HTTP 403). The MCP SDKs' SSE clients
@@ -99,15 +100,19 @@ A connection picks which tools it gets with `?profile=<name>` on the URL or the 
 | `all` (default) | The builder tools, plus the swap tools when you send an API key |
 | `builder` | The data, relay and SDK docs tools |
 | `swap` | The swap tools only. Needs an API key |
+| `bridge` | The bridge tools only. Needs an API key; off unless `SODAX_BRIDGE_TOOLS_ENABLED=true` |
 
 An unknown profile is refused with HTTP 400; `swap` without a key with HTTP 403.
 
 ### Partner fee
 
-A builder can take a fee on the swaps its agent quotes: `?partnerAddress=<EVM address>&partnerFeeBps=<1-100>` on the
+A builder can take a fee on the swaps and bridges its agent prepares: `?partnerAddress=<EVM address>&partnerFeeBps=<1-100>` on the
 URL, or the `x-sodax-partner-address` and `x-sodax-partner-fee-bps` headers (stdio: `SODAX_PARTNER_FEE_ADDRESS` and
 `SODAX_PARTNER_FEE_BPS`). Set both or neither; anything else is refused with HTTP 400. The fee is taken from the
-amount sent, is part of the quote, and is never a tool input.
+amount sent, is part of the quote or the bridge preview, and is never a tool input.
+
+That fee is on this connection only. An app built with the builder tools sets its own through the SDK: the server's
+instructions tell the agent to ask the builder whether they want one, and to set none unless they say so.
 
 ### Swapping
 
@@ -191,62 +196,27 @@ The server only returns transactions, so the agent also needs a wallet tool (or 
 - tell when a transaction is mined, since each step must be mined before the next;
 - optionally, send an EIP-5792 `wallet_sendCalls`, to use the quote's `batch`.
 
+An EVM step's `tx` is what `eth_sendTransaction` takes (`value` and `chainId` in hex) and carries no nonce, gas or
+fees: the wallet fills those and broadcasts. A wallet tool that takes a chain and `{to, value, data}` sends it as is.
+A signer that only signs needs its own RPC to fill those fields and broadcast the signed transaction: the server
+neither signs nor broadcasts. The bridge tools' steps and `batch` (`sodax_bridge_prepare`) are the same and need the
+same.
+
 ### Next actions
 
-Every swap tool result, errors included, carries a machine-readable `nextAction`, `terminal` (no tool call can move
-the result on any more) and, once a sent swap has ended, its `outcome`: `succeeded`, `cancelled`, `refunding`,
-`failed` (nothing was swapped), `held` (the deposit is safe on chain and SODAX recovers it) or `unknown`. `nextStep`
-says the same in a sentence: both come from one decision, so they don't disagree.
+Every swap and bridge tool result, errors included, carries a machine-readable `nextAction`, `terminal` and `outcome`.
+The contract, the action types and what a runtime keeps to, is in
+[`src/public/next-action.md`](src/public/next-action.md); the server serves it to every connection with swap or
+bridge tools as the MCP resource `sodax://next-action`, and the JSON Schema of every action type as
+`sodax://next-action/schema`.
 
-| `type` | Who acts | What the runtime does |
-|---|---|---|
-| `call_tool` | the agent | calls `tool` after `afterSec`, with `args` (on top of the last call's arguments when `sameArgs`); with `until` or `maxAttempts` it repeats while the result asks again, counting per `retryKey` across the workflow (only calls in a row when `consecutive`), then follows `onExhausted` |
-| `choose` | the user | picks one of `options`, whose `args` go into `next`; picking none follows `onDecline` where there is one |
-| `provide` | the user | gives `fields`, by name, for `next`; declining follows `onDecline` where there is one |
-| `confirm` | the user, or the wallet when `by: "wallet"` | agrees to `summary` (`kind`: `swap`, `cancel`, `amount`, or `unsent_cancel`: that cancel can never land), then `next` |
-| `execute` | the wallet | sends the result's `steps` (or its `batch`) in order, each receipt a success before the next; once the last is broadcast, makes the `afterSend` call with its hash. A bounded `afterSend` is counted before anything is signed, and past its bound nothing is |
-| `external` | the user, outside these tools | sees `reason`; `next`, if there is one, once they say they've done it; if they don't, `onDecline` where there is one |
-| `none` | nobody | the workflow is over |
-
-What a runtime keeps to:
-
-- **Arguments.** A result that found the swap gives complete `args`; everything else reuses the arguments of the call
-  that returned it (`sameArgs`), with only the named fields replaced. The server never writes back a value it refused.
-- **Sending.** Don't start an `execute` past its `expiresAt`: prepare and confirm again. Save `afterSend`'s arguments
-  and the hash the moment the last step is broadcast, and make the call even if the quote just expired or the receipt
-  then fails (a NEAR tx can fail after its deposit ran). From a batch, save the batch id at once and track the hash
-  `wallet_getCallsStatus` reports: a resumed session reads it again and never resends the batch. Save every track
-  call's arguments before making it, so a session resumed after the user corrected a hash or a chain uses theirs, and
-  drop them again if the MCP SDK refuses them: the tool never saw them. A cancel's hash stays pending though, unless
-  the refusal names it: the wallet may have broadcast it, so nothing offers another cancel until a call with that hash
-  and corrected arguments.
-- **Bounds.** A call goes unbounded only when the server's clock forces a new answer (past a deadline) or it hands
-  over to another tool's bounded actions. A call a person's answer leads back to is bounded too, under a key the
-  answers don't change, so an agent answering for the user still stops: before a send the workflow then ends, after
-  one it goes to the help desk. A workflow is one swap; keep its counts with what was sent.
-- **Cancels.** A cancel already sent is followed, never sent again. Any cancel call carrying a `cancelTxHash` (from
-  the wallet, the user or the start, even with the swap already saved) makes it pending, and so does a cancel the
-  wallet sent as a batch, by its batch id until `wallet_getCallsStatus` has the hash: a resumed session reads it with
-  that hash first (while the batch has none, it tracks the swap, which sends nothing), a `confirm` of a cancel re-reads
-  it (or waits for the batch's hash), and once it's relayed (`cancel_relayed`) its own bounded track takes over.
-  A cancel's retries carry its hash. A new cancel replaces a pending one only once the wallet's own record shows it can never
-  land (`confirm` of `unsent_cancel`, `by: "wallet"`): its nonce went to another transaction, or its blockhash
-  expired. An agent's yes isn't that record. One swap gets at most three cancels, however they failed. A cancel the swap
-  service has no record of is retried, then handed to track with the same arguments, which submits nothing in that
-  state: it says what holds the deposit and alerts on it.
-- **Handoffs.** A person declining ends the loop; the saved hash resumes it later. An unknown `type` goes to a person.
-  On a terminal `external`, show it before stopping.
-- **No contract.** A result with no `nextAction` came from the MCP SDK refusing the arguments before the tool ran (a
-  text error with no `structuredContent`), or its output after: fix the arguments only when the message says the
-  input was invalid, otherwise hand off, keeping any hash already sent.
-
-The loop of the reference runtime the tests drive whole swaps with, `src/tools/__fixtures__/nextActionRuntime.ts`:
+The loop of the reference runtime the tests drive whole swaps and bridges with, `src/tools/__fixtures__/nextActionRuntime.ts`:
 
 ```ts
 export async function run(host: Host, start: { tool: string; args: Args }): Promise<Ending> {
-  // What was sent resumes from what was saved: a cancel with its hash (or its track, once relayed), a swap with its
-  // hash. Nothing is priced, signed or sent again; a swap batch with no hash yet is handed back until the wallet has
-  // one, and while a cancel batch has none the swap is tracked, the cancel still pending. A cancel the user says they
+  // What was sent resumes from what was saved: a cancel with its hash (or its track, once relayed), a swap or bridge
+  // with its hash. Nothing is prepared, signed or sent again; a swap batch with no hash yet is handed back until the
+  // wallet has one, and while a cancel batch has none the swap is tracked, the cancel still pending. A cancel the user says they
   // sent goes before a saved swap's track; one with refused arguments is called with the start's, given its hash.
   const pending = host.saved.cancel;
   const cancelHash = start.tool === "sodax_swap_cancel" ? start.args.cancelTxHash : undefined;
@@ -461,6 +431,18 @@ The swap tools never sign or move funds. They also:
 
 See [Swapping](#swapping) for the order they're called in.
 
+### Bridges (need an API key; off unless `SODAX_BRIDGE_TOOLS_ENABLED=true`)
+
+| Tool | Description |
+|------|-------------|
+| `sodax_bridge_tokens` | The tokens that bridge from one chain to another, each with the token it arrives as, as `nextAction`'s options; without `toChain`, the chains a bridge reaches. Reads no chain |
+| `sodax_bridge_preview` | What a bridge would deliver and the most its route takes now (`maxAmount`, in the token sent); builds and holds nothing |
+| `sodax_bridge_submit_and_track` | Where a sent bridge is, safe to call again: its first call checks the deposit against its build and submits it once, then it's followed to the hub and on. One transaction is one build's deposit: named with another prepare's bridgeId, the result points at its own. A call waits up to 20 seconds for the next step, and each stage is polled until `pollUntil` on this server's clock, then handed to a person |
+| `sodax_bridge_prepare` | Prepare a bridge: the same asset on another chain, 1:1 less any partner fee (`partnerFee`, 0 when none); the transactions for the user's wallet to sign, checked against the SDK's own build (the bridge step's `bridges` names the user's hub wallet it goes through), its bridgeId, and `warnings` from the sender's balance, which never refuse it |
+
+`sodax_get_balance` and `sodax_resolve_token` serve the bridge tools too, with `for: "bridge"`: some tokens bridge but
+don't swap.
+
 ### Cross-Chain SDK Documentation (dynamic)
 
 Tools prefixed with `docs_` are automatically proxied from the SODAX docs MCP at docs.sodax.com. They update automatically when documentation changes — no manual sync needed.
@@ -555,6 +537,7 @@ Every pull request, into any branch, runs `.github/workflows/ci.yml`, which exec
 | `pnpm test` | Runs the Vitest unit suite (`src/**` and `scripts/**`); the live contract tests are `pnpm test:contract`. With `REDIS_TEST_URL` set (CI starts a Redis for it), the swap quote store's tests also run against that Redis, on keys under `test:<random id>:` that they delete. Point it at a throwaway Redis, such as `redis-server --port 6391` and `REDIS_TEST_URL=redis://127.0.0.1:6391`. |
 | `pnpm test:contract` | Runs the swap contract tests against the live Swaps API (production; `SODAX_ENV=canary` for canary). Quotes only: nothing is signed or sent. The Drift Check runs them against production; its scheduled and push runs go red when they fail. |
 | `pnpm e2e:canary` | Makes one real 5 USDC swap between Arbitrum and Base through a running server's swap tools, signed by a funded test wallet (see below). |
+| `pnpm e2e:bridge` | A bridge dry run through a running server's bridge tools: tokens, preview, and prepare from Arbitrum and from Solana. Signs nothing, needs no wallet. |
 
 ### Canary swap E2E
 
@@ -563,6 +546,8 @@ Every pull request, into any branch, runs `.github/workflows/ci.yml`, which exec
 The secrets live in the `canary-e2e` GitHub environment, limited to the default branch: `E2E_WALLET_PRIVATE_KEY` (a wallet used only here), `E2E_SODAX_API_KEY` (a canary key), `DISCORD_WEBHOOK_URL`, and optionally `SODAX_RPC_URL_42161` / `SODAX_RPC_URL_8453`, which the workflow passes to the server and the script as their `RPC_CONFIG`. `AMOUNT` is at most 20. A manual run with an amount the wallet doesn't hold makes a deliberate red run that sends nothing; a manual dry run only quotes, to check the environment and key before the wallet is funded.
 
 To run it locally, start a server with `pnpm build && SODAX_ENV=canary API_KEY_ENFORCEMENT=off node dist/index.js` (not `pnpm start`, which loads `.env`), then `MCP_URL=http://127.0.0.1:3000/mcp?profile=swap SODAX_API_KEY=… pnpm e2e:canary` with `E2E_WALLET_PRIVATE_KEY` exported from `read -rs` (not typed on the command line, where shell history keeps it). `E2E_DRY_RUN=1` stops after the quote and needs no wallet. Don't run it while the workflow runs: both use the same wallet's nonces.
+
+The workflow then runs `pnpm e2e:bridge` against the same server, started with `SODAX_BRIDGE_TOOLS_ENABLED=true`, whatever the swap did: it checks the bridge tools up to the transactions a wallet would sign, and that the Bridge API's builds still match the server's SDK. A failure there posts the stage `bridge dry run`. Locally: `SODAX_BRIDGE_TOOLS_ENABLED=true SODAX_ENV=canary node dist/index.js`, then `MCP_URL=http://127.0.0.1:3000/mcp?profile=bridge SODAX_API_KEY=… pnpm e2e:bridge`.
 
 ### Git hooks (husky + commitlint + lint-staged)
 
@@ -592,7 +577,8 @@ Coolify injects these directly into the process environment.
 | `TRANSPORT` | `http` | Transport mode (`http` or `stdio`) |
 | `SODAX_ENV` | `production` | SODAX API host: `production` (`api.sodax.com`) or `canary` (`canary-api.sodax.com`). The relay stays on `api.sodax.com` in both: canary's relay is the testnet one. Anything else stops the server at startup. |
 | `SODAX_API_KEY` | - | stdio only: the SODAX API key (`sodax_…`) forwarded on data API, solver and Swaps API calls; the swap tools need it. Ignored over HTTP, where each client sends its own `x-api-key`. |
-| `MCP_PROFILE` | `all` | stdio only: the tool profile (`builder`, `swap` or `all`); `--profile` wins. |
+| `MCP_PROFILE` | `all` | stdio only: the tool profile (`builder`, `swap`, `bridge` or `all`); `--profile` wins. `bridge` stops the server at startup unless `SODAX_BRIDGE_TOOLS_ENABLED=true`. |
+| `SODAX_BRIDGE_TOOLS_ENABLED` | `false` | Kill switch for the bridge tools, off until they're released: `true` serves the `bridge` profile (and the bridge tools in `all`). `true` or `false`; anything else stops the server at startup. |
 | `SODAX_SWAP_TOOLS_ENABLED` | `true` | Kill switch for the swap tools: `false` turns them off without a redeploy of older code (`?profile=swap` then gets HTTP 400, `all` serves the builder tools). `true` or `false`; anything else stops the server at startup. |
 | `API_KEY_ENFORCEMENT` | `enforce` | HTTP only: checks each `x-api-key` against api-auth's keyset (see [API Key](#api-key)). `enforce` refuses a key that fails, `monitor` only records the verdict (`caller.key_check`), `off` checks the key's shape alone. Unless `off`, the server needs the two `API_AUTH_*` values below or it doesn't start. `off`, `monitor` or `enforce`; anything else stops the server at startup. stdio checks the shape alone. |
 | `API_AUTH_URL` | - | api-auth's base URL, `https://auth.sodax.com` in production. `https` only (`http` on localhost). |
@@ -601,8 +587,8 @@ Coolify injects these directly into the process environment.
 | `API_AUTH_POLL_TIMEOUT_MS` | `5000` | The timeout of one keyset poll. |
 | `SODAX_SWAP_USD_WARN` | `10000` | A quote worth more than this many USD (solver oracle price) tells the agent to confirm the amount with the user. It never blocks. A positive number; anything else stops the server at startup. |
 | `RPC_CONFIG` | SDK defaults | The RPCs the swap tools read chains through (track, cancel, balances, the quote's NEAR storage and Stellar trustline checks, and the swap tx it builds on a non-EVM chain), in the SODAX backend's format, so the backend's value works as is: a JSON object keyed by chain key, in the SDK's field names (in a `.env` file, wrap it in single quotes): `{"sonic":{"rpcUrl":"https://…"},"0x89.polygon":{"rpcUrl":"https://…"},"sui":{"grpc_url":"https://…"},"stellar":{"horizonRpcUrl":"https://…","sorobanRpcUrl":"https://…"}}`. A chain or field it leaves out keeps the SDK's public default. Sonic's entry also carries the hub reads; Bitcoin's is an Esplora-style API such as mempool.space, not a node; Injective's is taken but has no effect (the SDK uses fixed endpoints). Public nodes keep only recent txs, so a swap from a non-EVM chain tracked late may read as not found; an archival endpoint avoids that. Set Polygon, Ethereum and Hedera in production: their public defaults are unreliable. URLs are `https://` only. The server never stops over this value: it skips what it can't apply (an unknown chain or field, a URL that isn't `https://`) with one warning naming it, never its value. The old `SODAX_RPC_URL_*` variables are no longer read, and a warning names any still set. Tools never take an RPC URL as input. |
-| `REDIS_URL` | - | Keeps the swap quotes in Redis, so a restart or a deploy keeps them (see [Operating the swap tools](#operating-the-swap-tools)): `redis://[user:password@]host:port[/db]`, or `rediss://` for TLS. Unset, they're kept in memory. Read only while the swap tools are on. Anything but a `redis://` or `rediss://` URL stops the server at startup. Secret: it holds the Redis password, and the server never logs it. |
-| `SODAX_PARTNER_FEE_ADDRESS`, `SODAX_PARTNER_FEE_BPS` | - | stdio only: the partner fee on swap quotes (see [Partner fee](#partner-fee)). Ignored over HTTP. |
+| `REDIS_URL` | - | Keeps the swap quotes and the bridge builds in Redis, so a restart or a deploy keeps them (see [Operating the swap tools](#operating-the-swap-tools)): `redis://[user:password@]host:port[/db]`, or `rediss://` for TLS. Unset, they're kept in memory. Read only while the swap or bridge tools are on. Anything but a `redis://` or `rediss://` URL stops the server at startup. Secret: it holds the Redis password, and the server never logs it. |
+| `SODAX_PARTNER_FEE_ADDRESS`, `SODAX_PARTNER_FEE_BPS` | - | stdio only: the partner fee on swaps and bridges (see [Partner fee](#partner-fee)). Ignored over HTTP. |
 | `NODE_ENV` | - | Set to `production` for deployment |
 | `LOG_LEVEL` | `info` | Log verbosity. One of `trace`, `debug`, `info`, `warn`, `error`, `fatal`. |
 | `DISCORD_WEBHOOK_URL` | - | Discord webhook for runtime alerts: server status (start/stop), significant errors (uncaught/unhandled), API-drift summaries and the swap alerts (see *Operating the swap tools*). Empty/unset = silent (staging/local). |
@@ -653,18 +639,18 @@ carry (see [Logging](#logging)). `nixpacks.toml` is kept for a nixpacks build, w
 
 ### Operating the swap tools
 
-Swap quotes live in the server's memory, where a restart loses them, unless `REDIS_URL` keeps them in Redis (below). `GET /health` says which: `swapQuotes.store` is `memory` or `redis`.
+Swap quotes and bridge builds live in the server's memory, where a restart loses them, unless `REDIS_URL` keeps them in Redis (below). `GET /health` says which: `swapQuotes.store` and `bridges.store` are `memory` or `redis`.
 
 - Run one replica. In memory, another replica doesn't have the first one's quotes. With Redis they share the quotes and the claim on a deposit's relay for refund, and the old and new server can overlap during a deploy, but not the rest of what keeps a swap safe here: one track of a deposit at a time, the alert caps and the rate limits are each server's own.
-- In memory, a merge deploys (into `development` for staging, into `master` for production), so check `GET /health` before merging, and before a restart. `swapQuotes.open` counts the quotes whose deposit hasn't reached the backend yet, signed or not, and `swapQuotes.openUntil` is when the last of them expires (its deadline plus 30 minutes). New quotes keep arriving while you wait, so on a busy server the count may not reach 0: deploy at a quiet moment, or once the `openUntil` you read has passed, accepting that quotes made since then are lost. A lost quote only matters if its deposit was sent: that deposit stays on chain until someone relays it. With Redis there is nothing to wait for.
-- Set `DISCORD_WEBHOOK_URL` in production. In memory, the stop message and a crash alert say how many quotes were lost (a kill without SIGTERM, such as running out of memory, sends nothing). When an agent then tracks such a deposit with its chain and quoteId (a call with the quoteId alone is first asked for the chain), Discord gets "Swap deposit without its quote: relay it by hand", with the chain and the tx hash. Swap alerts are capped per hour: 20 for deposits this server checked, 5 for deposits it has no quote for or can't check against one (any key can name one) and 5 for tool errors. Past its cap an alert is held and listed in one post at the end of the hour; past 12 held per cap, it is only in the logs (`alert: <kind>`), so check them after a restart that lost many quotes.
+- In memory, a merge deploys (into `development` for staging, into `master` for production), so check `GET /health` before merging, and before a restart. `swapQuotes.open` counts the quotes whose deposit hasn't reached the backend yet, signed or not, and `swapQuotes.openUntil` is when the last of them expires (its deadline plus 30 minutes). New quotes keep arriving while you wait, so on a busy server the count may not reach 0: deploy at a quiet moment, or once the `openUntil` you read has passed, accepting that quotes made since then are lost. A lost quote only matters if its deposit was sent: that deposit stays on chain until someone relays it. With Redis there is nothing to wait for. In memory, `bridges.open` and `bridges.openUntil` say the same of bridge builds (not yet sent, or sent and not yet submitted); wait for both. A build whose deposit was checked but not submitted (its submit kept failing and the agent stopped) is kept a day, so it can hold `openUntil` a day ahead: that one needs a person to relay its deposit, not a wait.
+- Set `DISCORD_WEBHOOK_URL` in production. In memory, the stop message and a crash alert say how many quotes and bridges were lost (a kill without SIGTERM, such as running out of memory, sends nothing). When an agent then tracks such a deposit with its chain and quoteId (a call with the quoteId alone is first asked for the chain), Discord gets "Swap deposit without its quote: relay it by hand", with the chain and the tx hash. Swap alerts are capped per hour: 20 for deposits this server checked, 5 for deposits it has no quote for or can't check against one (any key can name one) and 5 for tool errors. Past its cap an alert is held and listed in one post at the end of the hour; past 12 held per cap, it is only in the logs (`alert: <kind>`), so check them after a restart that lost many quotes.
 - To recover one, relay the deposit tx with `sodax_relay_submit_tx` (the chain's relay id is in `sodax_get_relay_chain_id_map`). That puts the intent on the hub; past its deadline the backend's canceller refunds it, as it does when track relays an expired deposit.
 - `SODAX_SWAP_TOOLS_ENABLED=false` turns the swap tools off without a rollback. It takes a restart, so in memory the same wait applies.
 
 #### Keeping the quotes in Redis
 
 - Run Redis as its own resource, one per environment, outside this app's deploy unit: deploying the server must not restart it. Settings: a pinned image (CI tests against `redis:8.2.10-alpine`), `appendonly yes` so a Redis restart keeps the quotes, `maxmemory-policy noeviction` so a full Redis refuses new quotes rather than evicting a live one, a password, and the internal network only: never a public port. One Redis, not a cluster. No backups: a quote lives 24 hours at most. Size: at most 10,000 quotes of about 4 KB, so about 40 MB.
-- The keys start with `sodax-mcp:quotes:v1:<SODAX_ENV>:`, so a canary quote can't reach production even on a Redis shared by mistake; nothing else should write there. The sweep deletes a quote within a minute of its expiry; Redis drops it an hour after, in case no server swept it. The indexes expire 25 hours after their last write, so nothing outlives a server that stopped using the Redis. Expiry, the sweep and the relay claim go by each server's clock, not Redis's, so servers sharing a Redis need their clocks synced (NTP): one running ahead drops quotes early for all of them.
+- The keys start with `sodax-mcp:quotes:v1:<SODAX_ENV>:` (bridge builds: `sodax-mcp:bridges:v1:<SODAX_ENV>:`), so a canary quote or build can't reach production even on a Redis shared by mistake; nothing else should write there. The sweep deletes a quote within a minute of its expiry; Redis drops it an hour after, in case no server swept it. The indexes expire 25 hours after their last write, so nothing outlives a server that stopped using the Redis. Expiry, the sweep and the relay claim go by each server's clock, not Redis's, so servers sharing a Redis need their clocks synced (NTP): one running ahead drops quotes early for all of them.
 - At startup the server waits up to 5 seconds for Redis to connect, then starts without it. If Redis can't be reached, new quotes are refused and track and cancel return a retryable error (`UPSTREAM_UNAVAILABLE`); the server never falls back to memory. `/health` shows `swapQuotes.reachable: false` and the logs warn at most once a minute. A deposit sent meanwhile is submitted, or once past its deadline relayed for refund, when the agent tracks it again after Redis is back. A submit or relay that went through is reported as such even if Redis then fails to record it ("Couldn't record a swap's progress in the quote store" in the logs); the server writes it again before that quote's next read, and in the sweep each minute, so the next call doesn't repeat it. A relay for refund stays claimed for 2 minutes, past that sweep, so a call reaching another server meanwhile waits instead of relaying the deposit again. A restart before then loses that write (a stop tries it once more first), and a relay for refund may then be tried again; the stop and crash alerts count such quotes. An error Redis answers with (a wrong password, out of memory, a key of another type) is logged each time and returned as `INTERNAL`, which alerts. `/health` shows `swapQuotes.refused: true` when its own read gets one, as with a wrong password; out of memory refuses only writes, so it shows in the logs and alerts only. A Redis still loading its data or failing over counts as unreachable.
 - Rollout: ship with `REDIS_URL` unset (no change), set it on staging, check that `/health` shows `swapQuotes.store: "redis"` and make one swap, then do the same in production. Setting it takes a restart, which still loses the quotes in memory: wait as above first. Rollback: unset `REDIS_URL` after the same wait, read from `/health` while it's still set. The server then reads memory only; the quotes in Redis stay until they expire, so setting it again before then finds them.
 
@@ -742,7 +728,7 @@ Export is batched and bounded: a gateway outage drops records and never slows a 
 |----------|-------------|
 | `GET /` | Landing page |
 | `GET /api` | Server info, tool list and profiles |
-| `GET /health` | Health check; `swapQuotes` says where swap quotes are kept (`store`: `memory` or `redis`) and counts the open ones (`open`, `openUntil`), which in memory a restart would lose, or says `reachable: false` when Redis doesn't answer and `refused: true` when it answers that read with an error (a wrong password, say); `unifiedLogging` says whether log shipping is on and how many records were written, arrived or failed |
+| `GET /health` | Health check; `swapQuotes` says where swap quotes are kept (`store`: `memory` or `redis`) and counts the open ones (`open`, `openUntil`), which in memory a restart would lose, or says `reachable: false` when Redis doesn't answer and `refused: true` when it answers that read with an error (a wrong password, say); `bridges` says the same of bridge builds, counting those not yet sent or sent and not yet submitted; `unifiedLogging` says whether log shipping is on and how many records were written, arrived or failed |
 | `POST /mcp` | MCP endpoint (streamable HTTP); `?profile=` picks the tools |
 | `GET /sse` | SSE endpoint (legacy transport) |
 | `POST /messages` | SSE message endpoint |

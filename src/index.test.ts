@@ -603,7 +603,7 @@ describe("with a key check", () => {
   let keyBase: string;
 
   beforeAll(async () => {
-    keyServer = createHttpApp(true, keyChecker).listen(0, "127.0.0.1");
+    keyServer = createHttpApp(true, false, keyChecker).listen(0, "127.0.0.1");
     await once(keyServer, "listening");
     keyBase = `http://127.0.0.1:${(keyServer.address() as AddressInfo).port}`;
     local.push(keyBase);
@@ -734,7 +734,7 @@ describe("with a key check", () => {
   });
 
   it("names the mode on the boot record", () => {
-    expect(bootConfig({}, true, "enforce")["key_check.mode"]).toBe("enforce");
+    expect(bootConfig({}, true, false, "enforce")["key_check.mode"]).toBe("enforce");
     expect(bootConfig({}, true)["key_check.mode"]).toBeUndefined();
   });
 });

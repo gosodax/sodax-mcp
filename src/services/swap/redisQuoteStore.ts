@@ -10,11 +10,8 @@
  * claim weigh time by the caller's clock.
  */
 
-import { setTimeout as sleep } from "node:timers/promises";
-import { ErrorReply, createClient } from "@redis/client";
 import { SODAX_ENV } from "../../constants.js";
-import { logger } from "../logger.js";
-import { ActionError } from "./errors.js";
+import { type RedisClient, RedisStore, connectRedisStore } from "../redisStore.js";
 import {
   type CachedQuote,
   HANDED_OVER_RETENTION_MS,
@@ -38,16 +35,6 @@ const KEY_PREFIX = `sodax-mcp:quotes:v1:${SODAX_ENV}:`;
 const EXPIRY_SLACK_MS = 60 * 60 * 1000;
 // Past the longest a quote is kept (a day once handed over), so an index outlives every quote written with it.
 const INDEX_TTL_MS = HANDED_OVER_RETENTION_MS + EXPIRY_SLACK_MS;
-// A store call that takes longer fails as unreachable: track and cancel are retried, a quote is refused.
-const CALL_TIMEOUT_MS = 2_000;
-const RETRY_AFTER_SEC = 30;
-// Replies a Redis gives while it starts (replaying its append-only file), fails over or runs a slow script.
-const TRANSIENT_REPLY = /^(LOADING|READONLY|MASTERDOWN|BUSY|TRYAGAIN)\b/;
-// Any other error Redis answers with (a script bug, a full Redis, a key of another type, a wrong password) won't pass
-// by itself: a fault, not an outage.
-const isRefusal = (error: unknown): error is ErrorReply =>
-  error instanceof ErrorReply && !TRANSIENT_REPLY.test(error.message);
-const WARN_EVERY_MS = 60 * 1000;
 
 // Shared by every script. ARGV[1..4]: prefix, now, expiry slack, index TTL. Indexes, by quoteId:
 // all (score: expiresAt), pending (not handed over; expiresAt), unclaimed (deadline), open:<keyHash> (unclaimed, per
@@ -329,91 +316,11 @@ const toOpen = (open: unknown, until: unknown): OpenQuotes => ({ open: Number(op
 /** A sweeping script's reply that came after its call timed out: the quotes it dropped are still logged. */
 const logLateUnused = (reply: unknown) => logUnused(unusedFrom(reply as string[], 2));
 
-const unreachable = () =>
-  new ActionError("UPSTREAM_UNAVAILABLE", "This server can't reach its swap quote store right now.", {
-    details: { retryAfterSec: RETRY_AFTER_SEC },
-  });
-
-function newClient(url: string) {
-  return createClient({
-    url,
-    // A call while Redis is down fails at once instead of waiting in a queue for it to come back.
-    disableOfflineQueue: true,
-    socket: { connectTimeout: 5_000, reconnectStrategy: retries => Math.min(100 * 2 ** retries, 5_000) },
-  });
-}
-
-type Client = ReturnType<typeof newClient>;
-
-export class RedisQuoteStore implements QuoteStore {
-  readonly kind = "redis";
+export class RedisQuoteStore extends RedisStore implements QuoteStore {
   private lastOpen?: OpenQuotes;
-  private lastWarningAt = Number.NEGATIVE_INFINITY;
-  /** Why Redis refuses the connection (a wrong password, a db it doesn't have), until it connects. */
-  private refusal?: ErrorReply;
 
-  constructor(
-    private readonly client: Client,
-    private readonly prefix: string,
-  ) {}
-
-  /**
-   * A store call, or `unreachable`: it never waits for a Redis that's down or slow. Redis may still run a call that
-   * timed out; `late` gets its reply then.
-   */
-  private async call<T>(op: () => Promise<T>, late?: (reply: T) => void): Promise<T> {
-    if (!this.client.isReady) throw this.refusal ? this.refused(this.refusal) : unreachable();
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`No reply within ${CALL_TIMEOUT_MS} ms`)), CALL_TIMEOUT_MS);
-    });
-    let reply: Promise<T> | undefined;
-    try {
-      reply = op();
-      return await Promise.race([reply, timeout]);
-    } catch (error) {
-      // Not an outage, so it's logged every time and alerts. A Redis loading its data or failing over will pass.
-      if (isRefusal(error)) throw this.refused(error);
-      if (late) reply?.then(late, () => {});
-      this.warn(error, "A swap quote store call failed");
-      throw unreachable();
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  private refused(error: ErrorReply): ActionError {
-    logger.error({ err: error }, "The swap quote store refused a call");
-    return new ActionError("INTERNAL", "The swap quote store refused a call.");
-  }
-
-  /** A connection that failed: one Redis refused stays a fault for every call until it connects. */
-  connectionFailed(error: unknown): void {
-    this.refusal = isRefusal(error) ? error : undefined;
-    this.warn(error, "The swap quote store's connection failed");
-  }
-
-  connected(): void {
-    this.refusal = undefined;
-    logger.info("Connected to the swap quote store");
-  }
-
-  private run(
-    script: string,
-    now: number,
-    args: (string | number)[],
-    late?: (reply: unknown) => void,
-  ): Promise<unknown> {
-    const argv = [this.prefix, now, EXPIRY_SLACK_MS, INDEX_TTL_MS, ...args].map(String);
-    return this.call(() => this.client.eval(script, { arguments: argv }), late);
-  }
-
-  /** Once a minute at most: a Redis that's down fails every call, and the client retries every few seconds. */
-  warn(error: unknown, message: string): void {
-    const now = Date.now();
-    if (now - this.lastWarningAt < WARN_EVERY_MS) return;
-    this.lastWarningAt = now;
-    logger.warn({ err: error }, message);
+  constructor(client: RedisClient, prefix: string) {
+    super(client, prefix, "swap quote store", [EXPIRY_SLACK_MS, INDEX_TTL_MS]);
   }
 
   async reserve(keyHash: string, now: number, quote?: CachedQuote): Promise<Room> {
@@ -494,38 +401,6 @@ export class RedisQuoteStore implements QuoteStore {
   async sweep(now: number): Promise<UnusedQuote[]> {
     return unusedFrom(await this.read(SWEEP, now), 2);
   }
-
-  async clear(): Promise<void> {
-    for await (const keys of this.client.scanIterator({ MATCH: `${this.prefix}*`, COUNT: 500 })) {
-      if (keys.length > 0) await this.client.del(keys);
-    }
-  }
-
-  /** Once Redis first answers, or after `ms` without it: a server still starts with Redis down. */
-  ready(ms: number): Promise<void> {
-    if (this.client.isReady) return Promise.resolve();
-    return new Promise(resolve => {
-      const done = () => {
-        clearTimeout(timer);
-        this.client.off("ready", done);
-        resolve();
-      };
-      const timer = setTimeout(done, ms);
-      this.client.once("ready", done);
-    });
-  }
-
-  /** Waits for the calls in flight, as long as one may take; one that's still connecting stops trying. */
-  async close(): Promise<void> {
-    if (this.client.isReady) {
-      const closed = this.client.close().then(
-        () => true,
-        () => true,
-      );
-      // A Redis that stopped answering would hold the close, and the process, open.
-      if (!(await Promise.race([closed, sleep(CALL_TIMEOUT_MS, false, { ref: false })]))) this.client.destroy();
-    } else if (this.client.isOpen) this.client.destroy();
-  }
 }
 
 /**
@@ -533,12 +408,5 @@ export class RedisQuoteStore implements QuoteStore {
  * falls back to memory. The client reconnects for as long as the server runs.
  */
 export function connectRedisQuoteStore(url: string, prefix = KEY_PREFIX): RedisQuoteStore {
-  const client = newClient(url);
-  const store = new RedisQuoteStore(client, prefix);
-  // Without a listener, a connection error would be thrown as an uncaught exception and stop the server.
-  client.on("error", error => store.connectionFailed(error));
-  client.on("ready", () => store.connected());
-  // Settles only once connected, or when closed: until then each failure comes through the listener above.
-  client.connect().catch(() => {});
-  return store;
+  return connectRedisStore(url, client => new RedisQuoteStore(client, prefix));
 }

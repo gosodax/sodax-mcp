@@ -28,6 +28,8 @@ export interface KeyCheck {
 
 /** What the swap tools call: quote, allowance, approve and tokens read; intents and submit-tx write. */
 export const SWAP_SCOPES = ["swaps:read", "swaps:write"] as const;
+/** What the bridge tools call: Bridge v2's own pair. A key minted before it carries the swap pair alone. */
+export const BRIDGE_SCOPES = ["bridge:read", "bridge:write"] as const;
 
 // Extra fields (prefix, tier, limits, generatedAt) are dropped; one bad entry fails the whole poll.
 const entrySchema = z.object({

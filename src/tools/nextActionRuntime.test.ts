@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ActionError } from "../services/swap/errors.js";
-import { type Host, type Saved, type ToolResult, run } from "./__fixtures__/nextActionRuntime.js";
+import { type Script, harness as sharedHarness } from "./__fixtures__/nextActionHarness.js";
+import { type Saved, type ToolResult, run } from "./__fixtures__/nextActionRuntime.js";
 import { callTool } from "./__fixtures__/swapClient.js";
 import {
   ARBITRUM,
@@ -18,25 +19,9 @@ import {
   ref,
   tracked,
 } from "./__fixtures__/swapResults.js";
-import type { NextAction } from "./nextAction.js";
 import { errorDecision } from "./swapDecisions.js";
 
 type Args = Record<string, unknown>;
-type Asked = Extract<NextAction, { type: "choose" | "provide" | "confirm" | "external" }>;
-
-interface Script {
-  /** A result, or for an SDK refusal of the arguments (no structuredContent) its text error. */
-  respond: (tool: string, args: Args, nth: number, now: number) => ToolResult | string | Promise<ToolResult | string>;
-  answers?: { [Type in Asked["type"]]?: (action: Extract<Asked, { type: Type }>) => Args | boolean | undefined };
-  wallet?: () => { hash: string } | { batchId: string };
-  batch?: (batchId: string) => string | undefined;
-  /** Whether the wallet's record shows what a `by: "wallet"` confirm asks. */
-  walletShows?: () => boolean;
-  saved?: Saved;
-}
-
-// Far past any bound: a runtime that gets here never stops on its own.
-const RUNAWAY = 200;
 
 const PRICE_ARGS = { fromChain: "arb", fromToken: "USDC", toChain: "sonic", toToken: "S", amount: "5" };
 const TRACK_ARGS = { txHash: TX, chain: ARBITRUM.key, quoteId: QUOTE_ID };
@@ -46,58 +31,15 @@ const SOLVED = {
   delivery: "complete",
 };
 
-/** Fails the test if the runtime reads the sentence instead of the action. */
-const actionOnly = (result: ToolResult) =>
-  new Proxy(result, {
-    get(target, field) {
-      if (field === "nextStep") throw new Error("the runtime read nextStep");
-      return Reflect.get(target, field);
-    },
-  });
-
-function harness(script: Script) {
-  const calls: { tool: string; args: Args }[] = [];
-  const asked: string[] = [];
-  let sends = 0;
-  let now = NOW;
-  const host: Host = {
-    async call(tool, args) {
-      calls.push({ tool, args });
-      if (calls.length > RUNAWAY) throw new Error("the runtime never stopped");
-      const result = await script.respond(tool, args, calls.filter(made => made.tool === tool).length, now);
-      return typeof result === "string" ? result : actionOnly(result);
-    },
-    async sleep(seconds) {
-      now += seconds * 1000;
-    },
-    now: () => now,
-    async ask(action) {
-      asked.push(action.type === "external" ? `external:${action.reason}` : action.type);
-      const answer = script.answers?.[action.type] as ((asked: Asked) => Args | boolean | undefined) | undefined;
-      return answer ? answer(action) : action.type === "external";
-    },
-    async send() {
-      sends++;
-      return script.wallet?.() ?? { hash: TX };
-    },
-    async batchHash(batchId) {
-      return script.batch?.(batchId);
-    },
-    async walletShows() {
-      asked.push("wallet");
-      return script.walletShows?.() ?? false;
-    },
-    saved: script.saved ?? {},
-  };
-  const of = (tool: string) => calls.filter(made => made.tool === tool);
-  return { host, calls, asked, of, sends: () => sends, now: () => now };
-}
+const harness = (script: Script) => sharedHarness(script, NOW, TX);
 
 const TRACK = "sodax_swap_submit_and_track";
 const CANCEL = "sodax_swap_cancel";
 const READY_CANCEL = () => cancelled({ status: "ready", steps: [{ kind: "cancel", chainId: 42161, tx: {} }] });
 
 /** The server's own answer: an argument it refuses comes back as the SDK's text error, with no structuredContent. */
+// An empty hash is one the SDK refuses; a malformed one reaches the handler, which asks for it again.
+const REFUSED_HASH = "";
 const server = async (tool: string, args: Args) => {
   const { out, text } = await callTool<ToolResult>(tool, args);
   return out ?? text;
@@ -614,7 +556,7 @@ describe("the reference runtime", () => {
   it("keeps nothing from a call the SDK refuses, so the corrected one is what a later session resumes", async () => {
     const saved: Saved = {};
     const refused = harness({ saved, respond: server });
-    expect(await run(refused.host, { tool: TRACK, args: { ...TRACK_ARGS, txHash: "nope" } })).toMatchObject({
+    expect(await run(refused.host, { tool: TRACK, args: { ...TRACK_ARGS, txHash: REFUSED_HASH } })).toMatchObject({
       stop: "no_contract",
     });
     expect(saved.swap).toBeUndefined();
@@ -628,10 +570,10 @@ describe("the reference runtime", () => {
     const swap = harness({
       saved: { cancel: pending },
       respond: (tool, args) =>
-        args.txHash === "nope"
+        args.txHash === REFUSED_HASH
           ? server(tool, args)
           : cancelled({ status: "not_cancellable", reason: "not_this_swap", cancelTxHash: CANCEL_TX }),
-      answers: { provide: () => ({ txHash: "nope" }) },
+      answers: { provide: () => ({ txHash: REFUSED_HASH }) },
     });
     expect(await run(swap.host, { tool: TRACK, args: TRACK_ARGS })).toMatchObject({ stop: "no_contract" });
     expect(swap.host.saved.cancel).toEqual(pending);
@@ -719,7 +661,7 @@ describe("the reference runtime", () => {
 
   it("keeps no cancel pending by a hash the SDK refuses: no wallet broadcast it", async () => {
     const swap = harness({ respond: server });
-    const typo = { ...TRACK_ARGS, cancelTxHash: "nope" };
+    const typo = { ...TRACK_ARGS, cancelTxHash: REFUSED_HASH };
     expect(await run(swap.host, { tool: CANCEL, args: typo })).toMatchObject({ stop: "no_contract" });
     expect(swap.host.saved.cancel).toBeUndefined();
   });

@@ -5,6 +5,7 @@ import { setFallbackRequestContext } from "../services/requestContext.js";
 import { getEvmReceipt, intentHash, isTxKnown } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
 import { fixtureText } from "../services/swap/__fixtures__/catalog.js";
+import { messageReceipt } from "../services/swap/__fixtures__/deposit.js";
 import { REDIS_URLS, redisServers } from "../services/swap/__fixtures__/redis.js";
 import { clearAlerts } from "../services/swap/alerts.js";
 import { ActionError } from "../services/swap/errors.js";
@@ -12,7 +13,8 @@ import { MemoryQuoteStore } from "../services/swap/memoryQuoteStore.js";
 import { clearQuoteCache, useQuoteStore } from "../services/swap/quoteCache.js";
 import type { QuoteStore } from "../services/swap/quoteStore.js";
 import { clearSwapCatalogCache } from "../services/swap/tokens.js";
-import { clearUnseenMemo, trackWait } from "../services/swap/track.js";
+import { clearUnseenMemo } from "../services/swap/track.js";
+import { trackWait } from "../services/trackWait.js";
 import {
   ARBITRUM,
   CREATOR,
@@ -305,6 +307,17 @@ describe("sodax_swap_submit_and_track", () => {
     expect(out).toMatchObject({ status: "not_submitted", reason: "not_a_deposit" });
     expect(out.nextStep).toContain("isn't this quote's swap");
     expect(logger.error).not.toHaveBeenCalled();
+    expect(submits(calls)).toEqual([]);
+  });
+
+  it("won't submit a tx with a cancel or direct message besides this swap's, as the backend follows its first packet", async () => {
+    const calls = stubBackend();
+    const other = messageReceipt({ srcAddress: `0x${"9".repeat(40)}`, payload: "0xc0" });
+    vi.mocked(getEvmReceipt).mockResolvedValue({ ...DEPOSIT_RECEIPT, logs: [...other.logs, ...DEPOSIT_RECEIPT.logs] });
+    const { quoteId } = await cacheQuote();
+    const { out } = await track({ txHash: TX, quoteId });
+    expect(out).toMatchObject({ status: "not_submitted", reason: "multiple_deposits" });
+    expect(out.nextStep).toContain("another deposit or a cancel");
     expect(submits(calls)).toEqual([]);
   });
 
@@ -667,7 +680,15 @@ describe("sodax_swap_submit_and_track", () => {
     const calls = stubBackend({ row: { status: "solved", result: { dstIntentTxHash: HUB_TX } } });
     const { quoteId } = await cacheQuote({ relayData: { address: USER, payload: "0x01" } });
     const { out } = await track({ txHash: TX, quoteId });
-    expect(out).toMatchObject({ status: "not_submitted", reason: "deposit_mismatch" });
+    // The backend has it, so no one is alerted to relay it: it's tracked without this quoteId.
+    expect(out).toMatchObject({ status: "not_submitted", reason: "deposit_mismatch", alerted: false, submitted: true });
+    expect(out.nextAction).toMatchObject({
+      type: "call_tool",
+      tool: "sodax_swap_submit_and_track",
+      args: { txHash: TX, chain: "0xa4b1.arbitrum" },
+      maxAttempts: 3,
+    });
+    expect((out.nextAction as { args: object }).args).not.toHaveProperty("quoteId");
     expect(out.minimumReceived).toBeUndefined();
     expect(submits(calls)).toEqual([]);
   });
@@ -730,7 +751,7 @@ describe("sodax_swap_submit_and_track", () => {
   // The MCP SDK refuses an argument its schema rejects before the tool runs: a result outside the contract.
   it("leaves a malformed argument to the SDK, with no nextAction", async () => {
     const client = await swapClient();
-    const result = await client.callTool({ name: "sodax_swap_submit_and_track", arguments: { txHash: "nope" } });
+    const result = await client.callTool({ name: "sodax_swap_submit_and_track", arguments: { txHash: 42 } });
     await client.close();
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toBeUndefined();
@@ -934,16 +955,19 @@ describe("sodax_swap_submit_and_track", () => {
     for (const tool of tools) expect(tool.description).not.toContain("same API key");
   });
 
-  it("refuses a hash that isn't a tx hash, saying what one looks like", async () => {
+  it.each([
+    ["a short hex value", "0x1234"],
+    ["a batch id", "batch-123"],
+  ])("refuses %s as a hash with a nextAction asking for one, before any read", async (_, txHash) => {
     const calls = stubBackend();
-    const client = await swapClient();
-    const result = await client.callTool({
-      name: "sodax_swap_submit_and_track",
-      arguments: { txHash: "0x1234", chain: ARBITRUM },
-    });
-    await client.close();
-    expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.content)).toContain("Must be a transaction hash as the wallet shows it.");
+    const { out } = await track({ txHash, chain: ARBITRUM });
+    expect(out.error).toMatchObject({ code: "INVALID_TX_HASH", field: "txHash" });
+    expect(out.nextAction).toMatchObject({ type: "provide", fields: [{ name: "txHash" }] });
+    // The code's own advice first, then the batch hint.
+    expect(out.nextStep).toMatch(
+      /^Ask for the hash of the transaction the user's wallet sent on the swap's source chain/,
+    );
+    expect(out.nextStep).toContain("not the batch id");
     expect(calls).toEqual([]);
   });
 

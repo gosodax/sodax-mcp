@@ -102,14 +102,17 @@ export async function notifyServerStarted(info: {
   });
 }
 
-/** Notify that the server is shutting down (e.g. SIGTERM on a redeploy); `lostQuotes`: what the stop loses, if anything. */
-export async function notifyServerStopping(signal: string, lostQuotes?: string): Promise<void> {
-  const lost = lostQuotes ? `\n${lostQuotes}.` : "";
+/** Notify that the server is shutting down (e.g. SIGTERM on a redeploy); `lost`: what the stop loses, if anything. */
+export async function notifyServerStopping(signal: string, ...lost: (string | undefined)[]): Promise<void> {
+  const losses = lost
+    .filter(Boolean)
+    .map(line => `\n${line}.`)
+    .join("");
   await postToDiscord({
     embeds: [
       {
         title: "🔴 Server shutting down",
-        description: `Received \`${signal}\`${lost}`,
+        description: `Received \`${signal}\`${losses}`,
         color: COLOR.red,
         timestamp: new Date().toISOString(),
       },

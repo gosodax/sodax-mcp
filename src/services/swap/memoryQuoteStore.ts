@@ -62,15 +62,19 @@ export class MemoryQuoteStore implements QuoteStore {
   private makeRoom(now: number, dropped: UnusedQuote[]): boolean {
     dropped.push(...this.sweepNow(now));
     if (this.quotes.size < MAX_QUOTES) return true;
-    for (const rank of [0, 1, 2]) {
-      for (const cached of this.quotes.values()) {
-        if (deadlineMs(cached) > now || evictionRank(cached) !== rank) continue;
-        this.drop(cached);
-        if (rank === 0) dropped.push(unused(cached, "evicted"));
-        return true;
-      }
+    // The oldest quote of each rank, in one pass.
+    const oldest: (CachedQuote | undefined)[] = [];
+    for (const cached of this.quotes.values()) {
+      const rank = evictionRank(cached);
+      if (rank === undefined || oldest[rank] || deadlineMs(cached) > now) continue;
+      oldest[rank] = cached;
+      if (rank === 0) break;
     }
-    return false;
+    const evicted = oldest.find(Boolean);
+    if (!evicted) return false;
+    this.drop(evicted);
+    if (evicted.depositTxHash === undefined) dropped.push(unused(evicted, "evicted"));
+    return true;
   }
 
   private sweepNow(now: number): UnusedQuote[] {
