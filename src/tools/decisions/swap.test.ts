@@ -137,7 +137,7 @@ describe("quoteDecision", () => {
   it("asks a price's missing addresses, then prepares the same swap with its canonical arguments", () => {
     expect(find("price").nextAction).toEqual({
       type: "ask_user",
-      question: "What is your wallet address on Arbitrum?",
+      question: "Do you want to go ahead? If so, what is your wallet address on Arbitrum?",
       answer: {
         fields: [{ name: "fromAddress" }],
         call: {

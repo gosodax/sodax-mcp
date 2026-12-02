@@ -12,9 +12,10 @@ import { type ConfirmSummary, type Decision, askAnswer, askOptions, done, ongoin
 import {
   SEND_BATCH,
   SIGN_NON_EVM_TX,
-  addressQuestion,
   approveOf,
+  approveText,
   pairArgsOf,
+  readyQuestion,
   sendsToOwnAddressElsewhere,
   walletFirst,
 } from "./common.js";
@@ -100,7 +101,7 @@ export function previewDecision(preview: BridgePreview): Decision {
       `Once the user is ready to sign, call ${PREPARE} with the same arguments plus ${needed.join(" and ")}.`,
       walletFirst(from.chain.name),
     ].join(" "),
-    askAnswer(addressQuestion(prepareNeeds, from.chain.name, to.chain.name), prepareNeeds, {
+    askAnswer(readyQuestion(prepareNeeds, from.chain.name, to.chain.name), prepareNeeds, {
       tool: PREPARE,
       args: pairArgsOf(preview),
     }),
@@ -126,9 +127,7 @@ function prepareNextStep(quote: BridgeQuote): string {
     : "";
   const [first] = quote.steps;
   const allowance = approveOf(quote);
-  const approve = allowance
-    ? ` Tell them the approve lets ${allowance.spender}, the SODAX bridge's spender, spend ${allowance.amount} ${allowance.symbol} of theirs.`
-    : "";
+  const approve = allowance ? approveText(allowance) : "";
   const steps =
     quote.steps.length > 1
       ? "the steps in order, each mined before the next (a bridge sent before its approve is mined fails)"
@@ -142,7 +141,7 @@ function prepareNextStep(quote: BridgeQuote): string {
     balanceText(quote),
     costs(quote),
     send,
-    `Send before ${quote.expiresAt}: there's no on-chain deadline, but a bridge sent later is no longer checked against the route's limit, so prepare again instead.`,
+    `Send before ${quote.expiresAt}: there's no on-chain deadline, but a bridge sent later is no longer checked against the route's limit, so prepare again instead${allowance ? " (an approve already mined still counts: the new steps leave it out while it covers the amount)" : ""}.`,
     `Right after the bridge step is broadcast, call ${TRACK} with the bridgeId and its hash, even if expiresAt has passed by then: that call is what submits the bridge.`,
   ]
     .filter(Boolean)
@@ -162,7 +161,7 @@ export function prepareDecision(quote: BridgeQuote): Decision {
     recipient: quote.toAddress,
     partnerFee: quote.partnerFee,
     ...(allowance && { approve: { spender: allowance.spender, amount: allowance.amount, symbol: allowance.symbol } }),
-    warnings: quote.warnings,
+    warnings: [...quote.warnings, ...(sendsToOwnAddressElsewhere(quote) ? (["own_address_other_chain"] as const) : [])],
   };
   return ongoing(prepareNextStep(quote), {
     type: "wallet_send",

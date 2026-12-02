@@ -69,7 +69,7 @@ export type ConfirmSummary =
       recipient: string;
       partnerFee: PartnerFeeAmount;
       approve?: { spender: string; amount: string; symbol: string };
-      warnings: BridgeWarning[];
+      warnings: (BridgeWarning | "own_address_other_chain")[];
     }
   | { kind: "cancel"; chain: string; txHash: string }
   | { kind: "amount"; amount: string; symbol: string };

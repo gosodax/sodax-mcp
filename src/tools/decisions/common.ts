@@ -178,6 +178,14 @@ export const pairArgsOf = ({
 });
 
 /** How the user is asked for the addresses preparing needs. */
+/** What the approve step allows, named the same for a swap and a bridge: it is the same kind of contract. */
+export const approveText = (allowance: { spender: string; amount: string; symbol: string }) =>
+  ` Tell them the approve lets ${allowance.spender}, the SODAX contract that takes the tokens, spend ${allowance.amount} ${allowance.symbol} of theirs.`;
+
+/** After a price or a preview: the addresses are asked for only once the user wants to go ahead. */
+export const readyQuestion = (fields: readonly AddressField[], fromChain: string, toChain: string) =>
+  `Do you want to go ahead? If so, ${addressQuestion(fields, fromChain, toChain).replace(/^W/, "w")}`;
+
 export const addressQuestion = (fields: readonly AddressField[], fromChain: string, toChain: string) =>
   `What is ${fields
     .map(field =>

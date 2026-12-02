@@ -231,7 +231,8 @@ describe("bridge choices", () => {
   it("asks a preview's missing addresses, then prepares the same bridge with its canonical arguments", () => {
     expect(find("preview non-EVM").nextAction).toEqual({
       type: "ask_user",
-      question: "What is your wallet address on Arbitrum, and the address to receive at on Base?",
+      question:
+        "Do you want to go ahead? If so, what is your wallet address on Arbitrum, and the address to receive at on Base?",
       answer: {
         fields: [{ name: "fromAddress" }, { name: "toAddress" }],
         call: {
@@ -264,5 +265,18 @@ describe("bridge choices", () => {
     const decision = prepareDecision({ ...READY, steps: READY.steps.slice(-1), batch: undefined });
     expect(decision.nextStep).toContain("send the bridge step");
     expect(decision.nextStep).not.toMatch(/approve/);
+  });
+
+  it("names the approve as the swap does, and says a mined one still counts after preparing again", () => {
+    const { nextStep } = prepareDecision(READY);
+    expect(nextStep).toContain("the SODAX contract that takes the tokens");
+    expect(nextStep).toContain("an approve already mined still counts");
+  });
+
+  it("warns in the confirm, as a swap's does, when the recipient is the sender's own address on another chain", () => {
+    const own = prepareDecision({ ...READY, toAddress: READY.fromAddress }).nextAction;
+    expect(own).toMatchObject({ confirm: { warnings: expect.arrayContaining(["own_address_other_chain"]) } });
+    const other = prepareDecision({ ...READY, toAddress: `0x${"9".repeat(40)}` }).nextAction;
+    expect(JSON.stringify(other)).not.toContain("own_address_other_chain");
   });
 });

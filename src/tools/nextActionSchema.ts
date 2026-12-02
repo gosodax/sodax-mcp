@@ -46,7 +46,7 @@ const summaryUnion = z.discriminatedUnion("kind", [
       recipient: z.string(),
       partnerFee: fee.describe("In the token sent: 0 when the connection charges none."),
       approve: approve.optional(),
-      warnings: z.array(z.enum(BRIDGE_WARNINGS)),
+      warnings: z.array(z.enum([...BRIDGE_WARNINGS, "own_address_other_chain"])),
     })
     .passthrough(),
   z.object({ kind: z.literal("cancel"), chain: z.string(), txHash: z.string() }).passthrough(),

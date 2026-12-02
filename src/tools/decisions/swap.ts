@@ -27,9 +27,10 @@ import {
 import {
   SEND_BATCH,
   SIGN_NON_EVM_TX,
-  addressQuestion,
   approveOf,
+  approveText,
   pairArgsOf,
+  readyQuestion,
   sendsToOwnAddressElsewhere,
   walletFirst,
 } from "./common.js";
@@ -87,9 +88,7 @@ function quoteNextStep(quote: SwapQuote): string {
   const batch = quote.batch ? SEND_BATCH : "";
   const [first] = quote.steps;
   const allowance = approveOf(quote);
-  const approve = allowance
-    ? ` Tell them the approve lets ${allowance.spender}, the SODAX swap contract, spend ${allowance.amount} ${allowance.symbol} of theirs.`
-    : "";
+  const approve = allowance ? approveText(allowance) : "";
   const send =
     "chainType" in first
       ? `Once they confirm, have their ${from.chain.name} wallet send the swap step before it expires: ${SIGN_NON_EVM_TX[first.chainType]}.`
@@ -111,7 +110,7 @@ export function quoteDecision(quote: SwapQuote): Decision {
   if (quote.status === "price") {
     return ongoing(
       nextStep,
-      askAnswer(addressQuestion(quote.prepareNeeds, quote.from.chain.name, quote.to.chain.name), quote.prepareNeeds, {
+      askAnswer(readyQuestion(quote.prepareNeeds, quote.from.chain.name, quote.to.chain.name), quote.prepareNeeds, {
         tool: PREPARE,
         args: pairArgsOf(quote),
       }),

@@ -330,7 +330,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
       "Their wallet must be on Arbitrum (chain id 42161) to send the steps; switch it there first if it isn't.",
     );
     expect(out.nextStep).toContain(
-      `Tell them the approve lets ${ASSET_MANAGER}, the SODAX swap contract, spend 5 USDC of theirs.`,
+      `Tell them the approve lets ${ASSET_MANAGER}, the SODAX contract that takes the tokens, spend 5 USDC of theirs.`,
     );
     expect(out.nextStep).toContain(
       "Then call sodax_swap_submit_and_track with the quoteId and the swap transaction's hash, even if the quote has expired by then: that call is what submits the swap, or starts its refund.",
@@ -496,7 +496,9 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     }
     expect(swap).not.toHaveProperty("approves");
     // The reset to zero isn't the allowance the user grants.
-    expect(out.nextStep).toContain(`the approve lets ${ASSET_MANAGER}, the SODAX swap contract, spend 5 USDC`);
+    expect(out.nextStep).toContain(
+      `the approve lets ${ASSET_MANAGER}, the SODAX contract that takes the tokens, spend 5 USDC`,
+    );
     expect(out.nextStep).not.toContain("spend 0 USDC");
   });
 

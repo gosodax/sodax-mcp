@@ -97,7 +97,10 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
       const amount = got ? `at least ${got.amount} ${got.symbol}` : "the tokens";
       if (result.arrival === "confirmed") {
         const tx = result.dstTxHash ? ` (transaction ${result.dstTxHash})` : "";
-        return done(`The ${what} is complete: the recipient received ${amount} on ${to}${tx}.`, "succeeded");
+        // A swap's status carries no delivered amount: the minimum is said as one, never as what arrived.
+        const exact =
+          got && result.dstTxHash ? ` That is the ${what}'s minimum; the amount delivered is in that transaction.` : "";
+        return done(`The ${what} is complete: the recipient received ${amount} on ${to}${tx}.${exact}`, "succeeded");
       }
       const onItsWay =
         what === "swap"

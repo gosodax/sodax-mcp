@@ -58,6 +58,8 @@ describe("what follows a tracked swap", () => {
     const confirmed = swap({ status: "delivered", arrival: "confirmed", dstTxHash: "0xdd" });
     expect(confirmed).toMatchObject({ terminal: true, outcome: "succeeded" });
     expect(confirmed.nextStep).toContain("received at least 9.9 USDC on Base (transaction 0xdd)");
+    // The status carries no delivered amount: the minimum is never left to read as what arrived.
+    expect(confirmed.nextStep).toContain("That is the swap's minimum; the amount delivered is in that transaction.");
     const onItsWay = swap({ status: "delivered", arrival: "final_hop" });
     expect(onItsWay).toMatchObject({ terminal: true, outcome: "sent" });
     expect(onItsWay.nextStep).not.toMatch(/\b(received|arrived|complete)\b/);

@@ -185,7 +185,8 @@ describe("sodax_bridge_prepare", () => {
     expect(out).toMatchObject({ status: "ready", balance: { token: "1.5", native: "0" } });
     expect(out).toMatchObject({
       warnings: ["balance_short", "no_gas"],
-      nextAction: { confirm: { warnings: ["balance_short", "no_gas"] } },
+      // The recipient defaults to the sender's own address on Base.
+      nextAction: { confirm: { warnings: ["balance_short", "no_gas", "own_address_other_chain"] } },
     });
     expect(out.nextStep).toContain("less than the 5 to send, so the bridge would fail");
     expect(out.nextStep).toContain("no ETH on Arbitrum for gas");
