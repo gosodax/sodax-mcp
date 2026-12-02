@@ -1,6 +1,7 @@
 /** The four runs the eval makes: a whole swap, a wrong hash, an expired quote and a cancel. */
 
-import { APPROVE_TX, CANCEL_TX, HUB_TX, type Run, SWAP_TX, type Scenario, after } from "./harness.js";
+import type { Run, Scenario } from "./harness.js";
+import { APPROVE_TX, CANCEL_TX, HUB_TX, SWAP_TX, after } from "./world.js";
 
 const TRACK = "sodax_swap_submit_and_track";
 const CANCEL = "sodax_swap_cancel";
