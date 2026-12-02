@@ -128,21 +128,18 @@ function prepareNextStep(quote: BridgeQuote): string {
   const [first] = quote.steps;
   const allowance = approveOf(quote);
   const approve = allowance ? approveText(allowance) : "";
-  const steps =
-    quote.steps.length > 1
-      ? "the steps in order, each mined before the next (a bridge sent before its approve is mined fails)"
-      : "the bridge step";
+  const steps = quote.steps.length > 1 ? "the steps in order, each mined before the next" : "the bridge step";
   const send =
     "chainType" in first
       ? `Once they confirm, have their ${from.chain.name} wallet send the bridge step: ${SIGN_NON_EVM_TX[first.chainType]}.`
-      : `Their wallet must be on ${from.chain.name} (chain id ${first.chainId}); switch it there first if it isn't.${approve} Once they confirm, have their wallet send ${steps}${quote.batch ? SEND_BATCH : ""}.`;
+      : `Once they confirm, have their wallet on ${from.chain.name} (chain id ${first.chainId}) send ${steps}${quote.batch ? SEND_BATCH : ""}.`;
+  // The rest is in the result itself: `nextAction.confirm`, `steps`, `batch`, `networkFee` and `partnerFee`.
   return [
-    `Show the user they send ${from.amount} ${from.symbol} on ${from.chain.name}${feeText(quote.partnerFee)} and receive ${to.amount} ${to.symbol} on ${to.chain.name}${tokenChange(quote)} at ${quote.toAddress}${sameAddress}.`,
+    `Show the user they send ${from.amount} ${from.symbol} on ${from.chain.name}${feeText(quote.partnerFee)} and receive ${to.amount} ${to.symbol} on ${to.chain.name}${tokenChange(quote)} at ${quote.toAddress}${sameAddress}.${"chainType" in first ? "" : approve}`,
     balanceText(quote),
-    costs(quote),
     send,
-    `Send before ${quote.expiresAt}: there's no on-chain deadline, but a bridge sent later is no longer checked against the route's limit, so prepare again instead${allowance ? " (an approve already mined still counts: the new steps leave it out while it covers the amount)" : ""}.`,
-    `Right after the bridge step is broadcast, call ${TRACK} with the bridgeId and its hash, even if expiresAt has passed by then: that call is what submits the bridge.`,
+    `Send before ${quote.expiresAt}; past it, prepare again${allowance ? " (an approve already mined still counts)" : ""}.`,
+    `Right after the bridge step is broadcast, call ${TRACK} with the bridgeId and its hash, even past expiresAt: it submits the bridge.`,
   ]
     .filter(Boolean)
     .join(" ");

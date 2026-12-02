@@ -26,7 +26,9 @@ What to keep to:
   minutes before anything was sent, the swap's or bridge's own wait after).
 - **Sending.** Don't start a `wallet_send` past its `expiresAt`: prepare again. Save `afterSend`'s arguments and the
   hash the moment the last step is broadcast, and make that call even if the quote has just expired or the receipt
-  then fails: it is the call that hands the transaction to SODAX. From a batch, save the batch id at once and use the
+  then fails: it is the call that hands the transaction to SODAX. A wallet that batches (EIP-5792) may send the
+  result's `batch` instead: `batch.method` with `batch.params` plus `calls`, the `{to, value, data}` of each step
+  `batch.replaces` names, in order, once any step it doesn't replace is mined. From a batch, save the batch id at once and use the
   transaction hash `wallet_getCallsStatus` reports, never the batch id.
 - **Never send again.** After a `wallet_send`, no result asks for the swap or the bridge to be sent a second time,
   and none should be: a result that can't say where the funds are sends the user to SODAX's help desk with the

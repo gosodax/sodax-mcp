@@ -327,14 +327,16 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     expect(out.nextStep).toContain("the sender's own address: make sure they control it on Sonic");
     expect(out.nextStep).toContain("Balances aren't checked here; sodax_get_balance reads them.");
     expect(out.nextStep).toContain(
-      "Their wallet must be on Arbitrum (chain id 42161) to send the steps; switch it there first if it isn't.",
+      "have their wallet on Arbitrum (chain id 42161) send the steps in order before it expires, each mined before the next, or the batch if the wallet batches (sodax://next-action says how)",
     );
     expect(out.nextStep).toContain(
-      `Tell them the approve lets ${ASSET_MANAGER}, the SODAX contract that takes the tokens, spend 5 USDC of theirs.`,
+      `The approve lets the SODAX contract that takes the tokens, ${ASSET_MANAGER}, spend 5 USDC.`,
     );
     expect(out.nextStep).toContain(
-      "Then call sodax_swap_submit_and_track with the quoteId and the swap transaction's hash, even if the quote has expired by then: that call is what submits the swap, or starts its refund.",
+      "Right after the swap is broadcast, call sodax_swap_submit_and_track with the quoteId and its hash, even past the expiry: it submits the swap, or starts its refund.",
     );
+    // What to show and what to send are in the result's own fields: the sentence stays a few lines.
+    expect(out.nextStep.length).toBeLessThan(950);
     expect(out.nextStep).not.toContain("don't send");
   });
 
@@ -451,7 +453,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     expect(evmTx(out.steps?.[0])?.value).toBe("0x2386f26fc10000");
     expect(out.batch).toBeUndefined();
     expect(out.nextStep).not.toContain("batch");
-    expect(out.nextStep).not.toContain("the approve lets");
+    expect(out.nextStep).not.toContain("The approve lets");
     expect(calls.map(call => call.path)).not.toContain("/allowance/check");
   });
 
@@ -474,9 +476,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     const { out } = await quote({ ...USDC_TO_SONIC, amount: "5", fromAddress: USER });
     expect(out.steps?.map(step => step.kind)).toEqual(["reset_approve", "approve", "swap"]);
     expect(out.batch?.replaces).toEqual(["approve", "swap"]);
-    expect(out.nextStep).toContain(
-      "(or, if the wallet batches, wallet_sendCalls with the batch's params plus calls: the {to, value, data} of each step it replaces, in order, once any step it doesn't replace is mined)",
-    );
+    expect(out.nextStep).toContain("or the batch if the wallet batches (sodax://next-action says how)");
   });
 
   it("says what each approve allows, as its own calldata does, and nothing on the swap", async () => {
@@ -497,7 +497,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     expect(swap).not.toHaveProperty("approves");
     // The reset to zero isn't the allowance the user grants.
     expect(out.nextStep).toContain(
-      `the approve lets ${ASSET_MANAGER}, the SODAX contract that takes the tokens, spend 5 USDC`,
+      `The approve lets the SODAX contract that takes the tokens, ${ASSET_MANAGER}, spend 5 USDC`,
     );
     expect(out.nextStep).not.toContain("spend 0 USDC");
   });

@@ -92,12 +92,13 @@ function quoteNextStep(quote: SwapQuote): string {
   const send =
     "chainType" in first
       ? `Once they confirm, have their ${from.chain.name} wallet send the swap step before it expires: ${SIGN_NON_EVM_TX[first.chainType]}.`
-      : `Their wallet must be on ${from.chain.name} (chain id ${first.chainId}) to send the steps; switch it there first if it isn't.${approve} Once they confirm, have their wallet send the steps in order before it expires, each mined before the next (a swap sent before its approve is mined fails)${batch}.`;
+      : `Once they confirm, have their wallet on ${from.chain.name} (chain id ${first.chainId}) send the steps in order before it expires, each mined before the next${batch}.`;
+  // The rest is in the result itself: `nextAction.confirm` (what to show), `steps` and `batch` (what to send).
   return [
-    `${show} at ${quote.toAddress}${sameAddress}; the quote expires at ${quote.expiresAt}.${warning}`,
+    `${show} at ${quote.toAddress}${sameAddress}; the quote expires at ${quote.expiresAt}.${warning}${"chainType" in first ? "" : approve}`,
     "Balances aren't checked here; sodax_get_balance reads them.",
     send,
-    `Then call sodax_swap_submit_and_track with the quoteId and the swap transaction's hash, even if the quote has expired by then: that call is what submits the swap${isHubChain(from.chain.key) ? "" : ", or starts its refund"}.`,
+    `Right after the swap is broadcast, call sodax_swap_submit_and_track with the quoteId and its hash, even past the expiry: it submits the swap${isHubChain(from.chain.key) ? "" : ", or starts its refund"}.`,
   ].join(" ");
 }
 

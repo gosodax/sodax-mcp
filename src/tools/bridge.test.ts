@@ -160,7 +160,8 @@ describe("sodax_bridge_prepare", () => {
       method: "wallet_sendCalls",
       params: [{ version: "2.0.0", chainId: "0xa4b1", from: USER, atomicRequired: true }],
     });
-    expect(out.nextStep).toContain("wallet_sendCalls with the batch's params");
+    expect(out.nextStep).toContain("or the batch if the wallet batches (sodax://next-action says how)");
+    expect(out.nextStep.length).toBeLessThan(900);
     // Kept for track: the chains, the sender and the relay data checked.
     expect(await bridgeRecords.get(out.bridgeId)).toMatchObject({
       srcChainKey: "0xa4b1.arbitrum",
@@ -214,7 +215,7 @@ describe("sodax_bridge_prepare", () => {
     expect(fromSonic.isError).toBeFalsy();
     expect(fromSonic.out.steps.map(step => step.kind)).toEqual(["approve", "bridge"]);
     expect(fromSonic.out.batch).toBeUndefined();
-    expect(fromSonic.out.nextStep).not.toContain("wallet_sendCalls");
+    expect(fromSonic.out.nextStep).not.toContain("the batch if the wallet batches");
   });
 
   it("asks for the sender's wallet before building anything", async () => {

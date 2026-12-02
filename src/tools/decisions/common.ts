@@ -142,9 +142,8 @@ export const sendsToOwnAddressElsewhere = ({
 export const walletFirst = (chain: string) =>
   `Preparing needs a wallet tool that can send transactions on ${chain} and report each one mined; if there's none, ask the user to connect their wallet first.`;
 
-/** How a wallet that batches sends a result's `batch` in place of the steps it replaces. */
-export const SEND_BATCH =
-  " (or, if the wallet batches, wallet_sendCalls with the batch's params plus calls: the {to, value, data} of each step it replaces, in order, once any step it doesn't replace is mined)";
+/** That a result's `batch` may go in place of its steps: how is the contract's to say (`public/next-action.md`). */
+export const SEND_BATCH = ", or the batch if the wallet batches (sodax://next-action says how)";
 
 /** What the approve step, if any, lets its spender take. */
 export const approveOf = ({ steps }: { steps: readonly { kind: string }[] }) =>
@@ -180,7 +179,7 @@ export const pairArgsOf = ({
 /** How the user is asked for the addresses preparing needs. */
 /** What the approve step allows, named the same for a swap and a bridge: it is the same kind of contract. */
 export const approveText = (allowance: { spender: string; amount: string; symbol: string }) =>
-  ` Tell them the approve lets ${allowance.spender}, the SODAX contract that takes the tokens, spend ${allowance.amount} ${allowance.symbol} of theirs.`;
+  ` The approve lets the SODAX contract that takes the tokens, ${allowance.spender}, spend ${allowance.amount} ${allowance.symbol}.`;
 
 /** After a price or a preview: the addresses are asked for only once the user wants to go ahead. */
 export const readyQuestion = (fields: readonly AddressField[], fromChain: string, toChain: string) =>
