@@ -114,7 +114,7 @@ describe("the bridge profile", () => {
   });
 
   it("registers the shared tools once next to the swap tools", async () => {
-    const client = await mcpClient({ builder: false, swap: true, bridge: true });
+    const client = await mcpClient({ builder: false, swap: true, bridge: true, leverage: false });
     const names = (await client.listTools()).tools.map(tool => tool.name);
     await client.close();
     expect(names.filter(name => name === "sodax_resolve_token")).toHaveLength(1);
@@ -416,7 +416,7 @@ describe("sodax_bridge_preview", () => {
 describe("the token tools, for a bridge", () => {
   it("name the bridge only on a connection with the bridge tools", async () => {
     for (const bridge of [false, true]) {
-      const client = await mcpClient({ builder: false, swap: true, bridge });
+      const client = await mcpClient({ builder: false, swap: true, bridge, leverage: false });
       const { tools } = await client.listTools();
       await client.close();
       const tokenTools = tools.filter(({ name }) => name === "sodax_resolve_token" || name === "sodax_get_balance");
@@ -454,7 +454,7 @@ describe("the token tools, for a bridge", () => {
   });
 
   it("fail in a bridge's words, next to the swap tools too", async () => {
-    const client = await mcpClient({ builder: false, swap: true, bridge: true });
+    const client = await mcpClient({ builder: false, swap: true, bridge: true, leverage: false });
     const lookup = (purpose: string) =>
       client.callTool({ name: "sodax_resolve_token", arguments: { chain: "nowhere", query: "USDC", for: purpose } });
     const forBridge = (await lookup("bridge")).structuredContent as ToolResult;

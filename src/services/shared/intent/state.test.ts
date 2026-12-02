@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { FollowState } from "../shared/states.js";
-import type { SwapRecord } from "./records.js";
-import { CANCEL_WAIT_MS, swapState, whyNotCancellable } from "./status.js";
-import type { SubmitTxStatus } from "./swapsApi.js";
+import type { FollowState } from "../states.js";
+import type { IntentRecord } from "./records.js";
+import { CANCEL_WAIT_MS, intentState, whyNotCancellable } from "./state.js";
+import type { SubmitTxStatus } from "./types.js";
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
 const HUB_TX = `0x${"1".repeat(64)}`;
 const FILL = `0x${"2".repeat(64)}`;
 
-const record = (over: Partial<SwapRecord> = {}): SwapRecord =>
+const record = (over: Partial<IntentRecord> = {}): IntentRecord =>
   ({
     id: "q",
     keyHash: "k",
@@ -20,11 +20,11 @@ const record = (over: Partial<SwapRecord> = {}): SwapRecord =>
     relayData: { address: "0x0", payload: "0x" },
     minimumReceived: { amount: "1", symbol: "USDC", chainName: "Base" },
     ...over,
-  }) as SwapRecord;
+  }) as IntentRecord;
 const row = (over: Partial<SubmitTxStatus>): SubmitTxStatus => ({ status: "pending", ...over });
-const state = (r: Partial<SubmitTxStatus>, rec = record()) => swapState(rec, row(r), NOW);
+const state = (r: Partial<SubmitTxStatus>, rec = record()) => intentState(rec, row(r), NOW);
 
-describe("swapState", () => {
+describe("intentState", () => {
   it.each<[string, Partial<SubmitTxStatus>, FollowState]>([
     ["queued", { status: "pending" }, { status: "pending", reason: "queued", retryAfterSec: 15 }],
     ["relaying", { status: "relaying" }, { status: "in_progress", stage: "relaying", retryAfterSec: 15 }],

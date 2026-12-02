@@ -101,6 +101,7 @@ A connection picks which tools it gets with `?profile=<name>` on the URL or the 
 | `builder` | The data, relay and SDK docs tools |
 | `swap` | The swap tools only. Needs an API key |
 | `bridge` | The bridge tools only. Needs an API key; off unless `SODAX_BRIDGE_TOOLS_ENABLED=true` |
+| `leverage` | The leverage-yield vault tools only. Needs an API key; off unless `SODAX_LEVERAGE_TOOLS_ENABLED=true` |
 
 An unknown profile is refused with HTTP 400; `swap` without a key with HTTP 403.
 
@@ -360,6 +361,25 @@ See [Swapping](#swapping) for the order they're called in.
 `sodax_get_balance` and `sodax_resolve_token` serve the bridge tools too, with `for: "bridge"`: some tokens bridge but
 don't swap.
 
+### Leverage yield (need an API key; off unless `SODAX_LEVERAGE_TOOLS_ENABLED=true`)
+
+A deposit swaps a token into a vault's shares, which the user's hub wallet (their SODAX account on Sonic) holds, not
+their wallet; a withdraw swaps them back out to a token on any chain. Both are intents on the leverage-yield API
+(`/v1/leverage-yield`), tracked and cancelled as a swap is. Deposits and withdraws start from EVM chains and Sonic.
+
+| Tool | Description |
+|------|-------------|
+| `sodax_leverage_vaults` | Each vault's asset, net yield a year (supply less borrow, which can be negative) and its parts, its leverage, and what it holds in all |
+| `sodax_leverage_position` | The shares an address holds in each vault through each chain it could have deposited from, what they redeem for now and their USD value |
+| `sodax_leverage_quote` | Price a deposit (in the token sent) or a withdraw (in shares, the vault's asset, USD, or `"max"`); builds and holds nothing |
+| `sodax_leverage_deposit_prepare` | Prepare a deposit: approve if needed and the deposit, the intent checked field by field against the quote, and its quoteId |
+| `sodax_leverage_withdraw_prepare` | Prepare a withdraw: one message from the wallet to its hub wallet, which sells the shares; signed on the chain and from the address that deposited, and no token leaves the wallet. A withdraw of more than is held, or from a chain that holds none, is refused naming where the shares are |
+| `sodax_leverage_submit_and_track` | Submit a sent deposit or withdraw and report the swap service's status of it, in the swap's six states; safe to call again. A delivered deposit reads the shares now held once |
+| `sodax_leverage_cancel` | Cancel a submitted deposit that hasn't been filled: the cancel message to sign, then the swap service's status of it. One cancel per deposit. A withdraw's cancel isn't served yet: an unfilled withdraw is refunded to the hub wallet after its deadline |
+
+`sodax_get_balance` and `sodax_resolve_token` serve the leverage tools as they do the swap tools: a deposit takes any
+token a swap does.
+
 ### Cross-Chain SDK Documentation (dynamic)
 
 Tools prefixed with `docs_` are automatically proxied from the SODAX docs MCP at docs.sodax.com. They update automatically when documentation changes — no manual sync needed.
@@ -466,6 +486,8 @@ To run it locally, start a server with `pnpm build && SODAX_ENV=canary API_KEY_E
 
 The workflow then runs `pnpm e2e:bridge` against the same server, started with `SODAX_BRIDGE_TOOLS_ENABLED=true`, whatever the swap did: it checks the bridge tools up to the transactions a wallet would sign, and that the Bridge API's builds still match the server's SDK. A failure there posts the stage `bridge dry run`. Locally: `SODAX_BRIDGE_TOOLS_ENABLED=true SODAX_ENV=canary node dist/index.js`, then `MCP_URL=http://127.0.0.1:3000/mcp?profile=bridge SODAX_API_KEY=… pnpm e2e:bridge`.
 
+`pnpm e2e:leverage` is the leverage tools' dry run, run by hand for now: the vaults, a deposit from Arbitrum built and checked up to the transactions a wallet would sign, and a withdraw from an address with no shares refused with `NO_SHARES`. Locally: `SODAX_LEVERAGE_TOOLS_ENABLED=true SODAX_ENV=canary node dist/index.js`, then `MCP_URL=http://127.0.0.1:3000/mcp?profile=leverage SODAX_API_KEY=… pnpm e2e:leverage`.
+
 ### Git hooks (husky + commitlint + lint-staged)
 
 `pnpm install` installs the hooks automatically via the `prepare` script:
@@ -494,8 +516,9 @@ Coolify injects these directly into the process environment.
 | `TRANSPORT` | `http` | Transport mode (`http` or `stdio`) |
 | `SODAX_ENV` | `production` | SODAX API host: `production` (`api.sodax.com`) or `canary` (`canary-api.sodax.com`). The relay stays on `api.sodax.com` in both: canary's relay is the testnet one. Anything else stops the server at startup. |
 | `SODAX_API_KEY` | - | stdio only: the SODAX API key (`sodax_…`) forwarded on data API, solver and Swaps API calls; the swap tools need it. Ignored over HTTP, where each client sends its own `x-api-key`. |
-| `MCP_PROFILE` | `all` | stdio only: the tool profile (`builder`, `swap`, `bridge` or `all`); `--profile` wins. `bridge` stops the server at startup unless `SODAX_BRIDGE_TOOLS_ENABLED=true`. |
+| `MCP_PROFILE` | `all` | stdio only: the tool profile (`builder`, `swap`, `bridge`, `leverage` or `all`); `--profile` wins. `bridge` stops the server at startup unless `SODAX_BRIDGE_TOOLS_ENABLED=true`, and `leverage` unless `SODAX_LEVERAGE_TOOLS_ENABLED=true`. |
 | `SODAX_BRIDGE_TOOLS_ENABLED` | `false` | Kill switch for the bridge tools, off until they're released: `true` serves the `bridge` profile (and the bridge tools in `all`). `true` or `false`; anything else stops the server at startup. |
+| `SODAX_LEVERAGE_TOOLS_ENABLED` | `false` | Kill switch for the leverage-yield tools, off until they're released: `true` serves the `leverage` profile (and the leverage tools in `all`). `true` or `false`; anything else stops the server at startup. |
 | `SODAX_SWAP_TOOLS_ENABLED` | `true` | Kill switch for the swap tools: `false` turns them off without a redeploy of older code (`?profile=swap` then gets HTTP 400, `all` serves the builder tools). `true` or `false`; anything else stops the server at startup. |
 | `API_KEY_ENFORCEMENT` | `enforce` | HTTP only: checks each `x-api-key` against api-auth's keyset (see [API Key](#api-key)). `enforce` refuses a key that fails, `monitor` only records the verdict (`caller.key_check`), `off` checks the key's shape alone. Unless `off`, the server needs the two `API_AUTH_*` values below or it doesn't start. `off`, `monitor` or `enforce`; anything else stops the server at startup. stdio checks the shape alone. |
 | `API_AUTH_URL` | - | api-auth's base URL, `https://auth.sodax.com` in production. `https` only (`http` on localhost). |
@@ -562,12 +585,13 @@ A prepared swap or bridge leaves a record for its track and cancel calls: the da
 - A lost record only matters if its transaction was sent and never tracked: track then answers `not_found`, and nothing has submitted it. The swap or bridge service doesn't know the transaction, so a person relays it (`sodax_relay_submit_tx`; the chain's relay id is in `sodax_get_relay_chain_id_map`). A transaction already submitted is the service's from then on, record or not.
 - In memory, a merge deploys (into `development` for staging, into `master` for production), so check `GET /health` before merging or restarting: deploy at a quiet moment, or once the `openUntil` you read has passed. With Redis there is nothing to wait for, and replicas share the records. Rate limits and alert caps are each server's own.
 - Set `DISCORD_WEBHOOK_URL` in production. In memory, the stop message and a crash alert say how many records were lost (a kill without SIGTERM, such as running out of memory, sends nothing). Two kinds of operator alert remain: a sent transaction submit-tx refused for good ("Sent transaction refused by submit-tx: check it and relay it by hand", 5 an hour), and tool errors that point at a bug or a broken upstream (5 an hour). Past its cap an alert is held and listed in one post at the end of the hour; past 12 held per cap it is only in the logs (`alert: <kind>`). The swap and bridge services page their own operators for a transaction they give up on.
-- `SODAX_SWAP_TOOLS_ENABLED=false` and `SODAX_BRIDGE_TOOLS_ENABLED=false` turn a toolset off without a rollback. Either takes a restart, so in memory the same wait applies.
+- A vault deposit's or withdraw's record lives as a swap's does, and in its own store.
+- `SODAX_SWAP_TOOLS_ENABLED=false`, `SODAX_BRIDGE_TOOLS_ENABLED=false` and `SODAX_LEVERAGE_TOOLS_ENABLED=false` turn a toolset off without a rollback. Either takes a restart, so in memory the same wait applies.
 
 #### Keeping the records in Redis
 
-- Run Redis as its own resource, one per environment, outside this app's deploy unit: deploying the server must not restart it. Settings: a pinned image (CI tests against `redis:8.2.10-alpine`), `appendonly yes` so a Redis restart keeps the records, `maxmemory-policy noeviction` so a full Redis refuses new records rather than evicting a live one, a password, and the internal network only: never a public port. One Redis, not a cluster. No backups: a record lives a couple of hours at most. Size: at most 10,000 swap records of about 4 KB and 10,000 bridge records of about 1 KB, so about 50 MB.
-- The keys start with `sodax-mcp:swaps:v2:<SODAX_ENV>:` and `sodax-mcp:bridges:v2:<SODAX_ENV>:`, so a canary record can't reach production even on a Redis shared by mistake; nothing else should write there. Each record is a hash that Redis expires a minute after the record's own expiry, and a sorted set of ids by expiry counts them. Plain commands are used, but for two small Lua scripts that replace or drop a swap's sent cancel only while it is still the one kept: the Redis must allow `EVAL`. A record's expiry is weighed by each server's clock, so servers sharing a Redis need their clocks synced (NTP). Keys of the earlier `quotes:v1` / `bridges:v1` layout are never read again and expire by themselves.
+- Run Redis as its own resource, one per environment, outside this app's deploy unit: deploying the server must not restart it. Settings: a pinned image (CI tests against `redis:8.2.10-alpine`), `appendonly yes` so a Redis restart keeps the records, `maxmemory-policy noeviction` so a full Redis refuses new records rather than evicting a live one, a password, and the internal network only: never a public port. One Redis, not a cluster. No backups: a record lives a couple of hours at most. Size: at most 10,000 swap records of about 4 KB, 10,000 bridge records of about 1 KB and 10,000 vault swap records of about 4 KB, so about 90 MB.
+- The keys start with `sodax-mcp:swaps:v2:<SODAX_ENV>:`, `sodax-mcp:bridges:v2:<SODAX_ENV>:` and `sodax-mcp:leverage:v1:<SODAX_ENV>:`, so a canary record can't reach production even on a Redis shared by mistake; nothing else should write there. Each record is a hash that Redis expires a minute after the record's own expiry, and a sorted set of ids by expiry counts them. Plain commands are used, but for two small Lua scripts that replace or drop a swap's sent cancel only while it is still the one kept: the Redis must allow `EVAL`. A record's expiry is weighed by each server's clock, so servers sharing a Redis need their clocks synced (NTP). Keys of the earlier `quotes:v1` / `bridges:v1` layout are never read again and expire by themselves.
 - At startup the server waits up to 5 seconds for Redis to connect, then starts without it. If Redis can't be reached, new prepares are refused and track and cancel return a retryable error (`UPSTREAM_UNAVAILABLE`); the server never falls back to memory. `/health` shows `swapQuotes.reachable: false` and the logs warn at most once a minute.
 - This release changed the record layout and its keys (`swaps:v2`, `bridges:v2`): a swap or bridge prepared before the deploy can't be tracked after it, with Redis too. Deploy it as an in-memory server: once the `openUntil` read from `/health` has passed.
 - Rollout: ship with `REDIS_URL` unset (no change), set it on staging, check that `/health` shows `swapQuotes.store: "redis"` and make one swap, then do the same in production. Setting it takes a restart, which still loses the records in memory: wait as above first. Rollback: unset `REDIS_URL` after the same wait; the records in Redis stay until they expire, so setting it again before then finds them.
@@ -646,7 +670,7 @@ Export is batched and bounded: a gateway outage drops records and never slows a 
 |----------|-------------|
 | `GET /` | Landing page |
 | `GET /api` | Server info, tool list and profiles |
-| `GET /health` | Health check; `swapQuotes` says where swap quotes are kept (`store`: `memory` or `redis`) and counts the records kept (`open`, until `openUntil`): every quote prepared and not yet expired, sent or not, delivered or not, which in memory a restart would lose, or says `reachable: false` when Redis doesn't answer and `refused: true` when it answers that read with an error (a wrong password, say); `bridges` says the same of bridge builds; `unifiedLogging` says whether log shipping is on and how many records were written, arrived or failed |
+| `GET /health` | Health check; `swapQuotes` says where swap quotes are kept (`store`: `memory` or `redis`) and counts the records kept (`open`, until `openUntil`): every quote prepared and not yet expired, sent or not, delivered or not, which in memory a restart would lose, or says `reachable: false` when Redis doesn't answer and `refused: true` when it answers that read with an error (a wrong password, say); `bridges` says the same of bridge builds, and `leverageQuotes` of vault deposits and withdraws; `unifiedLogging` says whether log shipping is on and how many records were written, arrived or failed |
 | `POST /mcp` | MCP endpoint (streamable HTTP); `?profile=` picks the tools |
 | `GET /sse` | SSE endpoint (legacy transport) |
 | `POST /messages` | SSE message endpoint |

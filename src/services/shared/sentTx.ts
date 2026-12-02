@@ -7,6 +7,7 @@
 import { sameHex as same } from "../../constants.js";
 import { getEvmReceipt, isTxKnown } from "../sodax.js";
 import { chainRead } from "./chain.js";
+import type { Product } from "./errors.js";
 import type { Source } from "./sources/types.js";
 
 /** keccak256("Message(uint256,bytes,uint256,uint256,bytes,bytes)"): what a `connection` logs for everything it sends. */
@@ -36,7 +37,7 @@ export type SentTx =
 export async function checkSent(
   source: Source,
   txHash: string,
-  kind: "swap" | "bridge" | "cancel",
+  kind: Product | "cancel",
   mark?: string,
 ): Promise<SentTx> {
   if (source.adapter.family !== "EVM") return "ok";
@@ -55,8 +56,8 @@ export async function checkSent(
   };
   // A spoke sends everything to the hub through its connection: a deposit and a cancel alike.
   if (source.kind === "spoke") return logged(MESSAGE_TOPIC, source.connection);
-  // On the hub a swap creates its intent and a cancel cancels it there; a bridge sends the tokens on through the hub's
-  // connection, which the SDK's config doesn't name, so any `Message` counts.
+  // On the hub a swap or a vault swap creates its intent and a cancel cancels it there; a bridge sends the tokens on
+  // through the hub's connection, which the SDK's config doesn't name, so any `Message` counts.
   if (kind === "bridge") return logged(MESSAGE_TOPIC);
-  return logged(kind === "swap" ? INTENT_CREATED_TOPIC : INTENT_CANCELLED_TOPIC, source.swapContract);
+  return logged(kind === "cancel" ? INTENT_CANCELLED_TOPIC : INTENT_CREATED_TOPIC, source.swapContract);
 }

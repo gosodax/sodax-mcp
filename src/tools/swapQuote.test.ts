@@ -7,6 +7,7 @@ import { setFallbackRequestContext } from "../services/requestContext.js";
 import { catalogFetch, fixtureText } from "../services/shared/__fixtures__/catalog.js";
 import { clearAlerts } from "../services/shared/alerts.js";
 import { checkRecipient } from "../services/shared/destination.js";
+import { clearSwapCatalogCache } from "../services/shared/intent/catalog.js";
 import { MAX_RECORDS } from "../services/shared/recordStore.js";
 import { NEAR } from "../services/shared/sources/near.js";
 import type { EvmStep, Step } from "../services/shared/sources/types.js";
@@ -23,8 +24,7 @@ import {
 } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
 import { getSolverOracle } from "../services/solver.js";
-import { clearSwapCatalogCache } from "../services/swap/catalog.js";
-import { swapRecords } from "../services/swap/records.js";
+import { swapRecords } from "../services/swap/flow.js";
 import { cacheQuote, cachedQuote } from "./__fixtures__/swapBackend.js";
 import { type QuoteOut, callTool, callQuote as quote, swapClient } from "./__fixtures__/swapClient.js";
 

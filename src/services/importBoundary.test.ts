@@ -13,31 +13,34 @@ function sources(dir: string): string[] {
   });
 }
 
-/** Every `import … from "<specifier>"` in a file, with whether it is type-only. */
-function imports(file: string): { typeOnly: boolean; target: string }[] {
+/** Every `import … from "<specifier>"` in a file, type-only ones included. */
+function imports(file: string): { target: string }[] {
   const text = readFileSync(join(SERVICES, file), "utf8");
-  return [...text.matchAll(/import\s+(type\s+)?[^;]*?from\s+"(\.[^"]+)"/g)].map(([, type, specifier]) => ({
-    typeOnly: type !== undefined,
+  return [...text.matchAll(/import\s+(?:type\s+)?[^;]*?from\s+"(\.[^"]+)"/g)].map(([, specifier]) => ({
     target: relative(SERVICES, join(SERVICES, file, "..", specifier)),
   }));
 }
 
-const reaches = (file: string, module: string, runtimeOnly = false) =>
+const reaches = (file: string, module: string) =>
   imports(file)
-    .filter(({ typeOnly, target }) => target.startsWith(`${module}/`) && !(runtimeOnly && typeOnly))
+    .filter(({ target }) => target.startsWith(`${module}/`))
     .map(({ target }) => `${file} -> ${target}`);
 
+/** The product modules: each builds on shared code alone. */
+const PRODUCTS = ["swap", "bridge", "leverage"];
+
 describe("module boundaries", () => {
-  it("bridge code imports nothing from the swap module", () => {
-    expect(sources("bridge").flatMap(file => reaches(file, "swap"))).toEqual([]);
+  it("no product module imports another", () => {
+    const crossings = PRODUCTS.flatMap(product =>
+      sources(product).flatMap(file =>
+        PRODUCTS.filter(other => other !== product).flatMap(other => reaches(file, other)),
+      ),
+    );
+    expect(crossings).toEqual([]);
   });
 
-  it("shared code imports nothing from the bridge module", () => {
-    expect(sources("shared").flatMap(file => reaches(file, "bridge"))).toEqual([]);
-  });
-
-  // The EVM adapter builds a swap's approve and cancel with the Swaps API calls the swap module passes it.
-  it("shared code runs nothing of the swap module", () => {
-    expect(sources("shared").flatMap(file => reaches(file, "swap", true))).toEqual([]);
+  // What differs by product is passed in (an intent flow, a swap's cancel build), types included.
+  it("shared code imports no product module", () => {
+    expect(sources("shared").flatMap(file => PRODUCTS.flatMap(product => reaches(file, product)))).toEqual([]);
   });
 });

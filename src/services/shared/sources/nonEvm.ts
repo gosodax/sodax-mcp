@@ -5,9 +5,16 @@
 
 import { BASE58, base58Bytes, isRecord } from "../../../constants.js";
 import { logger } from "../../logger.js";
-import { buildNonEvmCancel, buildNonEvmDeposit } from "../../sodax.js";
+import { buildMessage, buildNonEvmCancel, buildNonEvmDeposit } from "../../sodax.js";
 import { ActionError } from "../errors.js";
-import type { NonEvmSourceType, NonEvmStep, Source, SourceAdapter } from "./types.js";
+import {
+  MESSAGE_KINDS,
+  type NonEvmSourceType,
+  type NonEvmStep,
+  type Source,
+  type SourceAdapter,
+  type StepKind,
+} from "./types.js";
 
 /** A base58 tx hash of `size` bytes. The length alone lets through text of another size, which a node refuses as an error. */
 export const base58Hash = (size: 32 | 64) => {
@@ -20,8 +27,11 @@ export interface NonEvmFamily {
   txHash: SourceAdapter["txHash"];
   /** Its messages carry a payload's keccak only. */
   commitsHash?: boolean;
-  /** Where the SDK reads a build's target from the chain, so an RPC could move it: whether it's the one it must be. */
-  callsPinned?(kind: NonEvmStep["kind"], raw: unknown, expected?: unknown): boolean;
+  /**
+   * Where the SDK reads a build's target from the chain, so an RPC could move it: whether it's the one it must be. A
+   * deposit (a swap's or a bridge's) calls the asset manager; a message to the hub wallet, the connection.
+   */
+  callsPinned?(what: "deposit" | "message", raw: unknown, expected?: unknown): boolean;
   /** The SDK's raw tx made ready for a wallet. */
   finish?(raw: unknown): unknown;
   /** The refusal of an amount its allowance doesn't cover, where the family has one of its own. */
@@ -40,7 +50,7 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
     commitsHash: family.commitsHash ?? false,
     ...(family.probe && { probe: family.probe }),
     ...(family.checkSender && { checkSender: family.checkSender }),
-    async prepareSwap(source, { request, built, approved, symbol }) {
+    async prepareSwap(source, { kind, request, built, approved, symbol }) {
       const { chain } = source;
       if (!approved) {
         throw (
@@ -48,7 +58,7 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
           new ActionError(
             "SWAP_REJECTED",
             `The swap service says ${symbol} on ${chain.name} needs an approval this server can't build.`,
-            { explain: `A swap of ${symbol} from ${chain.name} isn't available here for now.` },
+            { explain: `A ${kind} of ${symbol} from ${chain.name} isn't available here for now.` },
           )
         );
       }
@@ -62,13 +72,13 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
         to: built.intent.creator,
         payload: built.relayData.payload,
       }).catch(() => {
-        throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't prepare the swap on ${chain.name} right now.`, {
+        throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't prepare the ${kind} on ${chain.name} right now.`, {
           explain: "The wallet must hold the amount plus fees and have sent a transaction before.",
           details: { retryAfterSec: 60 },
         });
       });
       const to = isRecord(built.tx) ? built.tx.to : undefined;
-      return { steps: [stepOf(family, source, "swap", finish(raw), to)] };
+      return { steps: [stepOf(family, source, kind, finish(raw), to)] };
     },
     async cancelStep(source, intent) {
       const { chain } = source;
@@ -77,20 +87,29 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
       });
       return stepOf(family, source, "cancel", finish(raw));
     },
+    // Not checked against an API's own build: blockhash, sequence and fees make any two builds differ.
+    async message(source, message) {
+      const { chain } = source;
+      const raw = await buildMessage({ srcChainKey: chain.key, ...message }).catch(() => {
+        throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't prepare the ${message.kind} on ${chain.name} right now.`);
+      });
+      return stepOf(family, source, message.kind, finish(raw));
+    },
     depositStep: (source, raw, expected) => stepOf(family, source, "bridge", finish(raw), expected),
   };
 }
 
 /** The SDK's build as the step a wallet signs, refused if it calls another program than it must. */
-function stepOf(
+function stepOf<K extends StepKind>(
   family: NonEvmFamily,
   source: Source,
-  kind: NonEvmStep["kind"],
+  kind: K,
   raw: unknown,
   expected?: unknown,
-): NonEvmStep {
+): NonEvmStep & { kind: K } {
   const chainKey = source.chain.key;
-  if (family.callsPinned && !family.callsPinned(kind, raw, expected)) {
+  const what = (MESSAGE_KINDS as readonly StepKind[]).includes(kind) ? "message" : "deposit";
+  if (family.callsPinned && !family.callsPinned(what, raw, expected)) {
     logger.error({ "chain.key": chainKey }, `The SDK built a ${kind} to another program than expected`);
     const code = kind === "bridge" ? "BRIDGE_MISMATCH" : "SWAP_MISMATCH";
     throw new ActionError(code, `The ${kind} built here calls another program than expected.`, {
@@ -114,12 +133,12 @@ export function jsonSafe(value: unknown): unknown {
   return value;
 }
 
-export function toNonEvmStep(
-  kind: NonEvmStep["kind"],
+export function toNonEvmStep<K extends StepKind>(
+  kind: K,
   family: NonEvmSourceType,
   chainKey: string,
   raw: unknown,
-): NonEvmStep {
+): NonEvmStep & { kind: K } {
   if (!isRecord(raw)) {
     // The same build gives the same shape: a retry only alerts again.
     throw new ActionError("INTERNAL", "The SDK built a transaction this server doesn't recognize.", {

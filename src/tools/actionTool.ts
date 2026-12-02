@@ -74,6 +74,9 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
   /** Where the tool is counted and alerted from, and how its failures are worded. */
   { module }: ActionModule = SWAP_MODULE,
 ): void {
+  /** The toolset a call is for: the tool's own, but a token tool's `for` says the bridge's, as it serves every toolset. */
+  const productOf = (args: ShapeOutput<Args>): Product =>
+    module === "bridge" || (args as { for?: unknown }).for === "bridge" ? "bridge" : module;
   /** A failure as the tool returns it; `bug` (what was thrown) also makes its "Tool call" record the error. */
   const callKey = (args: ShapeOutput<Args>) => `${callerKeyHash()}:${name}:${JSON.stringify(args)}`;
   /** How long this call has failed in a way that is retried, from the first such failure. */
@@ -96,9 +99,7 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
             : typeof bug;
       // Per chain too: one chain's config or builds going wrong doesn't silence another's.
       const chainKey = failure.details?.chainKey;
-      // The token tools serve both: their `for` says which.
-      const product = (args as Record<string, unknown>).for === "bridge" ? "bridge" : module;
-      alertOperator(`${product}_error`, {
+      alertOperator(`${productOf(args)}_error`, {
         tool: name,
         code: failure.code,
         reason,
@@ -108,6 +109,7 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
     const out = { error: { ...failure.details, code: failure.code, message: failure.message } };
     const decision = errorDecision(failure, {
       tool: name,
+      product: productOf(args),
       args,
       inputs: inputsOf(server),
       failingForMs: failingFor(failure, args),
@@ -119,12 +121,10 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
   };
 
   const handler = async (args: ShapeOutput<Args>): Promise<CallToolResult> => {
-    // The token tools serve both toolsets: their `for` says which.
-    const product: Product = module === "bridge" || (args as { for?: unknown }).for === "bridge" ? "bridge" : "swap";
     let output: ActionOutput;
     try {
       // After the SDK's zod check, before the handler's own validation, an upstream call or a log.
-      screenSecrets(args, product);
+      screenSecrets(args, productOf(args));
       output = await run(args);
       failingSince.delete(callKey(args));
     } catch (error) {

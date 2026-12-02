@@ -6,12 +6,13 @@
 import { ChainKeys } from "@sodax/types";
 import { BRIDGE_HELP, SWAP_HELP } from "../../constants.js";
 import type { BalanceResult } from "../../services/shared/balance.js";
+import type { Product } from "../../services/shared/errors.js";
 import { type Resolution, resolutionOptions, tokenLabel } from "../../services/shared/resolver.js";
 import type { AddressField } from "../../services/shared/sides.js";
 import type { EvmStep, NonEvmSourceType } from "../../services/shared/sources/types.js";
 import { type AnswerField, type Call, type Decision, askAnswer, askOptions, done, ongoing } from "../nextAction.js";
 
-export const helpFor = (what: "swap" | "bridge") => (what === "bridge" ? BRIDGE_HELP : SWAP_HELP);
+export const helpFor = (what: Product) => (what === "bridge" ? BRIDGE_HELP : SWAP_HELP);
 
 // A swap deposits the token the user sends into its hub vault and withdraws the one they receive.
 const RESTRICTED = {
@@ -182,8 +183,13 @@ export const approveText = (allowance: { spender: string; amount: string; symbol
   ` The approve lets the SODAX contract that takes the tokens, ${allowance.spender}, spend ${allowance.amount} ${allowance.symbol}.`;
 
 /** After a price or a preview: the addresses are asked for only once the user wants to go ahead. */
-export const readyQuestion = (fields: readonly AddressField[], fromChain: string, toChain: string) =>
-  `Do you want to go ahead? If so, ${addressQuestion(fields, fromChain, toChain).replace(/^W/, "w")}`;
+/** Whether to go ahead (`lead` asks it, a negative yield named, say), and if so the addresses preparing needs. */
+export const readyQuestion = (
+  fields: readonly AddressField[],
+  fromChain: string,
+  toChain: string,
+  lead = "Do you want to go ahead?",
+) => `${lead} If so, ${addressQuestion(fields, fromChain, toChain).replace(/^W/, "w")}`;
 
 export const addressQuestion = (fields: readonly AddressField[], fromChain: string, toChain: string) =>
   `What is ${fields

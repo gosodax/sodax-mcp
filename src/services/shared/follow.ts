@@ -1,5 +1,5 @@
 /**
- * How `sodax_swap_submit_and_track` and `sodax_bridge_submit_and_track` follow a sent transaction: the backend's row
+ * How the submit_and_track tools (swap, bridge, leverage) follow a sent transaction: the backend's row
  * if it has one, else one submit with the data kept at prepare, then the row again on each later call. The record
  * says whose it is and the row says where it is; this server reads the source chain only to refuse an EVM
  * transaction that can't be the one (`sentTx.ts`), and remembers nothing between calls but when it first looked.
@@ -11,7 +11,7 @@ import { callerKeyHash } from "../requestContext.js";
 import { readWhileWaiting } from "../trackWait.js";
 import { TtlCache } from "../ttlCache.js";
 import { alertOperator } from "./alerts.js";
-import { ActionError, type Product } from "./errors.js";
+import { ActionError, NOUN, type Product, SERVICE } from "./errors.js";
 import { type Records, type StoredRecord, waitedUntil } from "./recordStore.js";
 import { ask } from "./recovery.js";
 import { checkSent } from "./sentTx.js";
@@ -25,7 +25,7 @@ export interface Sent<T extends StoredRecord> {
   txHash: string;
 }
 
-/** What differs between a swap and a bridge. */
+/** What differs between a swap, a vault swap and a bridge. */
 export interface Followed<T extends StoredRecord, Row> {
   product: Product;
   records: Records<T>;
@@ -105,18 +105,23 @@ const isRefusal = (error: unknown): error is ActionError =>
 /** Past a send, never "get a new key": only the key that prepared the record can track it. */
 export function afterSend(error: unknown, product: Product): unknown {
   if (!(error instanceof ActionError) || error.code !== "API_KEY_REQUIRED") return error;
-  return new ActionError("UPSTREAM_UNAVAILABLE", `The ${product} service refused this server's request for now.`, {
-    details: { retryAfterSec: 60 },
-  });
+  return new ActionError(
+    "UPSTREAM_UNAVAILABLE",
+    `The ${SERVICE[product]} service refused this server's request for now.`,
+    {
+      details: { retryAfterSec: 60 },
+    },
+  );
 }
 
 /**
  * A transaction that can't be the one to submit: the right hash is asked for. That nothing is to be sent again is the
  * decision's to say, which knows a send came before (`errorDecision`).
  */
-function wrongTx(product: Product, chain: string, reason: "reverted" | "no_log" | "unseen" | "other"): ActionError {
+function wrongTx(of: Product, chain: string, reason: "reverted" | "no_log" | "unseen" | "other"): ActionError {
+  const product = NOUN[of];
   const which = `It is the hash of the ${product} transaction the wallet sent on ${chain}: not the approve's, and from a batch, the transaction hash wallet_getCallsStatus reports, not the batch id.`;
-  const id = product === "bridge" ? "bridgeId" : "quoteId";
+  const id = of === "bridge" ? "bridgeId" : "quoteId";
   const [message, explain] = {
     reverted: [
       `That transaction failed on ${chain}.`,

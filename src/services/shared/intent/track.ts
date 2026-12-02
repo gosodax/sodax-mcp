@@ -1,0 +1,138 @@
+/**
+ * `sodax_swap_submit_and_track` and `sodax_leverage_submit_and_track`: where a sent intent is, from the swap service's
+ * own record of it. The first call submits the transaction with the intent and relay data kept at prepare; every call
+ * reports the service's status (`follow.ts`). Never blocks for long, and a repeat never does harm.
+ */
+
+import { logger } from "../../logger.js";
+import { intentChainId, intentHash } from "../../sodax.js";
+import type { ChainInfo } from "../../sodaxApi.js";
+import { sourceTxHash } from "../chain.js";
+import { ActionError } from "../errors.js";
+import { type Followed, type Sent, afterSend, follow, followWaiting, once } from "../follow.js";
+import { toChain } from "../resolver.js";
+import type { Source } from "../sources/types.js";
+import { type FollowState, RETRY_AFTER_SEC, executedOnSend } from "../states.js";
+import { getSolvedPacket, getSubmitTxStatus, relaySpokeTx, submitTx } from "./api.js";
+import type { IntentFlow } from "./flow.js";
+import { type IntentRecord, intentRecord, relayIdOf, sourceOf } from "./records.js";
+import { deadlineMs, followedUntil, intentState, rowIsOf } from "./state.js";
+import type { SubmitTxStatus } from "./types.js";
+
+export interface IntentRef {
+  txHash: string;
+  quoteId: string;
+  chain?: ChainInfo;
+  intentHash?: string;
+  /** The least the recipient gets, from the quote. */
+  minimumReceived?: IntentRecord["minimumReceived"];
+  /** Where the intent delivers, from the quote. */
+  toChain?: ChainInfo;
+  /** A vault deposit or withdraw, from the quote; a swap has none. */
+  operation?: IntentRecord["operation"];
+  /** Set, to false, when its cancel isn't served here: an unfilled one is left to its refund. */
+  cancellable?: false;
+}
+
+export type TrackResult = IntentRef & FollowState;
+
+export type TrackInput = { txHash: string; quoteId: string };
+
+/**
+ * Past its deadline a transaction the swap service refused is relayed to the hub all the same: the intent that creates
+ * there is expired, so the service refunds it. From the hub the intent exists already and is refunded without a relay.
+ * Before the deadline a refusal is of the intent itself, and no relay would help.
+ */
+async function refundExpired(
+  flow: IntentFlow,
+  { record, source, txHash }: Sent<IntentRecord>,
+  now: number,
+): Promise<FollowState | undefined> {
+  if (now < deadlineMs(record)) return undefined;
+  if (source.kind === "hub") return { status: "failed", funds: "returning" };
+  const data = source.adapter.commitsHash ? record.relayData : undefined;
+  const relayed = await relaySpokeTx(flow.base, relayIdOf(record), txHash, data).catch(error => {
+    // Past the send, a key refusal is retried like an outage; a refusal of the relay is the operator's, with the
+    // alert submit-tx's refusal raises.
+    const failure = afterSend(error, flow.product);
+    if (failure instanceof ActionError && failure.retryable) throw failure;
+    return false;
+  });
+  if (!relayed) return undefined;
+  logger.info(logFields(record, source), "Relayed an expired swap deposit for refund");
+  return { status: "failed", funds: "returning" };
+}
+
+/** A record's log fields: a vault deposit or withdraw is the swap service's too, told apart by its operation. */
+const logFields = (record: IntentRecord, source: Source) => ({
+  "chain.key": source.chain.key,
+  "quote.id": record.id,
+  ...(record.operation && { "intent.operation": record.operation }),
+});
+
+/**
+ * What a record's own transaction carries on an EVM chain: its relay payload from a spoke, its intent's hash on the
+ * hub, where the transaction creates the intent itself.
+ */
+export const intentMark = (record: IntentRecord, source: Source) =>
+  source.kind === "spoke" ? record.relayData.payload : intentHash(record.intent);
+
+const followed = (flow: IntentFlow): Followed<IntentRecord, SubmitTxStatus> => ({
+  product: flow.product,
+  records: flow.records,
+  status: ({ source, txHash }) => getSubmitTxStatus(flow.base, txHash, source.chain.key),
+  async submit({ record, source, txHash }) {
+    await submitTx(flow.base, {
+      txHash,
+      srcChainKey: source.chain.key,
+      walletAddress: record.srcAddress,
+      intent: record.intent,
+      relayData: record.relayData.payload,
+      ...(record.operation && { operation: record.operation }),
+    });
+    logger.info({ ...logFields(record, source), "tx.hash": txHash }, "Submitted a swap deposit");
+  },
+  refused: (sent, now) => refundExpired(flow, sent, now),
+  mark: ({ record, source }) => intentMark(record, source),
+  belongs: ({ record }, row) => rowIsOf(record, row),
+  toState: ({ record }, row, now) => arrival(flow, record, intentState(record, row, now), now),
+  waitUntil: followedUntil,
+});
+
+/**
+ * A filled intent to another chain than the hub: whether the relay has delivered it there, asked of the swap service.
+ * Anything but a delivered packet to that chain leaves it on its way, to be asked again while the intent is followed.
+ * Where a delivered packet only says the relay sent the transaction, there is nothing to ask.
+ */
+async function arrival(flow: IntentFlow, record: IntentRecord, state: FollowState, now: number): Promise<FollowState> {
+  if (state.status !== "delivered" || state.arrival === "confirmed" || !state.fillTxHash) return state;
+  if (executedOnSend(record.dstChainKey)) return state;
+  const packet = await getSolvedPacket(flow.base, state.fillTxHash).catch(() => undefined);
+  if (packet && String(packet.dstChainId) === intentChainId(record.dstChainKey)) {
+    return { ...state, arrival: "confirmed", dstTxHash: packet.dstTxHash };
+  }
+  return now < followedUntil(record) ? { ...state, retryAfterSec: RETRY_AFTER_SEC } : state;
+}
+
+/** `trackIntent`, repeated every few seconds while the intent waits. */
+export const trackIntentWaiting = (flow: IntentFlow, input: TrackInput): Promise<TrackResult> =>
+  followWaiting(() => trackIntent(flow, input));
+
+export async function trackIntent(flow: IntentFlow, { txHash: named, quoteId }: TrackInput): Promise<TrackResult> {
+  const record = await intentRecord(flow.records, quoteId);
+  if (!record) return { txHash: named.trim(), quoteId, status: "not_found" };
+  const source = sourceOf(record);
+  const txHash = sourceTxHash(source, named, flow.product);
+  const base: IntentRef = {
+    txHash,
+    quoteId,
+    chain: source.chain,
+    intentHash: intentHash(record.intent),
+    minimumReceived: record.minimumReceived,
+    toChain: toChain(record.dstChainKey),
+    ...(record.operation && { operation: record.operation }),
+    ...(flow.cancelRefusal?.(source, record) && { cancellable: false as const }),
+  };
+  const state = await once([quoteId, txHash], () => follow(followed(flow), { record, source, txHash }));
+  return { ...base, ...state };
+}

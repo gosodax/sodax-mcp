@@ -15,6 +15,8 @@ export const TOOLSETS = {
   builder: { keyed: false },
   swap: { keyed: true, scopes: SWAP_SCOPES, envFlag: "SODAX_SWAP_TOOLS_ENABLED", defaultOn: true },
   bridge: { keyed: true, scopes: BRIDGE_SCOPES, envFlag: "SODAX_BRIDGE_TOOLS_ENABLED", defaultOn: false },
+  // A vault deposit or withdraw is an intent the swap service runs, under the same key scopes as a swap.
+  leverage: { keyed: true, scopes: SWAP_SCOPES, envFlag: "SODAX_LEVERAGE_TOOLS_ENABLED", defaultOn: false },
 } as const;
 
 export type ToolsetName = keyof typeof TOOLSETS;
@@ -49,7 +51,8 @@ export const TOOLSET_SCOPES: Record<KeyedToolset, readonly string[]> = perKeyedT
 
 /**
  * One kill switch from its env var: unset or empty is the toolset's default, `true` serves its tools, `false` turns
- * them off (`SODAX_SWAP_TOOLS_ENABLED` is on by default, `SODAX_BRIDGE_TOOLS_ENABLED` off).
+ * them off (`SODAX_SWAP_TOOLS_ENABLED` is on by default, `SODAX_BRIDGE_TOOLS_ENABLED` and
+ * `SODAX_LEVERAGE_TOOLS_ENABLED` off).
  */
 export function readSwitch(toolset: KeyedToolset, env: NodeJS.ProcessEnv): boolean {
   const { envFlag, defaultOn } = TOOLSETS[toolset];

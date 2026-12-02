@@ -66,6 +66,9 @@ export const SODAX_SWAPS_BASE_URL = `${SODAX_API_ORIGIN}/v1/swaps`;
 // SODAX Bridge API Base URL
 export const SODAX_BRIDGE_BASE_URL = `${SODAX_API_ORIGIN}/v1/bridge`;
 
+// SODAX leverage-yield API Base URL: vault reads, and vault deposits and withdraws, which the swap service runs
+export const SODAX_LEVERAGE_BASE_URL = `${SODAX_API_ORIGIN}/v1/leverage-yield`;
+
 // Cache duration in milliseconds (2 minutes for live data)
 export const CACHE_DURATION_MS = 2 * 60 * 1000;
 

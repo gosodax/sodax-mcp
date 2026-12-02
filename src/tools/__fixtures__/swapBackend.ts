@@ -7,9 +7,10 @@ import { vi } from "vitest";
 import { SODAX_SWAPS_BASE_URL } from "../../constants.js";
 import { catalogFetch } from "../../services/shared/__fixtures__/catalog.js";
 import { CREATOR, DEPOSIT_TX, USER } from "../../services/shared/__fixtures__/deposit.js";
+import type { IntentRecord } from "../../services/shared/intent/records.js";
+import { INTENT_KEEP_MS, deadlineMs } from "../../services/shared/intent/state.js";
 import type { StoredRecord } from "../../services/shared/recordStore.js";
-import { type SwapRecord, swapRecords } from "../../services/swap/records.js";
-import { SWAP_KEEP_MS, deadlineMs } from "../../services/swap/status.js";
+import { swapRecords } from "../../services/swap/flow.js";
 
 export const NOW = Date.parse("2026-10-26T12:00:00Z");
 export const DEADLINE = String(NOW / 1000 + 15 * 60);
@@ -35,7 +36,7 @@ export const INTENT = {
 };
 
 /** A quote kept for the current caller, for as long as prepare keeps one. */
-export function cacheQuote(overrides: Partial<Omit<SwapRecord, keyof StoredRecord>> = {}): Promise<SwapRecord> {
+export function cacheQuote(overrides: Partial<Omit<IntentRecord, keyof StoredRecord>> = {}): Promise<IntentRecord> {
   const entry = {
     srcChainKey: ARBITRUM,
     dstChainKey: "sonic",
@@ -45,11 +46,11 @@ export function cacheQuote(overrides: Partial<Omit<SwapRecord, keyof StoredRecor
     minimumReceived: { amount: "4.941968", symbol: "USDC", chainName: "Sonic" },
     ...overrides,
   };
-  return swapRecords.put(entry, deadlineMs(entry) + SWAP_KEEP_MS);
+  return swapRecords.put(entry, deadlineMs(entry) + INTENT_KEEP_MS);
 }
 
 /** The current caller's quote, as track and cancel read it. */
-export async function cachedQuote(quoteId: string): Promise<SwapRecord> {
+export async function cachedQuote(quoteId: string): Promise<IntentRecord> {
   const quote = await swapRecords.get(quoteId);
   if (!quote || quote === "key_mismatch") throw new Error(`no quote ${quoteId} for this caller`);
   return quote;

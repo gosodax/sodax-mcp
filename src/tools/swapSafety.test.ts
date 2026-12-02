@@ -4,9 +4,9 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { catalogFetch } from "../services/shared/__fixtures__/catalog.js";
+import { clearSwapCatalogCache } from "../services/shared/intent/catalog.js";
 import { walletBalance } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
-import { clearSwapCatalogCache } from "../services/swap/catalog.js";
 import { callTool, swapClient } from "./__fixtures__/swapClient.js";
 
 vi.mock("../services/sodax.js", async importOriginal => {

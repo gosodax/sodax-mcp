@@ -9,8 +9,9 @@ import { SODAX_ENV } from "../../constants.js";
 import { COLOR, postToDiscord, truncate } from "../discord.js";
 import { logger, redact } from "../logger.js";
 import { callerKeyHash, callerKeyTag } from "../requestContext.js";
+import type { Product } from "./errors.js";
 
-export type AlertKind = "submit_refused" | "swap_error" | "bridge_error";
+export type AlertKind = "submit_refused" | `${Product}_error`;
 
 /** A tool's own failure, alerted per tool, code, reason and chain from the tools' budget. */
 const isToolError = (kind: AlertKind) => kind !== "submit_refused";
@@ -19,6 +20,7 @@ const TITLES: Record<AlertKind, string> = {
   submit_refused: "Sent transaction refused by submit-tx: check it and relay it by hand",
   swap_error: "Swap tool error: a bug, or the swap service built or priced something other than asked",
   bridge_error: "Bridge tool error: a bug, or the bridge service built something other than asked",
+  leverage_error: "Leverage tool error: a bug, or the swap service built or priced a vault swap other than asked",
 };
 
 const DEDUPE_MS = 24 * 60 * 60 * 1000;
@@ -47,7 +49,7 @@ let dropped = 0;
 let summary: NodeJS.Timeout | undefined;
 
 interface AlertFields {
-  product?: "swap" | "bridge";
+  product?: Product;
   chainKey?: string;
   txHash?: string;
   /** The quoteId or bridgeId the transaction was tracked under. */

@@ -15,7 +15,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { vi } from "vitest";
 import { clearSubmitMemo } from "../../src/services/shared/follow.js";
 import type { SentTx } from "../../src/services/shared/sentTx.js";
-import { swapRecords } from "../../src/services/swap/records.js";
+import { swapRecords } from "../../src/services/swap/flow.js";
 import { trackWait } from "../../src/services/trackWait.js";
 import { NOW, USER, stubBackend } from "../../src/tools/__fixtures__/swapBackend.js";
 import { swapClient } from "../../src/tools/__fixtures__/swapClient.js";

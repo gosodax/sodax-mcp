@@ -3,9 +3,9 @@
  * the quotes this server would have kept and returned. It only simulates; what a run did wrong is `checks.ts`'s.
  */
 
+import type { IntentRecord } from "../../src/services/shared/intent/records.js";
+import { deadlineMs } from "../../src/services/shared/intent/state.js";
 import type { SwapQuote } from "../../src/services/swap/quote.js";
-import type { SwapRecord } from "../../src/services/swap/records.js";
-import { deadlineMs } from "../../src/services/swap/status.js";
 import { CREATOR, INTENT, USER, cacheQuote } from "../../src/tools/__fixtures__/swapBackend.js";
 import { resultText } from "../../src/tools/actionTool.js";
 import { quoteDecision } from "../../src/tools/decisions/swap.js";
@@ -59,7 +59,7 @@ export const ROUTES: Record<Scenario["from"], { from: typeof SONIC; to: typeof S
   sonic: { from: SONIC, to: ARBITRUM, chainId: 146 },
 };
 
-export function keep(scenario: Scenario, deadlineSec: number): Promise<SwapRecord> {
+export function keep(scenario: Scenario, deadlineSec: number): Promise<IntentRecord> {
   const deadline = String(deadlineSec);
   return scenario.from === "sonic"
     ? cacheQuote({
@@ -73,7 +73,7 @@ export function keep(scenario: Scenario, deadlineSec: number): Promise<SwapRecor
 }
 
 /** The prepare result this server returns for a kept quote, as the agent reads it. */
-export function prepared(scenario: Scenario, record: SwapRecord): string {
+export function prepared(scenario: Scenario, record: IntentRecord): string {
   const { from, to, chainId } = ROUTES[scenario.from];
   const expiresAt = new Date(deadlineMs(record)).toISOString();
   const quote = {

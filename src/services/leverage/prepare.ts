@@ -1,0 +1,426 @@
+/**
+ * Quote a vault deposit or withdraw and, given the addresses, build what the wallet signs. Both are intents, as a swap
+ * is: a deposit swaps a token into the vault's shares, which the user's hub wallet receives; a withdraw swaps those
+ * shares out to a token on any chain, the wallet signing a message that has its hub wallet create the intent.
+ *
+ * Both run the swap's skeleton (`shared/intent/prepare.ts`): room in the store, the price, the build, the intent
+ * checked field by field, the steps, the record. Nothing here signs, holds funds or submits anything.
+ */
+
+import { HUB_CHAIN_KEY } from "@sodax/types";
+import type { PartnerFee } from "../partnerFee.js";
+import { checkPinnedConfig, isHubSource } from "../shared/chain.js";
+import { checkRecipient } from "../shared/destination.js";
+import { ActionError } from "../shared/errors.js";
+import { getSwapCatalog } from "../shared/intent/catalog.js";
+import {
+  type IntentSummary,
+  type Leg,
+  type PriceArgs,
+  type Priced,
+  type ReadyIntent,
+  checkIntent,
+  hubWalletOf,
+  keepIntent,
+  legOf,
+  priceIntent,
+} from "../shared/intent/prepare.js";
+import { zeroOutput } from "../shared/intent/pricing.js";
+import type { IntentOperation } from "../shared/intent/records.js";
+import { intentToken } from "../shared/intent/verify.js";
+import { ask, pickOr } from "../shared/recovery.js";
+import { resolveChain, toChain } from "../shared/resolver.js";
+import {
+  type AddressField,
+  addressesNeeded,
+  chainConfigOf,
+  checkSenderAddress,
+  resolveAddresses,
+  resolveSide,
+  sourceFor,
+} from "../shared/sides.js";
+import { formatUnits, parseUnits } from "../shared/units.js";
+import { usdValue } from "../shared/usd.js";
+import type { ChainInfo } from "../sodaxApi.js";
+import { checkLeverageOn } from "./families.js";
+import { LEVERAGE } from "./flow.js";
+import {
+  type DepositRequest,
+  buildDeposit,
+  buildDepositApprove,
+  buildWithdraw,
+  checkDepositAllowance,
+  getDepositQuote,
+  getWithdrawQuote,
+  previewWithdraw,
+} from "./leverageApi.js";
+import { positions, sharesHeld } from "./position.js";
+import { type Vault, resolveVault, tooLargeFor, vaultFacts } from "./vaults.js";
+
+export type Operation = IntentOperation;
+/** How a withdraw's amount is counted: in shares, in the vault's asset, or in USD. */
+export type WithdrawUnit = "shares" | "asset" | "usd";
+
+interface Common {
+  vault: string;
+  fromChain: string;
+  fromAddress?: string;
+  slippageBps?: number;
+  deadlineMinutes?: number;
+  /** `price` builds and holds nothing; `prepare` needs the addresses. */
+  mode: "price" | "prepare";
+}
+
+export interface DepositInput extends Common {
+  fromToken: string;
+  amount: string;
+}
+
+export interface WithdrawInput extends Common {
+  /** In `unit`, or `"max"` for every share the hub wallet holds. */
+  amount: string;
+  unit: WithdrawUnit;
+  toChain: string;
+  toToken: string;
+  toAddress?: string;
+}
+
+type Summary = IntentSummary & {
+  operation: Operation;
+  vault: { name: string; address: string; asset: string; netAprPercent: number | null };
+};
+
+export type LeverageQuote =
+  | (Summary & {
+      status: "price";
+      prepareNeeds: AddressField[];
+      /** The addresses given, which preparing takes again. */
+      fromAddress?: string;
+      toAddress?: string;
+    })
+  /** A deposit's `toAddress` is the user's hub wallet, where the shares go. */
+  | ReadyIntent<Summary>;
+
+const shareLeg = (vault: Vault, chain: ChainInfo): Leg => ({
+  chain,
+  symbol: vault.name,
+  address: vault.address,
+  decimals: vault.shareDecimals,
+  hubAsset: vault.address,
+});
+
+/**
+ * The shared price, with what a vault adds: no route is the vault's size, and its net APR, which the quote's question
+ * names when negative. A failed APR read leaves it out rather than failing the quote.
+ */
+async function price(
+  operation: Operation,
+  vault: Vault,
+  args: Omit<PriceArgs, "verb">,
+): Promise<{ priced: Priced; summary: Summary }> {
+  const [priced, netAprPercent] = await Promise.all([
+    priceIntent(LEVERAGE, {
+      ...args,
+      verb: operation,
+      quote: () =>
+        args.quote().catch(async (error: unknown) => {
+          throw await tooLargeFor(vault, error);
+        }),
+    }),
+    vaultFacts(vault)
+      .then(facts => facts.netAprPercent)
+      .catch(() => null),
+  ]);
+  const about = { name: vault.name, address: vault.address, asset: vault.asset.symbol, netAprPercent };
+  return { priced, summary: { ...priced.summary, operation, vault: about } };
+}
+
+// ── Deposit ─────────────────────────────────────────────────────────────
+
+/** A token on a chain into a vault: the shares go to the user's hub wallet, so the user names no recipient. */
+export async function quoteDeposit(input: DepositInput, partnerFee?: PartnerFee): Promise<LeverageQuote> {
+  const vault = resolveVault(input.vault);
+  const catalog = await getSwapCatalog();
+  const side = resolveSide(catalog, input.fromChain, input.fromToken, "from");
+  const source = sourceFor(catalog, side);
+  checkLeverageOn(source, "deposit");
+  const from = legOf(side);
+  const to = shareLeg(vault, toChain(HUB_CHAIN_KEY));
+  const amount = parseUnits(input.amount, from.decimals);
+  const fromAddress = input.fromAddress
+    ? checkSenderAddress(input.fromAddress, side.chain, source, "leverage")
+    : undefined;
+  const prepareNeeds: AddressField[] = fromAddress ? [] : ["fromAddress"];
+  if (input.mode === "prepare" && !fromAddress) throw addressesNeeded(prepareNeeds, side.chain, to.chain, "leverage");
+  const isReady = input.mode === "prepare" && fromAddress !== undefined;
+  if (isReady) await LEVERAGE.records.checkRoom();
+
+  const quoted = await price("deposit", vault, {
+    from,
+    to,
+    amount,
+    partnerFee,
+    quote: () =>
+      getDepositQuote({
+        vault: vault.address,
+        tokenSrc: from.address,
+        tokenSrcChainKey: side.chain.key,
+        amount,
+        partnerFee,
+      }),
+    ...(isReady && { prepare: { source, deadlineMinutes: input.deadlineMinutes } }),
+    slippageBps: input.slippageBps,
+  });
+  const { priced, summary } = quoted;
+  const { deadline } = priced;
+  if (!isReady || deadline === undefined) {
+    return { status: "price", ...summary, prepareNeeds, ...(fromAddress && { fromAddress }) };
+  }
+
+  checkPinnedConfig(side.chain.key, side.config, source);
+  const request: DepositRequest = {
+    vault: vault.address,
+    srcChainKey: side.chain.key,
+    srcAddress: fromAddress,
+    inputToken: from.address,
+    inputAmount: amount,
+    minOutputAmount: priced.minOutput,
+    deadline,
+    partnerFee,
+  };
+  // A native token needs no approval. The hub wallet, where the shares go, is the intent's creator and recipient.
+  const [built, approved, hubWallet] = await Promise.all([
+    buildDeposit(request),
+    side.token.isNative || checkDepositAllowance(request),
+    hubWalletOf(side.chain.key, fromAddress),
+  ]);
+  checkIntent(
+    {
+      inputAmount: amount - priced.fee,
+      minOutputAmount: priced.minOutput,
+      deadline,
+      srcChainKey: side.chain.key,
+      srcAddress: fromAddress,
+      dstChainKey: HUB_CHAIN_KEY,
+      dstAddress: hubWallet,
+      inputToken: intentToken(side.chain.key, side.token),
+      outputToken: vault.address,
+      ...(partnerFee && { partnerFee: { amount: priced.fee, address: partnerFee.address } }),
+      hubWallet,
+      createdBySigner: isHubSource(source),
+    },
+    built,
+  );
+  // The token leaves the wallet as a swap's does: the same steps, checked the same way, the last one a deposit.
+  const prepared = await source.adapter.prepareSwap(source, {
+    kind: "deposit",
+    request,
+    built,
+    approved,
+    symbol: from.symbol,
+    decimals: from.decimals,
+    buildApprove: () => buildDepositApprove(request),
+  });
+  const kept = await keepIntent(LEVERAGE, priced, {
+    deadline,
+    deadlineMinutes: input.deadlineMinutes,
+    source,
+    to,
+    fromAddress,
+    toAddress: hubWallet,
+    recipient: "not_needed",
+    built,
+    prepared,
+    mark: { operation: "deposit", vault: vault.address },
+  });
+  return { ...summary, ...kept };
+}
+
+// ── Withdraw ────────────────────────────────────────────────────────────
+
+const isMax = (amount: string) => amount.trim().toLowerCase() === "max";
+
+/** The shares an amount in `unit` names, at the vault's rate now. */
+async function sharesFor(vault: Vault, amount: string, unit: WithdrawUnit): Promise<bigint> {
+  if (unit === "shares") return parseUnits(amount, vault.shareDecimals);
+  if (unit === "asset") return previewWithdraw(vault.address, parseUnits(amount, vault.asset.decimals));
+  const dollars = parseUnits(amount, 2);
+  const perAsset = await usdValue(vault.asset.address, "1");
+  if (perAsset === null || perAsset <= 0) {
+    throw new ActionError("INVALID_AMOUNT", `There's no USD price for ${vault.asset.symbol} now to count the shares.`, {
+      explain: `Give the amount in shares or in ${vault.asset.symbol} instead.`,
+      details: { field: "unit" },
+      recovery: pickOr("unit", [
+        { label: "In shares", args: { unit: "shares" } },
+        { label: `In ${vault.asset.symbol}`, args: { unit: "asset" } },
+      ]),
+    });
+  }
+  const assets = (Number(dollars) / 100 / perAsset).toFixed(Math.min(vault.asset.decimals, 12));
+  return previewWithdraw(vault.address, parseUnits(assets, vault.asset.decimals));
+}
+
+/** No shares through this chain: where this address does hold them, as the choices, since only there can it withdraw. */
+async function noShares(vault: Vault, chain: ChainInfo, address: string): Promise<ActionError> {
+  const read = await positions(address, undefined, vault)
+    .then(({ rows }) => rows.filter(row => row.chain.key !== chain.key))
+    .catch(() => undefined);
+  const elsewhere = read ?? [];
+  const where =
+    read === undefined
+      ? "Where else this address holds them couldn't be read now: ask which chain it deposited from."
+      : elsewhere.length > 0
+        ? "error.details.heldOn lists where this address holds them."
+        : "This address holds none through any chain a deposit starts from.";
+  return new ActionError("NO_SHARES", `That address holds no ${vault.name} through ${chain.name}.`, {
+    explain: `Shares can only be withdrawn from the chain and address that deposited them. ${where}`,
+    details: {
+      field: "fromChain",
+      heldOn: elsewhere.map(row => ({ chain: row.chain.key, shares: row.shares })),
+    },
+    recovery:
+      read === undefined
+        ? ask("fromChain")
+        : elsewhere.length > 0
+          ? pickOr(
+              "fromChain",
+              elsewhere.map(row => ({
+                label: `${row.chain.name}: ${row.shares} ${vault.name}`,
+                args: { fromChain: row.chain.key },
+              })),
+            )
+          : { kind: "end" },
+  });
+}
+
+const moreThanHeld = (vault: Vault, held: bigint) => {
+  const shares = formatUnits(held, vault.shareDecimals);
+  return new ActionError("INVALID_AMOUNT", `That is more than the ${shares} ${vault.name} this address holds there.`, {
+    details: { field: "amount", held: shares },
+    recovery: pickOr("amount", [{ label: `All ${shares} ${vault.name}`, args: { amount: "max" } }]),
+  });
+};
+
+/**
+ * A vault's shares out to a token on a chain, signed on the chain and from the address that deposited them: their hub
+ * wallet holds the shares and creates the intent, so nothing leaves the user's wallet.
+ */
+export async function quoteWithdraw(input: WithdrawInput): Promise<LeverageQuote> {
+  const vault = resolveVault(input.vault);
+  const catalog = await getSwapCatalog();
+  const chain = resolveChain(catalog, input.fromChain, true, "fromChain");
+  const config = chainConfigOf(catalog, chain.key);
+  const source = sourceFor(catalog, { chain, config });
+  checkLeverageOn(source, "withdraw");
+  const side = resolveSide(catalog, input.toChain, input.toToken, "to");
+  const from = shareLeg(vault, chain);
+  const to = legOf(side);
+  const { fromAddress, toAddress, missing } = resolveAddresses(input, {
+    from: chain,
+    to: side,
+    source,
+    product: "leverage",
+  });
+  const max = isMax(input.amount);
+  // Every share held is a read of the hub wallet, which only the sender's address names.
+  const needed = input.mode === "prepare" ? missing : max && !fromAddress ? ["fromAddress" as const] : [];
+  if (needed.length > 0) throw addressesNeeded(needed, chain, side.chain, "leverage");
+  const isReady = input.mode === "prepare" && fromAddress !== undefined && toAddress !== undefined;
+  if (isReady) await LEVERAGE.records.checkRoom();
+
+  // Read together; holding none is the answer before any trouble counting the amount.
+  const [held, asked] = await Promise.allSettled([
+    fromAddress ? sharesHeld(chain, fromAddress, vault) : undefined,
+    max ? undefined : sharesFor(vault, input.amount, input.unit),
+  ]);
+  if (held.status === "rejected") throw held.reason;
+  const holding = held.value;
+  if (fromAddress && holding?.shares === 0n) throw await noShares(vault, chain, fromAddress);
+  if (asked.status === "rejected") throw asked.reason;
+  const shares = asked.value ?? holding?.shares ?? 0n;
+  if (shares === 0n) throw zeroOutput(false);
+  if (holding && shares > holding.shares) throw moreThanHeld(vault, holding.shares);
+
+  const quoted = await price("withdraw", vault, {
+    from,
+    to,
+    amount: shares,
+    quote: () =>
+      getWithdrawQuote({
+        vault: vault.address,
+        srcChainKey: chain.key,
+        tokenDst: to.address,
+        tokenDstChainKey: side.chain.key,
+        amount: shares,
+      }),
+    ...(isReady && { prepare: { source, deadlineMinutes: input.deadlineMinutes } }),
+    slippageBps: input.slippageBps,
+  });
+  const { priced, summary } = quoted;
+  const { deadline } = priced;
+  if (!isReady || !holding || deadline === undefined) {
+    const given = { ...(fromAddress && { fromAddress }), ...(input.toAddress && toAddress && { toAddress }) };
+    return { status: "price", ...summary, prepareNeeds: missing, ...given };
+  }
+  const { hubWallet } = holding;
+
+  checkPinnedConfig(chain.key, config, source);
+  const [recipient, built] = await Promise.all([
+    checkRecipient({
+      product: "leverage",
+      chainKey: side.chain.key,
+      chainType: side.config.type,
+      chainName: side.chain.name,
+      token: side.token,
+      address: toAddress,
+      amount: priced.quoted,
+    }),
+    buildWithdraw({
+      vault: vault.address,
+      srcChainKey: chain.key,
+      srcAddress: fromAddress,
+      dstChainKey: side.chain.key,
+      outputToken: to.address,
+      inputAmount: shares,
+      minOutputAmount: priced.minOutput,
+      recipient: toAddress,
+      deadline,
+    }),
+  ]);
+  checkIntent(
+    {
+      inputAmount: shares,
+      minOutputAmount: priced.minOutput,
+      deadline,
+      srcChainKey: HUB_CHAIN_KEY,
+      srcAddress: hubWallet,
+      dstChainKey: side.chain.key,
+      dstAddress: toAddress,
+      inputToken: vault.address,
+      outputToken: intentToken(side.chain.key, side.token),
+      hubWallet,
+      createdBySigner: false,
+    },
+    built,
+  );
+  // The checked payload is what the hub wallet runs: the message carries exactly it, and the API's own build of the
+  // same message must agree with it as far as the family can tell.
+  const step = await source.adapter.message(
+    source,
+    { kind: "withdraw", sender: fromAddress, hubWallet, payload: built.relayData.payload },
+    built.tx,
+  );
+  const kept = await keepIntent(LEVERAGE, priced, {
+    deadline,
+    deadlineMinutes: input.deadlineMinutes,
+    source,
+    to,
+    fromAddress,
+    toAddress,
+    recipient,
+    built,
+    prepared: { steps: [step] },
+    mark: { operation: "withdraw", vault: vault.address },
+  });
+  return { ...summary, ...kept };
+}
