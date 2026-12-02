@@ -109,6 +109,15 @@ describe.each(BACKENDS)("records in $kind", ({ kind, open }) => {
     expect(await notes.cancelSent(dropped, OTHER)).toMatchObject({ cancelTxHash: OTHER, cancelSentAt: NOW + 5_000 });
   });
 
+  it("replaces a sent cancel only while it is the one kept, keeping when it was first named", async () => {
+    const OTHER = `0x${"b".repeat(64)}`;
+    const kept = await notes.cancelSent(await put(), TX);
+    vi.setSystemTime(NOW + 5_000);
+    expect(await notes.cancelReplaced(kept, OTHER, `0x${"d".repeat(64)}`)).toMatchObject({ cancelTxHash: TX });
+    expect(await notes.cancelReplaced(kept, TX, OTHER)).toMatchObject({ cancelTxHash: OTHER, cancelSentAt: NOW });
+    expect(await asKey("sodax_a", () => notes.get(kept.id))).toMatchObject({ cancelTxHash: OTHER, cancelSentAt: NOW });
+  });
+
   it("sets when a sent cancel was taken once, and drops it with the cancel", async () => {
     const sent = await notes.cancelSent(await put(), TX);
     const taken = await notes.cancelTaken(sent);
@@ -166,6 +175,7 @@ describe("a full store", () => {
       get: async () => undefined,
       setOnce: async () => ({}),
       unsetIf: async () => {},
+      replaceIf: async () => ({}),
       count: async () => ({ kept: MAX_RECORDS, until: NOW + 90_000 }),
       countNow: () => ({ kept: MAX_RECORDS, until: NOW + 90_000 }),
       clear: async () => {},

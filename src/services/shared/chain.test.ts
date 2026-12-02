@@ -43,7 +43,8 @@ describe("sourceChainFor", () => {
     });
   });
 
-  // With no live chain config, there's no list to name or offer: the chain is asked for.
+  // With no live chain config, there's no list to name or offer: before a send the chain is asked for; after one the
+  // track tools take none to change, so the calls end.
   it.each([false, true])("refuses with no source to name (sent: %s)", sent => {
     const catalog = { ...fixtureCatalog(), chains: {} };
     let refusal: unknown;
@@ -56,7 +57,7 @@ describe("sourceChainFor", () => {
     expect(refusal).toMatchObject({
       code: "UNSUPPORTED_SOURCE",
       details: { field },
-      recovery: { kind: "ask", fields: [{ name: field }] },
+      recovery: sent ? { kind: "end" } : { kind: "ask", fields: [{ name: field }] },
     });
     expect((refusal as ActionError).explain).toBeUndefined();
   });

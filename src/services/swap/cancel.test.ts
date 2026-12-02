@@ -4,7 +4,7 @@ import { runWithRequestContext } from "../requestContext.js";
 import { ActionError } from "../shared/errors.js";
 import { clearSubmitMemo } from "../shared/follow.js";
 import { MemoryRecordBackend } from "../shared/recordStore.js";
-import { checkSent } from "../shared/sentTx.js";
+import { type SentTx, checkSent } from "../shared/sentTx.js";
 import { cancelPayload } from "../sodax.js";
 import { initSodax } from "../sodax.js";
 import { cancelSwap } from "./cancel.js";
@@ -270,6 +270,50 @@ describe("cancelSwap", () => {
       expect(relaySpokeTx).toHaveBeenCalledTimes(3);
       expect(buildCancel).not.toHaveBeenCalled();
     });
+  });
+
+  describe("another cancel named while one is kept", () => {
+    const TYPO = `0x${"e".repeat(64)}`;
+    const onChain = (answers: Record<string, SentTx>) =>
+      vi.mocked(checkSent).mockImplementation(async (_source, hash) => answers[hash] ?? "unseen");
+
+    it("takes the place of one not seen to land, once its own transaction shows it is this swap's cancel", async () => {
+      const { id } = await prepare();
+      onChain({ [CANCEL_TX]: "ok" });
+      await cancel(id, TYPO);
+      expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
+      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(FROM_SPOKE.intent.srcChain, CANCEL_TX, undefined);
+      expect(await cancel(id)).toMatchObject({ cancelTxHash: CANCEL_TX });
+      expect(relaySpokeTx).toHaveBeenCalledTimes(1);
+    });
+
+    it("never takes the place of the one kept while neither is seen to land", async () => {
+      const { id } = await prepare();
+      onChain({});
+      await cancel(id, TYPO);
+      expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling", cancelTxHash: TYPO });
+      expect(relaySpokeTx).not.toHaveBeenCalled();
+    });
+
+    it("is taken in the place of one that shows it isn't this swap's cancel, and no other cancel is built", async () => {
+      const { id } = await prepare();
+      onChain({ [TYPO]: "unseen" });
+      await cancel(id, TYPO);
+      onChain({ [TYPO]: "reverted", [CANCEL_TX]: "ok" });
+      expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
+      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(FROM_SPOKE.intent.srcChain, CANCEL_TX, undefined);
+      expect(buildCancel).not.toHaveBeenCalled();
+    });
+  });
+
+  it("keeps no cancel on a quote whose swap the hash shows is another's", async () => {
+    const { id } = await prepare(FROM_HUB);
+    vi.mocked(getSubmitTxStatus).mockResolvedValue({
+      status: "failed",
+      result: { dstIntentTxHash: HUB_TX, intent_hash: `0x${"e".repeat(64)}` },
+    });
+    await expect(cancel(id, CANCEL_TX)).rejects.toMatchObject({ details: { field: "txHash", reason: "other" } });
+    expect(await asKey("sodax_a", () => swapRecords.get(id))).not.toHaveProperty("cancelTxHash");
   });
 
   describe("a failure that would be retried", () => {

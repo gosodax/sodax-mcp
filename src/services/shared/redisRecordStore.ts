@@ -11,6 +11,15 @@ import { FACT_NAMES, type FactFields, type RecordBackend, type RecordFacts } fro
 // expiry by the caller's clock.
 const EXPIRY_SLACK_MS = 60 * 1000;
 
+// ARGV: prefix, clock, id, the fact, the value it must hold, then the facts to set, as name and value. Returns the hash.
+const REPLACE_IF = `
+local key = ARGV[1] .. 'r:' .. ARGV[3]
+if redis.call('HGET', key, ARGV[4]) == ARGV[5] then
+  for i = 6, #ARGV, 2 do redis.call('HSET', key, ARGV[i], ARGV[i + 1]) end
+end
+return redis.call('HGETALL', key)
+`;
+
 // ARGV: prefix, clock, id, the fact, the value it must hold, then the facts to clear.
 const UNSET_IF = `
 local key = ARGV[1] .. 'r:' .. ARGV[3]
@@ -74,6 +83,19 @@ export class RedisRecordBackend extends RedisStore implements RecordBackend {
 
   async unsetIf(id: string, fact: keyof RecordFacts, value: string, facts: (keyof RecordFacts)[]): Promise<void> {
     await this.run(UNSET_IF, Date.now(), [id, fact, value, ...facts]);
+  }
+
+  async replaceIf(
+    id: string,
+    fact: keyof RecordFacts,
+    value: string,
+    facts: FactFields,
+    now: number,
+  ): Promise<FactFields> {
+    const pairs = Object.entries(facts).flatMap(([name, text]) => (text === undefined ? [] : [name, text]));
+    const flat = (await this.run(REPLACE_IF, now, [id, fact, value, ...pairs])) as string[];
+    const hash = Object.fromEntries(flat.flatMap((entry, i) => (i % 2 === 0 ? [[entry, flat[i + 1]]] : [])));
+    return hash.data && Number(hash.expiresAt) > now ? factsOf(hash) : {};
   }
 
   async count(now: number): Promise<{ kept: number; until: number }> {

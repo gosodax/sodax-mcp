@@ -39,7 +39,7 @@ export type FactFields = Partial<Record<keyof RecordFacts, string>>;
 /**
  * Where records are kept. A method that weighs expiry takes the caller's clock. `put` stores one record unless the
  * store is full; `setOnce` sets each fact that isn't set yet and returns all of them as they stand; `unsetIf` clears
- * `facts` while `fact` still holds `value`, in one step.
+ * `facts` while `fact` still holds `value`, and `replaceIf` sets them, each in one step.
  */
 export interface RecordBackend {
   readonly kind: "memory" | "redis";
@@ -48,6 +48,7 @@ export interface RecordBackend {
   get(id: string, now: number): Promise<{ data: string; facts: FactFields } | undefined>;
   setOnce(id: string, facts: FactFields, now: number, expiresAt: number): Promise<FactFields>;
   unsetIf(id: string, fact: keyof RecordFacts, value: string, facts: (keyof RecordFacts)[]): Promise<void>;
+  replaceIf(id: string, fact: keyof RecordFacts, value: string, facts: FactFields, now: number): Promise<FactFields>;
   /** The records kept now, and when the last of them expires (epoch ms, 0 with none). */
   count(now: number): Promise<{ kept: number; until: number }>;
   /** `count` without a call, for the heartbeat: memory's now, Redis's as the last read found it. */
@@ -84,6 +85,19 @@ export class MemoryRecordBackend implements RecordBackend {
     const record = this.records.get(id);
     if (record?.facts[fact] !== value) return;
     for (const name of facts) delete record.facts[name];
+  }
+
+  async replaceIf(
+    id: string,
+    fact: keyof RecordFacts,
+    value: string,
+    facts: FactFields,
+    now: number,
+  ): Promise<FactFields> {
+    const record = this.live(id, now);
+    if (!record) return {};
+    if (record.facts[fact] === value) record.facts = { ...record.facts, ...facts };
+    return { ...record.facts };
   }
 
   async count(now: number): Promise<{ kept: number; until: number }> {
@@ -197,6 +211,16 @@ export class Records<T extends StoredRecord> {
   async cancelTaken(record: T): Promise<T> {
     if (record.cancelTakenAt !== undefined) return record;
     return this.withFacts(record, { cancelTakenAt: String(Date.now()) });
+  }
+
+  /**
+   * Puts `to` in place of the sent cancel `from`, if `from` is still the one kept: only for a cancel its own transaction
+   * shows is this swap's, over one not seen to land. Its wait still runs from the first one named.
+   */
+  async cancelReplaced(record: T, from: string, to: string): Promise<T> {
+    const now = Date.now();
+    const stored = await this.backend.replaceIf(record.id, "cancelTxHash", from, { cancelTxHash: to }, now);
+    return { ...record, ...toFacts(stored) };
   }
 
   /** Drops a sent cancel its own transaction shows isn't one, if it is still the one kept: another may be built. */

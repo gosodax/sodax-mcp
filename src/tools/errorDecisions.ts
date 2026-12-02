@@ -30,9 +30,9 @@ const TRACK = "sodax_swap_submit_and_track";
 const CANCEL = "sodax_swap_cancel";
 const BALANCE = "sodax_get_balance";
 
-// What a failure that names no wait, or no usable one, is retried after.
+// What a failure that names no wait is retried after, and the longest wait one may name (as a Retry-After is read).
 export const DEFAULT_RETRY_AFTER_SEC = 30;
-const MAX_RETRY_AFTER_SEC = 600;
+const MAX_RETRY_AFTER_SEC = 3600;
 
 /** The input a tool this connection serves takes, by its name: `undefined` for one it doesn't serve. */
 export type ToolInputs = (tool: string) => z.ZodObject<z.ZodRawShape> | undefined;
@@ -108,7 +108,8 @@ const changed = (args: Record<string, unknown>, { set = {}, omit = [] }: CallCha
 
 function retryAfterSec(failure: ActionError): number {
   const named = Number(failure.details?.retryAfterSec);
-  return Number.isFinite(named) && named >= 1 && named <= MAX_RETRY_AFTER_SEC ? named : DEFAULT_RETRY_AFTER_SEC;
+  if (!Number.isFinite(named)) return DEFAULT_RETRY_AFTER_SEC;
+  return Math.min(Math.max(Math.ceil(named), 1), MAX_RETRY_AFTER_SEC);
 }
 
 function resolve(failure: ActionError, context: FailureContext, product: Product): Resolved {
@@ -207,10 +208,10 @@ const unavailable = (failure: ActionError, what: Product) =>
     ? "tell the user that chain can't be read right now (error.message names it) and to try again later."
     : `tell the user the SODAX ${what} service is unavailable right now and to try again later.`;
 
-/** A change to a call, in words. */
+/** A change to a call, in words: "with deadlineMinutes set to 15", "without cancelTxHash". */
 const changeText = ({ set = {}, omit = [] }: CallChange) =>
   [
-    ...Object.entries(set).map(([name, value]) => `${name} set to ${value}`),
+    ...Object.entries(set).map(([name, value]) => `with ${name} set to ${value}`),
     ...omit.map(name => `without ${name}`),
   ].join(" and ");
 
@@ -257,7 +258,7 @@ function render(
       );
     case "call":
       return ongoing(
-        `${facts} Call ${tool} again with ${changeText(resolved.change)}.${noResend}`,
+        `${facts} Call ${tool} again ${changeText(resolved.change)}.${noResend}`,
         callTool(resolved.call.tool, resolved.call.args),
       );
     case "balance":

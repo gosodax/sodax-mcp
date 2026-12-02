@@ -103,7 +103,11 @@ export interface IntentRequest {
 export async function getQuote(request: QuoteRequest): Promise<{ amount: bigint; quotedAt: string }> {
   const { amount, partnerFee, ...rest } = request;
   const body = { ...rest, amount: amount.toString(), quoteType: "exact_input", ...wirePartnerFee(partnerFee) };
-  const { quotedAmount } = await call(z.object({ quotedAmount: z.string().regex(UINT) }), "/quote", body);
+  const { quotedAmount } = await call(z.object({ quotedAmount: z.string().regex(UINT) }), "/quote", body).catch(
+    error => {
+      throw askingAgain(error);
+    },
+  );
   return { amount: BigInt(quotedAmount), quotedAt: new Date().toISOString() };
 }
 
@@ -133,12 +137,28 @@ export function leavesTimeToSend(deadline: string): boolean {
   return Number(deadline) - Math.floor(Date.now() / 1000) >= MIN_TIME_TO_SEND_SEC;
 }
 
+// Refusals another amount or token may get past, where a swap is about to be prepared: never after a send.
+const ASK_AGAIN: Partial<Record<string, Recovery>> = {
+  no_route: ask("amount", { name: "toToken", optional: true }),
+  no_liquidity: ask("amount", { name: "toToken", optional: true }),
+  amount_too_large: ask("amount", { name: "toToken", optional: true }),
+};
+
+/** A quote's or a build's refusal, with what to ask the user for where another amount or token may pass. */
+function askingAgain(error: unknown): unknown {
+  if (!(error instanceof ActionError) || error.recovery) return error;
+  const recovery = error.code === "AMOUNT_TOO_LOW" ? ask("amount") : ASK_AGAIN[String(error.details?.reason)];
+  if (!recovery) return error;
+  const { code, message, explain, details, retryable } = error;
+  return new ActionError(code, message, { explain, details, retryable, recovery });
+}
+
 /** An /intents-family call. One that can't build from this wallet points at the read of its balance. */
 async function intentCall<T>(schema: z.ZodType<T>, path: string, request: IntentRequest): Promise<T> {
   try {
     return await call(schema, path, intentBody(request));
   } catch (error) {
-    if (!(error instanceof ActionError) || error.details?.reason !== "wallet_cannot_build") throw error;
+    if (!(error instanceof ActionError) || error.details?.reason !== "wallet_cannot_build") throw askingAgain(error);
     const balance = { chain: request.srcChainKey, address: request.srcAddress, token: request.inputToken };
     const { code, message, explain, details, retryable } = error;
     throw new ActionError(code, message, {
@@ -292,7 +312,6 @@ interface Refusal {
   explain?: string;
   /** Which of SWAP_REJECTED's refusals, for the agent and the logs. */
   reason?: "no_route" | "no_liquidity" | "amount_too_large" | "wallet_cannot_build";
-  recovery?: Recovery;
 }
 
 /** A refusal a smaller amount or another token may get past. */
@@ -301,7 +320,6 @@ const tryOther = (message: string, reason: NonNullable<Refusal["reason"]>): Refu
   message,
   explain: "A smaller amount or another token may get past it.",
   reason,
-  recovery: ask("amount", { name: "toToken", optional: true }),
 });
 const NO_ROUTE = tryOther("No route was found for this pair at this amount.", "no_route");
 const NO_LIQUIDITY = tryOther("There isn't enough liquidity for this pair at this amount.", "no_liquidity");
@@ -316,14 +334,7 @@ const REFUSALS = new Map<number | string, Refusal>([
   // Also the SDK's QUOTE_NOT_FOUND, but only the solver's execute returns that, and nothing here calls it.
   [-8, NO_LIQUIDITY],
   [-14, tryOther("The amount is too large for the swap service to quote.", "amount_too_large")],
-  [
-    -23,
-    {
-      code: "AMOUNT_TOO_LOW",
-      message: "The amount is too small for the swap service to quote.",
-      recovery: ask("amount"),
-    },
-  ],
+  [-23, { code: "AMOUNT_TOO_LOW", message: "The amount is too small for the swap service to quote." }],
   // `/intents` couldn't build the source tx for this wallet: on Sui too little of the coin, on Stellar or Injective no
   // account yet (live answers, 2026-11-19). sodax_get_balance says which.
   [
@@ -382,8 +393,8 @@ function toActionError(error: unknown, route: string): ActionError {
   if (status === 400 || status === 422) {
     const refusal = code === undefined ? undefined : REFUSALS.get(code);
     if (refusal) {
-      const { code: refused, message, explain, reason, recovery } = refusal;
-      return new ActionError(refused, message, { explain, recovery, ...(reason && { details: { reason } }) });
+      const { code: refused, message, explain, reason } = refusal;
+      return new ActionError(refused, message, { explain, ...(reason && { details: { reason } }) });
     }
     return new ActionError("SWAP_REJECTED", "The swap service refused this swap.", { details: { reason: "rejected" } });
   }

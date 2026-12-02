@@ -63,7 +63,8 @@ function unsupportedSource(
       explain: sent ? `A ${product} here was sent from one of ${names}.` : `A ${product} can start only from ${names}.`,
     }),
     details: { field, ...(sources.length > 0 && { sourceChains: sources }) },
-    recovery: pickOr(field, chainOptions(sources, field)),
+    // Before a send, another chain to start from; after one, the track tools take no chain to change.
+    recovery: sent ? { kind: "end" } : pickOr(field, chainOptions(sources, field)),
   });
 }
 

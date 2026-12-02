@@ -228,6 +228,9 @@ describe("errorDecision", () => {
       nextAction: { type: "call_tool", tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: QUOTE_ID } },
     });
     expect(decision.nextAction).not.toHaveProperty("args.cancelTxHash");
+    expect(decision.nextStep).toBe(
+      "That cancel failed on Arbitrum. Call sodax_swap_cancel again without cancelTxHash. The user must not send the swap again.",
+    );
     // The swap itself was sent: that stands.
     expect(decision.nextStep).toContain("must not send the swap again");
   });
@@ -347,6 +350,14 @@ describe("errorDecision", () => {
     expect(short.nextStep).toBe(
       "That deadline leaves too little time to send the swap. Call sodax_swap_prepare again with deadlineMinutes set to 15.",
     );
+  });
+
+  it("waits as long as a failure names, up to an hour, and the default when it names none", () => {
+    const waited = (retryAfterSec?: unknown) =>
+      failing(new ActionError("RATE_LIMITED", "Busy.", { details: { retryAfterSec } }), "sodax_swap_price").nextAction;
+    expect(waited(900)).toMatchObject({ type: "call_tool", afterSec: 900 });
+    expect(waited(7200)).toMatchObject({ afterSec: 3600 });
+    expect(waited(undefined)).toMatchObject({ afterSec: 30 });
   });
 
   it.each<[string, Recovery | undefined, NextAction["type"]]>([
