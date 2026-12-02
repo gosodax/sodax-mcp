@@ -183,20 +183,35 @@ describe("cancelSwap", () => {
       expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
     });
 
-    it("asks for the cancel's hash again once its node hasn't known it for two minutes", async () => {
-      // From Sonic, so the cancel built again needs no swap service.
+    it("keeps a cancel its node still doesn't know two minutes on, and hands it to a person at the cancel's wait", async () => {
       const { id } = await prepare(FROM_HUB);
       vi.mocked(checkSent).mockResolvedValue("unseen");
       expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling" });
+      // A node that doesn't see it doesn't prove it won't land: no other cancel is offered.
       vi.setSystemTime(NOW + 2 * 60_000);
-      await expect(cancel(id, CANCEL_TX)).rejects.toMatchObject({
-        code: "INVALID_TX_HASH",
-        details: { field: "cancelTxHash", reason: "unseen" },
-      });
-      expect(relaySpokeTx).not.toHaveBeenCalled();
-      // It was dropped: a hash that never lands doesn't stand in the way of a cancel.
-      expect(await cancel(id)).toMatchObject({ status: "ready" });
+      expect(await cancel(id)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
+      vi.setSystemTime(NOW + CANCEL_WAIT_MS);
+      expect(await cancel(id)).toMatchObject({ status: "cancel_unconfirmed", cancelTxHash: CANCEL_TX });
+      expect(buildCancel).not.toHaveBeenCalled();
     });
+
+    it.each<[string, () => void]>([
+      [
+        "the swap service",
+        () => vi.mocked(getSubmitTxStatus).mockRejectedValueOnce(new ActionError("UPSTREAM_UNAVAILABLE", "504")),
+      ],
+      ["the chain", () => vi.mocked(checkSent).mockRejectedValueOnce(new ActionError("CHAIN_UNAVAILABLE", "rpc"))],
+    ])(
+      "keeps the cancel named when %s fails on that first call, and follows it on a call without it",
+      async (_name, fail) => {
+        const { id } = await prepare();
+        fail();
+        await expect(cancel(id, CANCEL_TX)).rejects.toMatchObject({ retryable: true });
+        expect(await cancel(id)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
+        expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(FROM_SPOKE.intent.srcChain, CANCEL_TX, undefined);
+        expect(buildCancel).not.toHaveBeenCalled();
+      },
+    );
 
     it.each(["not_mined", "unseen"] as const)(
       "keeps a cancel that is %s, so a call without its hash follows it and builds no other",
