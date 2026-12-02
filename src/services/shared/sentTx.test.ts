@@ -1,5 +1,8 @@
+import { IntentCreatedEventAbi, IntentsAbi } from "@sodax/sdk";
+import { decodeAbiParameters, getAbiItem, parseAbiParameters, toEventSelector } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type EvmReceipt, getEvmReceipt, initSodax, isTxKnown } from "../sodax.js";
+import { DEPOSIT_RECEIPT, DEPOSIT_TX } from "./__fixtures__/deposit.js";
 import { toChain } from "./resolver.js";
 import { INTENT_CANCELLED_TOPIC, INTENT_CREATED_TOPIC, MESSAGE_TOPIC, checkSent } from "./sentTx.js";
 import { pinnedSourceOf } from "./sources/index.js";
@@ -36,6 +39,26 @@ const mined = (logs: [string, string][], reverted = false) =>
 beforeEach(() => {
   vi.mocked(getEvmReceipt).mockResolvedValue(null);
   vi.mocked(isTxKnown).mockResolvedValue(false);
+});
+
+describe("the events checkSent goes by", () => {
+  it("are the SDK's own: its intents contract's, and a connection's Message", () => {
+    expect(INTENT_CREATED_TOPIC).toBe(toEventSelector(IntentCreatedEventAbi));
+    expect(INTENT_CANCELLED_TOPIC).toBe(toEventSelector(getAbiItem({ abi: IntentsAbi, name: "IntentCancelled" })));
+    // The SDK's connection ABI has no events: the signature, and the recorded deposit's own log.
+    expect(MESSAGE_TOPIC).toBe(toEventSelector("Message(uint256,bytes,uint256,uint256,bytes,bytes)"));
+    expect(DEPOSIT_RECEIPT.logs[0].topics[0]).toBe(MESSAGE_TOPIC);
+  });
+
+  it("finds a real deposit's relay payload in its own Message, and no other payload", async () => {
+    const [, , , , , payload] = decodeAbiParameters(
+      parseAbiParameters("uint256, bytes, uint256, uint256, bytes, bytes"),
+      DEPOSIT_RECEIPT.logs[0].data as `0x${string}`,
+    );
+    vi.mocked(getEvmReceipt).mockResolvedValue(DEPOSIT_RECEIPT);
+    expect(await checkSent(ARBITRUM, DEPOSIT_TX, "swap", payload)).toBe("ok");
+    expect(await checkSent(ARBITRUM, DEPOSIT_TX, "swap", `0x${"ab".repeat(64)}`)).toBe("other");
+  });
 });
 
 describe("checkSent", () => {
