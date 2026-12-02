@@ -1,15 +1,22 @@
 /**
  * Records in Redis (`REDIS_URL`), so a restart or a second server keeps them. Each record is a hash that expires by
- * itself; a sorted set of ids by expiry counts them. Plain commands in transactions, no scripts: nothing here needs
- * two servers to agree on more than "set once".
+ * itself; a sorted set of ids by expiry counts them. Plain commands in transactions, and one script to clear a sent
+ * cancel only while it is still the one kept.
  */
 
 import { type RedisClient, RedisStore, connectRedisStore } from "../redisStore.js";
-import { FACT_NAMES, type FactFields, type RecordBackend } from "./recordStore.js";
+import { FACT_NAMES, type FactFields, type RecordBackend, type RecordFacts } from "./recordStore.js";
 
 // A hash outlives its record by this much, so a Redis clock behind this server's never drops one early; `get` weighs
 // expiry by the caller's clock.
 const EXPIRY_SLACK_MS = 60 * 1000;
+
+// ARGV: prefix, clock, id, the fact, the value it must hold, then the facts to clear.
+const UNSET_IF = `
+local key = ARGV[1] .. 'r:' .. ARGV[3]
+if redis.call('HGET', key, ARGV[4]) ~= ARGV[5] then return 0 end
+return redis.call('HDEL', key, unpack(ARGV, 6))
+`;
 
 const factsOf = (hash: Record<string, string>): FactFields =>
   Object.fromEntries(FACT_NAMES.flatMap(field => (hash[field] ? [[field, hash[field]]] : [])));
@@ -63,6 +70,10 @@ export class RedisRecordBackend extends RedisStore implements RecordBackend {
     const replies = await this.call(() => multi.exec());
     const hash = replies.at(-1) as unknown as Record<string, string> | undefined;
     return hash?.data ? factsOf(hash) : {};
+  }
+
+  async unsetIf(id: string, fact: keyof RecordFacts, value: string, facts: (keyof RecordFacts)[]): Promise<void> {
+    await this.run(UNSET_IF, Date.now(), [id, fact, value, ...facts]);
   }
 
   async count(now: number): Promise<{ kept: number; until: number }> {

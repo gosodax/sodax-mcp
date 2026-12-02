@@ -417,6 +417,20 @@ describe("errorDecision", () => {
     });
   });
 
+  it("ends a failure that may pass once this server has retried it long enough, before and after a send", () => {
+    const down = new ActionError("UPSTREAM_UNAVAILABLE", "Down.");
+    const prepare = (failingForMs: number) =>
+      errorDecision(down, { tool: "sodax_swap_prepare", args: {}, failingForMs });
+    expect(prepare(3 * 60_000 - 1)).toMatchObject({ terminal: false, nextAction: { type: "call_tool" } });
+    expect(prepare(3 * 60_000)).toMatchObject({ terminal: true, nextAction: { type: "done" } });
+    const track = (failingForMs: number) =>
+      errorDecision(down, { tool: "sodax_swap_submit_and_track", args: {}, failingForMs });
+    expect(track(3 * 60_000)).toMatchObject({ terminal: false });
+    const ended = track(30 * 60_000);
+    expect(ended).toMatchObject({ terminal: true, outcome: "unknown", nextAction: { type: "done" } });
+    expect(ended.nextStep).toContain("must not send it again");
+  });
+
   it("ends a generic rejection before a send with a sentence that doesn't ask to try again", () => {
     const decision = errorDecision(new ActionError("SWAP_REJECTED", "No."), { tool: "sodax_swap_prepare", args: {} });
     expect(decision).toMatchObject({ terminal: true, nextAction: { type: "done" } });

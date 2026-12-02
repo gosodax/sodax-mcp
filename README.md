@@ -166,14 +166,16 @@ every transaction; the server never signs.
    a swap still waiting 30 minutes past its deadline is `needs_support`. A deposit the swap service refuses past its
    deadline is relayed to the hub once, where the expired intent it creates is refunded (`failed`, `returning`); from
    Sonic the intent is on the hub already and is refunded without a relay. To another chain than Sonic, a filled
-   swap's arrival is confirmed through the swap service's relay packet for the fill; until then it is `final_hop`.
+   swap's arrival is confirmed through the swap service's relay packet for the fill; until then it is `final_hop`. To
+   Bitcoin or Injective it stays `final_hop`: the relay calls a packet there executed once it sent the transaction.
 5. To cancel a submitted swap that hasn't been filled, `sodax_swap_cancel` with the same `txHash` and `quoteId`
    returns the cancel transaction for the wallet to send, built from the quote's own intent and checked before anyone
    signs it; then call it again with `cancelTxHash`. From a spoke the server hands the sent cancel to the relay; from
    Sonic it runs on the hub and needs none. The answer is then the swap service's: `cancelled` once it shows the swap
    cancelled, `cancelling` until then, and `cancel_unconfirmed` ten minutes on, when `sodax_get_balance` on the
-   source address shows whether the funds came back. One cancel is taken per swap: once its hash was given, no other
-   is built. A cancel sent from an EVM chain must carry this swap's cancel (its call in the spoke's message, the
+   source address shows whether the funds came back. One cancel is taken per swap: once its hash was given (kept on
+   the quote before it is mined, and handed to the relay again if the relay didn't take it), no other is built, even
+   by a call without it. A cancel sent from an EVM chain must carry this swap's cancel (its call in the spoke's message, the
    intent's hash on Sonic); the swap's own transaction is refused as its cancel. `not_cancellable` says why there is
    nothing to cancel (`not_submitted`, `not_on_hub_yet`, `solved`, `cancelled`, `refunding`, or `too_late`: 30
    minutes past the deadline, when this server stops following the swap).

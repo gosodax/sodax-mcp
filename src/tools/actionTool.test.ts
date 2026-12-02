@@ -9,7 +9,7 @@ import { logger } from "../services/logger.js";
 import { runWithRequestContext } from "../services/requestContext.js";
 import { clearAlerts } from "../services/shared/alerts.js";
 import { ActionError } from "../services/shared/errors.js";
-import { registerActionTool } from "./actionTool.js";
+import { clearFailingSince, registerActionTool } from "./actionTool.js";
 import { type Decision, done } from "./nextAction.js";
 
 /**
@@ -53,6 +53,7 @@ let errors: MockInstance<(fields: Record<string, unknown>, msg?: string) => void
 
 beforeEach(() => {
   clearAlerts();
+  clearFailingSince();
   errors = vi.spyOn(logger, "error").mockImplementation(() => undefined);
 });
 
@@ -191,6 +192,24 @@ describe("registerActionTool", () => {
       nextAction: { type: "call_tool", tool: "sodax_swap_price", args: { value: "x" }, afterSec: 30 },
       terminal: false,
     });
+  });
+
+  it("ends a call that keeps failing past its bound, by this server's clock, and starts over after a success", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const down = () => callFailingTool(new ActionError("UPSTREAM_UNAVAILABLE", "Down."));
+      expect((await down()).structuredContent).toMatchObject({ terminal: false, nextAction: { type: "call_tool" } });
+      vi.setSystemTime(Date.now() + 3 * 60_000);
+      const over = (await down()).structuredContent as Decision;
+      expect(over).toMatchObject({ terminal: true, nextAction: { type: "done" } });
+      expect(over.nextStep).toBe(
+        "This call has kept failing for 3 minutes, so stop calling: tell the user the SODAX swap service is unavailable right now.",
+      );
+      await callTool("x", async () => DONE);
+      expect((await down()).structuredContent).toMatchObject({ terminal: false, nextAction: { type: "call_tool" } });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("turns anything else into INTERNAL without leaking its message", async () => {

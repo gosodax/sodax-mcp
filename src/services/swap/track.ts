@@ -9,7 +9,7 @@ import { sourceTxHash } from "../shared/chain.js";
 import { type Followed, type Sent, follow, followWaiting, once } from "../shared/follow.js";
 import { toChain } from "../shared/resolver.js";
 import type { Source } from "../shared/sources/types.js";
-import { type FollowState, RETRY_AFTER_SEC } from "../shared/states.js";
+import { type FollowState, RETRY_AFTER_SEC, executedOnSend } from "../shared/states.js";
 import { intentChainId, intentHash } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { type SwapRecord, sourceOf, swapRecord, swapRecords } from "./records.js";
@@ -79,9 +79,11 @@ const SWAP: Followed<SwapRecord, SubmitTxStatus> = {
 /**
  * A filled swap to another chain than the hub: whether the relay has delivered it there, asked of the swap service.
  * Anything but a delivered packet to that chain leaves it on its way, to be asked again while the swap is followed.
+ * Where a delivered packet only says the relay sent the transaction, there is nothing to ask.
  */
 async function arrival(record: SwapRecord, state: FollowState, now: number): Promise<FollowState> {
   if (state.status !== "delivered" || state.arrival === "confirmed" || !state.fillTxHash) return state;
+  if (executedOnSend(record.dstChainKey)) return state;
   const packet = await getSolvedPacket(state.fillTxHash).catch(() => undefined);
   if (packet && String(packet.dstChainId) === intentChainId(record.dstChainKey)) {
     return { ...state, arrival: "confirmed", dstTxHash: packet.dstTxHash };

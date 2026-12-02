@@ -3,8 +3,17 @@
  * and the backend's row alone (`swap/status.ts`, `bridge/status.ts`): nothing here is remembered between calls.
  */
 
+import { isBitcoinChainKey, isInjectiveChainKey } from "@sodax/types";
+
 /** Whether the tokens are known to be at the recipient, or only on their way from the hub. */
 export type Arrival = "confirmed" | "final_hop";
+
+/**
+ * On Bitcoin and Injective the relay calls a packet executed once it sent the transaction, before that chain ran it:
+ * a delivery there is never `confirmed`.
+ */
+export const executedOnSend = (chainKey: string) =>
+  isBitcoinChainKey(chainKey as never) || isInjectiveChainKey(chainKey as never);
 
 export type NeedsSupport =
   /** The backend failed it and nothing here says the funds are on their way back. */

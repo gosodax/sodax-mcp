@@ -77,12 +77,15 @@ const beforeSendAdvice = (tool: string, failure: ActionError, seconds: number, w
   if (!hasDefaultNextStep(failure)) {
     return `${nextStepOf(failure, what)} To retry, call ${tool} again in ${seconds} seconds with the same arguments.`;
   }
-  const unavailable =
-    failure.code === "CHAIN_UNAVAILABLE"
-      ? "that chain can't be read right now (error.message names it) and to try again later"
-      : `the SODAX ${what} service is unavailable right now`;
+  return `Call ${tool} again in ${seconds} seconds with the same arguments. If it keeps failing, stop: ${unavailable(failure, what)}`;
+};
+
+/** What the user is told of a failure that keeps coming before anything was sent. */
+const unavailable = (failure: ActionError, what: "swap" | "bridge") => {
   const help = failure.code === "INTERNAL" ? ` ${helpFor(what)}` : "";
-  return `Call ${tool} again in ${seconds} seconds with the same arguments. If it keeps failing, stop: tell the user ${unavailable}.${help}`;
+  return failure.code === "CHAIN_UNAVAILABLE"
+    ? `tell the user that chain can't be read right now (error.message names it) and to try again later.${help}`
+    : `tell the user the SODAX ${what} service is unavailable right now.${help}`;
 };
 
 // A swap deposits the token the user sends into its hub vault and withdraws the one they receive.
@@ -444,12 +447,20 @@ export function cancelDecision(result: CancelResult): Decision {
 export interface FailureContext {
   tool: ActionToolName;
   args: Record<string, unknown>;
+  /** How long the same call has kept failing in a way that is retried (ms, this server's clock): 0 the first time. */
+  failingForMs?: number;
 }
+
+/**
+ * How long a failing call is retried before it ends: a few minutes before anything was sent, and the grace a sent
+ * swap is followed for after. A track or a cancel ends sooner by its record's own wait (`follow.ts`, `cancel.ts`).
+ */
+export const RETRY_FOR_MS = { beforeSend: 3 * 60 * 1000, afterSend: 30 * 60 * 1000 } as const;
 
 /** Track and cancel are called once the user's wallet sent something. */
 const AFTER_SEND: readonly ActionToolName[] = [TRACK, CANCEL, "sodax_bridge_submit_and_track"];
 
-export function errorDecision(failure: ActionError, { tool, args }: FailureContext): Decision {
+export function errorDecision(failure: ActionError, { tool, args, failingForMs = 0 }: FailureContext): Decision {
   const sent = AFTER_SEND.includes(tool);
   const seconds = Number(failure.details?.retryAfterSec ?? DEFAULT_RETRY_AFTER_SEC);
   // The token tools serve both: their `for` says which.
@@ -489,6 +500,15 @@ export function errorDecision(failure: ActionError, { tool, args }: FailureConte
     case "UPSTREAM_UNAVAILABLE":
       // Its throw site says it won't pass: the same build fails the same way.
       if (!failure.retryable) return stuck();
+      // This server, not the agent, says when to stop.
+      if (failingForMs >= RETRY_FOR_MS[sent ? "afterSend" : "beforeSend"]) {
+        const minutes = Math.round(failingForMs / 60_000);
+        return over(
+          sent
+            ? `This call has kept failing for ${minutes} minutes, so stop calling: ${giveUp(what)}`
+            : `This call has kept failing for ${minutes} minutes, so stop calling: ${unavailable(failure, what)}`,
+        );
+      }
       return ongoing(
         sent ? advice : beforeSendAdvice(tool, failure, seconds, what),
         callTool(tool, same().args, seconds),

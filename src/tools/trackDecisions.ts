@@ -73,10 +73,15 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
         callTool(tool, args, result.retryAfterSec),
       );
     case "in_progress":
+      // A sent cancel is followed by the cancel tool, which also hands it on if that hasn't happened yet.
+      if (result.stage === "cancelling" && cancel) {
+        return ongoing(
+          `A cancel was sent for this ${what}: call ${cancel} in about ${result.retryAfterSec} seconds with the same txHash and ${field}, which follows it. The user must not send another cancel or the ${what} again.`,
+          callTool(cancel, args, result.retryAfterSec),
+        );
+      }
       return ongoing(
-        result.stage === "cancelling"
-          ? `The cancel is on its way to the SODAX hub; ${again(result.retryAfterSec)}. The user must not send another cancel or the ${what} again.`
-          : `The ${what} is being processed (${result.stage}); ${again(result.retryAfterSec)}. ${noResend}`,
+        `The ${what} is being processed (${result.stage}); ${again(result.retryAfterSec)}. ${noResend}`,
         callTool(tool, args, result.retryAfterSec),
       );
     case "delivered": {

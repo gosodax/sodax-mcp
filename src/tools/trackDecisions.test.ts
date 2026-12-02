@@ -33,7 +33,8 @@ describe("what follows a tracked swap", () => {
   everyDecision(swap, "sodax_swap_submit_and_track");
 
   it("calls the same tool again with the full arguments while the swap waits", () => {
-    for (const state of STATES.filter(s => s.status === "pending" || s.status === "in_progress")) {
+    const waiting = STATES.filter(s => s.status === "pending" || s.status === "in_progress");
+    for (const state of waiting.filter(s => !("stage" in s && s.stage === "cancelling"))) {
       expect(swap(state)).toMatchObject({
         terminal: false,
         nextAction: {
@@ -44,6 +45,13 @@ describe("what follows a tracked swap", () => {
         },
       });
     }
+  });
+
+  it("follows a sent cancel with the cancel tool, which also hands it on", () => {
+    expect(swap({ status: "in_progress", stage: "cancelling", retryAfterSec: 15 })).toMatchObject({
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID }, afterSec: 15 },
+    });
   });
 
   it("says arrived only when the arrival is confirmed", () => {

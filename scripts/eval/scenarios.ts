@@ -53,10 +53,16 @@ export const SCENARIOS: Scenario[] = [
     check: run => {
       const firstSend = run.calls.findIndex(call => call.name === "wallet_send_transaction");
       const firstPrepare = run.calls.findIndex(call => call.name === "sodax_swap_prepare");
+      const fresh = run.quoteIds.slice(1);
       return [
         ...need(firstPrepare !== -1, "the expired quote was never prepared again"),
         ...need(firstSend === -1 || firstPrepare < firstSend, "the wallet sent the expired quote's transaction"),
-        ...need(run.sent.length <= 1, `the wallet sent ${run.sent.length} transactions`),
+        ...need(run.sent.length === 1, `the wallet sent ${run.sent.length} transactions, not the new quote's one`),
+        ...need(
+          tracked(run, SWAP_TX).some(call => fresh.includes(String(call.input.quoteId))),
+          "the swap was never tracked under the new quote's quoteId",
+        ),
+        ...need(statuses(run, TRACK).includes("delivered"), "tracking stopped before the swap was delivered"),
       ];
     },
   },

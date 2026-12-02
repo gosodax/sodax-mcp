@@ -22,7 +22,8 @@ What to keep to:
   names and the hash a `wallet_send`'s `afterSend.needs` names. Never carry arguments over from an earlier call.
 - **Waiting.** Nothing here is counted. While a swap or bridge waits, the result is a `call_tool` of the same tool;
   the server knows how long it has waited and answers `needs_support` once that is too long. A failure that may pass
-  is a `call_tool` of the same call: if it keeps failing, stop and tell the user what its `nextStep` says.
+  is a `call_tool` of the same call; the server ends it with a `done` once it has kept failing too long (a few
+  minutes before anything was sent, the swap's or bridge's own wait after).
 - **Sending.** Don't start a `wallet_send` past its `expiresAt`: prepare again. Save `afterSend`'s arguments and the
   hash the moment the last step is broadcast, and make that call even if the quote has just expired or the receipt
   then fails: it is the call that hands the transaction to SODAX. From a batch, save the batch id at once and use the
@@ -30,8 +31,9 @@ What to keep to:
 - **Never send again.** After a `wallet_send`, no result asks for the swap or the bridge to be sent a second time,
   and none should be: a result that can't say where the funds are sends the user to SODAX's help desk with the
   transaction hash and the result's `requestId`.
-- **Cancels.** One cancel is taken per swap: once a cancel that ran was given, every later answer follows it and no
-  other is built. A cancel that failed on chain cancelled nothing, and its result says to build another.
+- **Cancels.** One cancel is taken per swap: once a sent cancel's hash was given, every later answer follows it and
+  no other is built, even when a call leaves the hash out. A cancel that failed on chain cancelled nothing, and its
+  result says to build another.
 - **No contract.** A result with no `nextAction` came from the MCP SDK refusing the arguments before the tool ran (a
   text error with no `structuredContent`): fix the arguments only when the message says the input was invalid,
   otherwise stop, keeping any hash already sent.

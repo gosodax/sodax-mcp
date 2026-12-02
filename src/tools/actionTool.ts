@@ -12,12 +12,13 @@ import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/m
 import type { ShapeOutput, ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { getRequestContext } from "../services/requestContext.js";
+import { callerKeyHash, getRequestContext } from "../services/requestContext.js";
 import { alertOperator } from "../services/shared/alerts.js";
 import { ALERTED_CODES, ActionError, type Product } from "../services/shared/errors.js";
 import { screenSecrets } from "../services/shared/secrets.js";
 import { markFailure } from "../services/toolFailure.js";
 import { registerAppTool } from "../services/toolRegistry.js";
+import { TtlCache } from "../services/ttlCache.js";
 import { type ActionToolName, type Decision, OUTCOMES } from "./nextAction.js";
 import { nextActionField } from "./nextActionSchema.js";
 import { errorDecision, helpFor } from "./swapDecisions.js";
@@ -30,6 +31,15 @@ export interface ActionModule {
 }
 
 const SWAP_MODULE: ActionModule = { module: "swap" };
+
+// When each caller's call, by tool and arguments, first failed in a way that is retried: its decision ends the
+// retries past a bound (`errorDecision`). A success clears it; a restart only retries a few minutes more.
+const failingSince = new TtlCache(60 * 60 * 1000, 10_000);
+
+/** Test only. */
+export function clearFailingSince(): void {
+  failingSince.clear();
+}
 
 /**
  * Every result's contract, errors included, and nothing more: each object passes other fields through, so a new
@@ -57,6 +67,16 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
   { module }: ActionModule = SWAP_MODULE,
 ): void {
   /** A failure as the tool returns it; `bug` (what was thrown) also makes its "Tool call" record the error. */
+  const callKey = (args: ShapeOutput<Args>) => `${callerKeyHash()}:${name}:${JSON.stringify(args)}`;
+  /** How long this call has failed in a way that is retried, from the first such failure. */
+  const failingFor = (failure: ActionError, args: ShapeOutput<Args>): number => {
+    if (!failure.retryable) return 0;
+    const now = Date.now();
+    const first = failingSince.get<number>(callKey(args)) ?? now;
+    failingSince.set(callKey(args), first);
+    return now - first;
+  };
+
   const failed = (failure: ActionError, args: ShapeOutput<Args>, bug?: unknown): CallToolResult => {
     if (ALERTED_CODES.includes(failure.code)) {
       // ActionError messages here are fixed text; an unexpected error is named by its class only.
@@ -78,7 +98,7 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
       });
     }
     const out = { error: { ...failure.details, code: failure.code, message: failure.message } };
-    const decision = errorDecision(failure, { tool: name, args });
+    const decision = errorDecision(failure, { tool: name, args, failingForMs: failingFor(failure, args) });
     const result = toResult({ status: "error", ...out, ...decision }, true);
     // A bug's "Tool call" record is the error, with its class and stack (never its message: SDK and viem errors can
     // carry what the agent sent).
@@ -93,6 +113,7 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
       // After the SDK's zod check, before the handler's own validation, an upstream call or a log.
       screenSecrets(args, product);
       output = await run(args);
+      failingSince.delete(callKey(args));
     } catch (error) {
       if (error instanceof ActionError) return failed(error, args);
       return failed(new ActionError("INTERNAL", "The tool failed unexpectedly."), args, error);

@@ -1,13 +1,9 @@
 /** A bridge's state from the record kept at prepare and the bridge service's row for its transaction. Pure. */
 
-import { isBitcoinChainKey, isInjectiveChainKey } from "@sodax/types";
-import { type FollowState, RETRY_AFTER_SEC } from "../shared/states.js";
+import { type FollowState, RETRY_AFTER_SEC, executedOnSend } from "../shared/states.js";
 import { isHubChain } from "../sodax.js";
 import type { BridgeTxStatus } from "./bridgeApi.js";
 import type { BridgeRecord } from "./records.js";
-
-/** On Bitcoin and Injective the relay calls a packet executed once it sent the transaction, before that chain ran it. */
-const sentOnly = (chainKey: string) => isBitcoinChainKey(chainKey as never) || isInjectiveChainKey(chainKey as never);
 
 /**
  * An executed row ends where the relay delivered the transaction it was given. From a spoke that is the hub, which
@@ -18,7 +14,7 @@ function executed(record: BridgeRecord, deliveredIn: string | undefined): Follow
   if (!isHubChain(record.srcChainKey)) {
     return { status: "delivered", arrival: "final_hop", ...(deliveredIn && { hubTxHash: deliveredIn }) };
   }
-  return deliveredIn && !sentOnly(record.dstChainKey)
+  return deliveredIn && !executedOnSend(record.dstChainKey)
     ? { status: "delivered", arrival: "confirmed", dstTxHash: deliveredIn }
     : { status: "delivered", arrival: "final_hop", ...(deliveredIn && { dstTxHash: deliveredIn }) };
 }

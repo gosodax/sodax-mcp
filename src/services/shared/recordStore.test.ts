@@ -93,6 +93,32 @@ describe.each(BACKENDS)("records in $kind", ({ kind, open }) => {
     expect(await asKey("sodax_a", () => notes.get(kept.id))).toMatchObject({ cancelTxHash: TX, cancelSentAt: NOW });
   });
 
+  it("drops a sent cancel only while it is the one kept, and then takes another", async () => {
+    const OTHER = `0x${"b".repeat(64)}`;
+    const kept = await put();
+    const first = await notes.cancelSent(kept, TX);
+    // Another cancel than the one kept is never dropped in its place.
+    await notes.cancelDropped(first, OTHER);
+    expect(await asKey("sodax_a", () => notes.get(kept.id))).toMatchObject({ cancelTxHash: TX });
+    const dropped = await notes.cancelDropped(first, TX);
+    expect(dropped).not.toHaveProperty("cancelTxHash");
+    const read = await asKey("sodax_a", () => notes.get(kept.id));
+    expect(read).not.toHaveProperty("cancelTxHash");
+    expect(read).not.toHaveProperty("cancelSentAt");
+    vi.setSystemTime(NOW + 5_000);
+    expect(await notes.cancelSent(dropped, OTHER)).toMatchObject({ cancelTxHash: OTHER, cancelSentAt: NOW + 5_000 });
+  });
+
+  it("sets when a sent cancel was taken once, and drops it with the cancel", async () => {
+    const sent = await notes.cancelSent(await put(), TX);
+    const taken = await notes.cancelTaken(sent);
+    expect(taken).toMatchObject({ cancelTxHash: TX, cancelTakenAt: NOW });
+    vi.setSystemTime(NOW + 5_000);
+    expect(await notes.cancelTaken(sent)).toMatchObject({ cancelTakenAt: NOW });
+    await notes.cancelDropped(taken, TX);
+    expect(await asKey("sodax_a", () => notes.get(sent.id))).not.toHaveProperty("cancelTakenAt");
+  });
+
   it("writes no fact to a record that expired, and doesn't bring it back", async () => {
     const kept = await put("p", MINUTE);
     vi.setSystemTime(NOW + 2 * MINUTE);
@@ -139,6 +165,7 @@ describe("a full store", () => {
       put: async () => "full",
       get: async () => undefined,
       setOnce: async () => ({}),
+      unsetIf: async () => {},
       count: async () => ({ kept: MAX_RECORDS, until: NOW + 90_000 }),
       countNow: () => ({ kept: MAX_RECORDS, until: NOW + 90_000 }),
       clear: async () => {},

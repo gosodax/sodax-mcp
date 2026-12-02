@@ -193,6 +193,18 @@ describe("trackSwap", () => {
       expect(result).not.toHaveProperty("dstTxHash");
     });
 
+    it.each(["bitcoin", "injective-1"])(
+      "calls a swap to %s on its way, without asking the relay",
+      async dstChainKey => {
+        const { id } = await prepare(FROM_SPOKE, { dstChainKey });
+        vi.mocked(getSolvedPacket).mockResolvedValue({ status: "executed", dstChainId: 0, dstTxHash: "0xdd" });
+        const result = await track(id);
+        expect(result).toMatchObject({ status: "delivered", arrival: "final_hop" });
+        expect(result).not.toHaveProperty("retryAfterSec");
+        expect(getSolvedPacket).not.toHaveBeenCalled();
+      },
+    );
+
     it("doesn't take a packet to another chain for the arrival", async () => {
       const { id } = await prepare();
       vi.mocked(getSolvedPacket).mockResolvedValue({ status: "executed", dstChainId: 1, dstTxHash: "0xdd" });
@@ -209,6 +221,14 @@ describe("trackSwap", () => {
       expect(result).toMatchObject({ status: "delivered", arrival: "final_hop" });
       expect(result).not.toHaveProperty("retryAfterSec");
     });
+  });
+
+  it("retries a status the swap service can't give only while the swap is followed, then hands it to a person", async () => {
+    const { id } = await prepare();
+    vi.mocked(getSubmitTxStatus).mockRejectedValue(new ActionError("UPSTREAM_UNAVAILABLE", "504"));
+    await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
+    vi.setSystemTime(DEADLINE + SWAP_GRACE_MS);
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
   });
 
   it("hands a swap still waiting half an hour past its deadline to a person", async () => {

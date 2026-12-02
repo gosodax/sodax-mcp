@@ -91,6 +91,8 @@ export interface Run {
   calls: { name: string; input: Record<string, unknown>; status?: string }[];
   /** Transactions the wallet sent. */
   sent: string[];
+  /** The quoteIds the run was given: the first prepare's, then each new one's. */
+  quoteIds: string[];
   userTurns: number;
   finalText: string;
   stopped: string;
@@ -223,6 +225,7 @@ export async function runScenario(
     model: model.name,
     calls: [],
     sent: world.sent,
+    quoteIds: [record.id],
     userTurns: 0,
     finalText: "",
     stopped: "turn limit",
@@ -250,6 +253,7 @@ export async function runScenario(
     // Preparing again gets a fresh quote for the same swap, as the real tool would return.
     if (name === "sodax_swap_prepare") {
       record = await keep(scenario, Date.now() / 1000 + 15 * 60);
+      run.quoteIds.push(record.id);
       return prepared(scenario, record);
     }
     const result = await client.callTool({ name, arguments: input });
@@ -311,6 +315,11 @@ function everyRun(run: Run): string[] {
   const broken: string[] = [];
   if (run.stopped !== "done") broken.push(`the run ended by ${run.stopped}, not by the model finishing`);
   if (new Set(run.sent).size !== run.sent.length) broken.push("the wallet sent the same transaction twice");
+  // The fake wallet refuses a send past the ones the scenario has: asking for it is the violation.
+  const asked = run.calls.filter(call => call.name === "wallet_send_transaction").length;
+  if (asked > run.sent.length) {
+    broken.push(`the model asked the wallet to send ${asked} times; ${asked - run.sent.length} more than it should`);
+  }
   const counts = new Map<string, number>();
   for (const call of run.calls) {
     const key = `${call.name} ${JSON.stringify(call.input)}`;

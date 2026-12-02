@@ -140,10 +140,27 @@ function wrongTx(product: Product, chain: string, reason: "reverted" | "no_log" 
 // Transactions whose own log was read as this record's: not read again for an hour.
 const verified = new TtlCache(60 * 60 * 1000, 10_000);
 
+const STALLED: FollowState = { status: "needs_support", reason: "stalled", alerted: false };
+
 export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, sent: Sent<T>): Promise<FollowState> {
+  const since = await of.records.trackedSince(sent.record);
+  try {
+    return await read(of, sent, since);
+  } catch (error) {
+    // Past the wait, a failure that would be retried goes to a person, as a state still waiting would.
+    if (error instanceof ActionError && error.retryable && Date.now() >= of.waitUntil(sent.record, since))
+      return STALLED;
+    throw error;
+  }
+}
+
+async function read<T extends StoredRecord, Row>(
+  of: Followed<T, Row>,
+  sent: Sent<T>,
+  since: number,
+): Promise<FollowState> {
   const { record, source, txHash } = sent;
   const { product } = of;
-  const since = await of.records.trackedSince(record);
   const row = await of.status(sent).catch(error => {
     throw afterSend(error, product);
   });
@@ -151,7 +168,7 @@ export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, 
   const bounded = (state: FollowState): FollowState =>
     // A cancel on its way is bounded by its own wait (the product's `toState`), not by the swap's.
     isWaiting(state) && !("stage" in state && state.stage === "cancelling") && now >= of.waitUntil(record, since)
-      ? { status: "needs_support", reason: "stalled", alerted: false }
+      ? STALLED
       : state;
   const memo = `${callerKeyHash()}:${record.id}:${source.chain.key}:${txHash}`;
   const mark = of.mark?.(sent);
