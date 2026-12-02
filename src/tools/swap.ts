@@ -19,7 +19,7 @@ import { DEFAULT_DEADLINE_MINUTES, DEFAULT_SLIPPAGE_BPS, quoteSwap } from "../se
 import { trackSwapWaiting } from "../services/swap/track.js";
 import { TRACK_WAIT_SEC } from "../services/trackWait.js";
 import { registerActionTool } from "./actionTool.js";
-import { type TokenPurpose, balanceDecision, resolveDecision } from "./decisions/common.js";
+import { type TokenPurpose, balanceDecision, resolveDecision, withFeeTip } from "./decisions/common.js";
 import { cancelDecision, quoteDecision, trackDecision } from "./decisions/swap.js";
 
 /**
@@ -76,11 +76,9 @@ export function registerSwapTools(server: McpServer): void {
     pairArgs(),
     { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     async args => {
-      const quote = await quoteSwap(
-        { ...args, amount: amountText(args.amount), mode: "price" },
-        getRequestContext().partnerFee,
-      );
-      return { ...quote, ...quoteDecision(quote) };
+      const { partnerFee } = getRequestContext();
+      const quote = await quoteSwap({ ...args, amount: amountText(args.amount), mode: "price" }, partnerFee);
+      return { ...quote, ...withFeeTip(quoteDecision(quote), !!partnerFee) };
     },
   );
 

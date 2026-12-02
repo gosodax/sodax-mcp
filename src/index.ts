@@ -172,7 +172,7 @@ async function runStdio(rpcOverrides: Record<string, RpcOverride>, switches: Swi
   }
 
   setFallbackRequestContext({ apiKey, partnerFee });
-  const server = await createServer(toolsets);
+  const server = await createServer(toolsets, undefined, !!partnerFee);
   const transport = new StdioServerTransport();
   await server.connect(transport);
   logger.info(
@@ -458,7 +458,11 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
     asyncHandler(async (req: Request, res: Response) => {
       const connection = resolveConnection(req, res, switches, keyChecker);
       if (!connection) return;
-      const requestServer = await createServer(connection.toolsets, getRequestContext().clientId);
+      const requestServer = await createServer(
+        connection.toolsets,
+        getRequestContext().clientId,
+        !!connection.context.partnerFee,
+      );
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
@@ -534,7 +538,11 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
         return;
       }
 
-      const sseServer = await createServer(connection.toolsets, getRequestContext().clientId);
+      const sseServer = await createServer(
+        connection.toolsets,
+        getRequestContext().clientId,
+        !!connection.context.partnerFee,
+      );
       if (closed || res.destroyed || req.socket.destroyed) {
         if (!closed) {
           closed = true;

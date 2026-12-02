@@ -613,6 +613,15 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     expect(out.error.code).toBe("UPSTREAM_UNAVAILABLE");
   });
 
+  it("says how to take a partner fee with a price, on a connection that takes none, and never with a prepare", async () => {
+    const tip = "This connection takes no partner fee";
+    stubSwaps();
+    expect((await quote({ ...USDC_TO_SONIC, amount: "5" })).out.nextStep).toContain(tip);
+    expect((await quote({ ...USDC_TO_SONIC, amount: "5", fromAddress: USER })).out.nextStep).not.toContain(tip);
+    setFallbackRequestContext({ partnerFee: { address: USER, bps: 25 } });
+    expect((await quote({ ...USDC_TO_SONIC, amount: "5" })).out.nextStep).not.toContain(tip);
+  });
+
   it("sends the connection's partner fee on the quote and the intent, and shows it", async () => {
     setFallbackRequestContext({ partnerFee: { address: USER, bps: 25 } });
     const calls = stubSwaps();

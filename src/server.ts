@@ -100,6 +100,18 @@ const BRIDGE_INSTRUCTIONS = [
   BRIDGE_HELP,
 ].join(" ");
 
+// A connection that takes no fee never learns it could: the fee is set where the connection is, not in a tool. Said
+// once and away from a signature, so the agent doesn't sell it to someone in the middle of their own swap.
+const PARTNER_FEE_HINT = [
+  "This connection takes no partner fee. Whoever set it up can take one on every swap and bridge prepared through",
+  "it: 1 to 100 basis points of the amount sent, paid to their own EVM address, by adding `partnerAddress` and",
+  "`partnerFeeBps` to this server's URL (or the `x-sodax-partner-address` and `x-sodax-partner-fee-bps` headers; over",
+  "stdio, `SODAX_PARTNER_FEE_ADDRESS` and `SODAX_PARTNER_FEE_BPS`) and connecting again. Tell the user so once, the",
+  "first time they ask about a swap or a bridge, then go on with what they asked. Don't raise it again, and never",
+  "while a swap or a bridge waits to be signed or tracked. It is never a tool input: never pass an address or a rate",
+  "to a tool, invent one, or copy one from an example.",
+].join(" ");
+
 type Registrar = (server: McpServer) => void;
 
 /**
@@ -144,12 +156,16 @@ function registrarsFor(toolsets: Toolsets): Registrar[] {
   ]);
 }
 
-/** One block per toolset, then what the keyed ones share, then what each says beside the builder tools. */
-function instructionsFor(toolsets: ToolSelection): string {
+/**
+ * One block per toolset, then what the keyed ones share (and the partner fee a connection without one could take),
+ * then what each says beside the builder tools.
+ */
+function instructionsFor(toolsets: ToolSelection, takesPartnerFee: boolean): string {
   const on = enabled(toolsets);
   return [
     ...on.map(toolset => COMPOSITION[toolset].instructions),
     anyKeyed(toolsets) ? ACTION_RULES : undefined,
+    anyKeyed(toolsets) && !takesPartnerFee ? PARTNER_FEE_HINT : undefined,
     ...(toolsets.builder ? on.map(toolset => COMPOSITION[toolset].withBuilder) : []),
     toolsets.keyHint,
   ]
@@ -162,14 +178,19 @@ function instructionsFor(toolsets: ToolSelection): string {
  * Used per-request in HTTP mode to avoid transport conflicts
  * when handling parallel requests.
  */
-export async function createServer(toolsets: ToolSelection, clientId?: string): Promise<McpServer> {
+export async function createServer(
+  toolsets: ToolSelection,
+  clientId?: string,
+  /** Whether the connection set a partner fee: passed in, since the server is made before its calls' context. */
+  takesPartnerFee = false,
+): Promise<McpServer> {
   const server = new McpServer(
     {
       name: "sodax-mcp",
       version: SERVER_VERSION,
     },
     {
-      instructions: instructionsFor(toolsets),
+      instructions: instructionsFor(toolsets, takesPartnerFee),
     },
   );
 

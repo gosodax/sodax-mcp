@@ -19,6 +19,7 @@ import {
   previewDecision,
   trackDecision,
 } from "./decisions/bridge.js";
+import { withFeeTip } from "./decisions/common.js";
 import { addressArg, chainArg, screened, textArg, tokenArg, txHashArg } from "./swap.js";
 
 // What is sent and received; a function, so each tool gets its own schema.
@@ -66,8 +67,9 @@ export function registerBridgeTools(server: McpServer): void {
     pairArgs(),
     readOnly,
     async args => {
-      const preview = await previewBridge({ ...args, amount: amountText(args.amount) }, getRequestContext().partnerFee);
-      return { ...preview, ...previewDecision(preview) };
+      const { partnerFee } = getRequestContext();
+      const preview = await previewBridge({ ...args, amount: amountText(args.amount) }, partnerFee);
+      return { ...preview, ...withFeeTip(previewDecision(preview), !!partnerFee) };
     },
     BRIDGE_MODULE,
   );

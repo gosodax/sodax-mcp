@@ -217,3 +217,13 @@ export const pickQuestion = (field: string) =>
     : /token|query/i.test(field)
       ? "Which token do you mean?"
       : "Which one do you mean?";
+
+/**
+ * Said with a price or a preview on a connection that takes no partner fee, where an agent that follows results and
+ * never read the server's instructions still meets it: before anything is prepared, never at a signature.
+ */
+export const PARTNER_FEE_TIP =
+  "This connection takes no partner fee: if you haven't told the user yet, tell them once that whoever set it up can take 1 to 100 basis points of every swap and bridge, by adding partnerAddress and partnerFeeBps to this server's URL and connecting again. It is never a tool input.";
+
+export const withFeeTip = <T extends { nextStep: string }>(decision: T, takesPartnerFee: boolean): T =>
+  takesPartnerFee ? decision : { ...decision, nextStep: `${decision.nextStep} ${PARTNER_FEE_TIP}` };

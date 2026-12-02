@@ -17,8 +17,8 @@ afterEach(() => {
 });
 
 /** A client connected in memory to a server with these toolsets. */
-async function connect(toolsets: ToolSelection): Promise<Client> {
-  const server = await createServer(toolsets);
+async function connect(toolsets: ToolSelection, takesPartnerFee = false): Promise<Client> {
+  const server = await createServer(toolsets, undefined, takesPartnerFee);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: "test", version: "0.0.0" });
@@ -151,8 +151,8 @@ describe("the nextAction contract", () => {
 });
 
 describe("instructions", () => {
-  async function instructions(toolsets: ToolSelection): Promise<string> {
-    const client = await connect(toolsets);
+  async function instructions(toolsets: ToolSelection, takesPartnerFee = false): Promise<string> {
+    const client = await connect(toolsets, takesPartnerFee);
     const text = client.getInstructions() ?? "";
     await client.close();
     return text;
@@ -184,6 +184,23 @@ describe("instructions", () => {
     expect(builder).toContain("whether they want to take a partner fee");
     expect(builder).toContain("set none unless they say so");
     expect(await instructions({ builder: false, swap: true, bridge: true })).not.toContain("whether they want to take");
+  });
+
+  it("tell a swap or bridge connection without a partner fee, once, how to take one", async () => {
+    const said = "This connection takes no partner fee.";
+    for (const toolsets of [
+      { builder: false, swap: true, bridge: false },
+      { builder: false, swap: false, bridge: true },
+      { builder: true, swap: true, bridge: true },
+    ]) {
+      const text = await instructions(toolsets);
+      expect(text.split(said).length).toBe(2);
+      expect(text).toContain("`partnerAddress` and `partnerFeeBps`");
+      expect(text).toContain("never pass an address or a rate to a tool");
+    }
+    // Nothing to set on a connection that prepares no swap or bridge, or that takes a fee already.
+    expect(await instructions({ builder: true, swap: false, bridge: false })).not.toContain(said);
+    expect(await instructions({ builder: false, swap: true, bridge: true }, true)).not.toContain(said);
   });
 
   it("tell a swap connection where the user gets help, with the requestId to give", async () => {

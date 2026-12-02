@@ -109,7 +109,9 @@ An unknown profile is refused with HTTP 400; `swap` without a key with HTTP 403.
 A builder can take a fee on the swaps and bridges its agent prepares: `?partnerAddress=<EVM address>&partnerFeeBps=<1-100>` on the
 URL, or the `x-sodax-partner-address` and `x-sodax-partner-fee-bps` headers (stdio: `SODAX_PARTNER_FEE_ADDRESS` and
 `SODAX_PARTNER_FEE_BPS`). Set both or neither; anything else is refused with HTTP 400. The fee is taken from the
-amount sent, is part of the quote or the bridge preview, and is never a tool input.
+amount sent, is part of the quote or the bridge preview, and is never a tool input. A connection with swap or bridge
+tools and no fee is told so in the server's instructions and in the `nextStep` of each `sodax_swap_price` and
+`sodax_bridge_preview` result (never a prepare's): the agent tells the user once how to set one, away from a signature.
 
 That fee is on this connection only. An app built with the builder tools sets its own through the SDK: the server's
 instructions tell the agent to ask the builder whether they want one, and to set none unless they say so.

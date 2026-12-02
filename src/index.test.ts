@@ -299,6 +299,19 @@ describe("HTTP routes", () => {
     });
   });
 
+  it("tells a swap connection how to take a partner fee only when it set none", async () => {
+    const headers = { "x-api-key": "sodax_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH" };
+    const said = "This connection takes no partner fee.";
+    const instructions = async (path: string, ip: string) => {
+      const res = await post(path, JSON.stringify(initialize(1)), ip, headers);
+      expect(res.status).toBe(200);
+      return res.text();
+    };
+    expect(await instructions("/mcp?profile=swap", "198.51.100.61")).toContain(said);
+    const fee = `partnerAddress=0x${"1".repeat(40)}&partnerFeeBps=10`;
+    expect(await instructions(`/mcp?profile=swap&${fee}`, "198.51.100.62")).not.toContain(said);
+  });
+
   it("names the client from initialize, and the connection's profile and key status, never the key", async () => {
     const info = vi.spyOn(logger, "info");
     const key = "sodax_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";

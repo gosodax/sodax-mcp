@@ -387,6 +387,8 @@ describe("sodax_bridge_preview", () => {
     expect(out.nextStep).toContain("The bridge charges no fee of its own; the wallet pays the gas on Arbitrum in ETH");
     // What preparing needs, said before anything is prepared: this server can't see the client's wallet tools.
     expect(out.nextStep).toContain("Preparing needs a wallet tool that can send transactions on Arbitrum");
+    // A connection that takes no partner fee learns here that it could.
+    expect(out.nextStep).toContain("This connection takes no partner fee");
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
