@@ -4,10 +4,10 @@ import type { BridgeDestinations, BridgePairs } from "../../services/bridge/pair
 import type { BridgePreview, BridgeQuote } from "../../services/bridge/prepare.js";
 import { ActionError, type ActionErrorCode } from "../../services/shared/errors.js";
 import { destinationsDecision, pairsDecision, prepareDecision, previewDecision } from "../bridgeDecisions.js";
-import { errorDecision } from "../errorDecisions.js";
 import type { ActionToolName } from "../nextAction.js";
 import type { ToolResult } from "./nextActionChecks.js";
 import { ARBITRUM, LATER, SONIC } from "./swapResults.js";
+import { decideError } from "./toolInputs.js";
 
 export { ARBITRUM } from "./swapResults.js";
 
@@ -20,7 +20,7 @@ export const failure = (
   retryable?: boolean,
 ): ToolResult => {
   const error = new ActionError(code, "No.", { details, retryable });
-  return { status: "error", error: { ...details, code }, ...errorDecision(error, { tool, args }) };
+  return { status: "error", error: { ...details, code }, ...decideError(error, { tool, args }) };
 };
 export const BASE = { key: "0x2105.base", name: "Base" };
 export const BRIDGE_ID = "3e1a8620-798c-4dfa-8149-b803fad31f3a";

@@ -11,6 +11,7 @@ import { type Holding, readBalances } from "../shared/balance.js";
 import { sourceChainFor } from "../shared/chain.js";
 import { checkRecipient } from "../shared/destination.js";
 import { ActionError } from "../shared/errors.js";
+import { ask } from "../shared/recovery.js";
 import { checkAddress } from "../shared/resolver.js";
 import { type AddressField, EVM_BURN_ADDRESS, addressesNeeded, resolveSide } from "../shared/sides.js";
 import type { Batch, Step } from "../shared/sources/types.js";
@@ -120,8 +121,8 @@ function checkedPair(input: BridgePairInput, partnerFee?: PartnerFee) {
   const { delivered, feeInSource } = bridgeAmounts(amount, chainToken(from), chainToken(to), partnerFee);
   if (delivered === 0n) {
     throw new ActionError("AMOUNT_TOO_LOW", "The amount is too small: the recipient would get nothing.", {
-      nextStep: "Ask the user whether to bridge a larger amount.",
       details: { field: "amount" },
+      recovery: ask("amount"),
     });
   }
   // The wallet pays the source chain's gas, in its native token; nothing here estimates it.
@@ -166,8 +167,10 @@ export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee)
       : undefined;
   // The recipient the bridge ends with, the sender's own address included: a placeholder sender pays the burn address.
   if (toAddress && to.config.type === "EVM" && same(toAddress, EVM_BURN_ADDRESS)) {
+    const field = input.toAddress ? "toAddress" : "fromAddress";
     throw new ActionError("INVALID_ADDRESS", `That address burns whatever it receives on ${to.chain.name}.`, {
-      details: { field: input.toAddress ? "toAddress" : "fromAddress" },
+      details: { field },
+      recovery: ask(field),
     });
   }
   // A recipient that defaults to the sender isn't asked for: it comes with fromAddress.

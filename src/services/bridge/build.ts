@@ -15,8 +15,10 @@ import { isRecord, sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import { ActionError } from "../shared/errors.js";
 import { type EvmTx, asEvmTx } from "../shared/evmTx.js";
+import { ask } from "../shared/recovery.js";
 import { toChain } from "../shared/resolver.js";
 import { approveBatch, approveTxs, approvesExactly, chainIdOf, toStepTx } from "../shared/sources/evm.js";
+import { TRUSTLINE_QUESTION } from "../shared/sources/stellar.js";
 import type { Batch, EvmStep, NonEvmStep, Source } from "../shared/sources/types.js";
 import type { CatalogToken } from "../shared/tokens.js";
 import { formatUnits } from "../shared/units.js";
@@ -108,7 +110,8 @@ export async function buildNonEvmBridge(
       refusedOr(
         () =>
           new ActionError("CHAIN_UNAVAILABLE", `Couldn't prepare the bridge on ${chain.name} right now.`, {
-            nextStep: `Retry in a minute. If it still fails, stop: tell the user the bridge can't be prepared on ${chain.name} right now, and that their wallet must hold the amount plus fees and have sent a transaction before.`,
+            explain:
+              "A retry in a minute often works. The wallet must hold the amount plus fees and have sent a transaction before.",
             details: { retryAfterSec: 60 },
           }),
       ),
@@ -125,15 +128,16 @@ export async function buildNonEvmBridge(
 function notApproved({ adapter, chain }: Source, symbol: string): ActionError {
   if (adapter.family === "STELLAR") {
     return new ActionError("BRIDGE_REJECTED", `The wallet's ${symbol} trustline has too little room for this amount.`, {
-      nextStep: `Tell the user their Stellar wallet must raise its ${symbol} trustline limit by the amount sent, then call sodax_bridge_prepare again.`,
+      explain: `Their Stellar wallet must raise its ${symbol} trustline limit by the amount sent.`,
       details: { reason: "trustline_room" },
+      recovery: { kind: "user_acts", question: TRUSTLINE_QUESTION, after: "resume" },
     });
   }
   return new ActionError(
     "BRIDGE_REJECTED",
     `The bridge service says ${symbol} on ${chain.name} needs an approval this server can't build.`,
     {
-      nextStep: `Tell the user a bridge of ${symbol} from ${chain.name} isn't available here for now.`,
+      explain: `A bridge of ${symbol} from ${chain.name} isn't available here for now.`,
       details: { reason: "approval_unbuildable" },
     },
   );
@@ -157,12 +161,12 @@ const refusedOr =
     if (!(error instanceof SdkRefusal)) throw failure();
     if (error.field === "amount") {
       throw new ActionError("AMOUNT_TOO_LOW", "The amount is too small to bridge on this route.", {
-        nextStep: "Ask the user whether to bridge a larger amount.",
         details: { field: "amount" },
+        recovery: ask("amount"),
       });
     }
     throw new ActionError("BRIDGE_REJECTED", "This bridge can't be built as asked.", {
-      nextStep: "Tell the user this bridge isn't available as asked; ask whether to try another token or chain.",
+      explain: "Another token or chain may bridge.",
       details: { reason: "sdk_refused" },
     });
   };

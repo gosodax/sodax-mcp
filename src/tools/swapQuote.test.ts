@@ -343,7 +343,9 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     const calls = stubSwaps();
     const { out } = await quote({ ...USDC_TO_SONIC, amount: "5", fromAddress: USER });
     expect(out.error).toMatchObject({ code: "RATE_LIMITED", retryAfterSec: 300, reason: "store" });
-    expect(out.nextStep).toContain("too many swaps were prepared here");
+    expect(out.nextStep).toContain("too many prepared swaps");
+    // Retried when a record expires, and this server says when to stop.
+    expect(out.nextAction).toMatchObject({ type: "call_tool", tool: "sodax_swap_prepare", afterSec: 300 });
     expect(calls).toEqual([]);
     expect((await quote({ ...USDC_TO_SONIC, amount: "5" })).out.status).toBe("price");
   });
@@ -413,13 +415,13 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
       missing: ["fromAddress", "toAddress"],
     });
     expect(noSender.out.nextStep).toBe(
-      "Ask the user for fromAddress (their wallet on Arbitrum) and toAddress (their address on Sui), then call sodax_swap_prepare again with them.",
+      "Preparing a swap needs fromAddress and toAddress. They are fromAddress (their wallet on Arbitrum) and toAddress (their address on Sui). Ask the user for fromAddress and toAddress, then call sodax_swap_prepare again with them.",
     );
     const toSui = { ...USDC_TO_SONIC, toChain: "sui", toToken: "native", amount: "5" };
     const recipient = await quote({ ...toSui, fromAddress: USER });
     expect(recipient.out.error).toMatchObject({ code: "INVALID_ADDRESS", field: "toAddress", missing: ["toAddress"] });
     expect(recipient.out.nextStep).toBe(
-      "Ask the user for toAddress (their address on Sui), then call sodax_swap_prepare again with them.",
+      "Preparing a swap needs toAddress. It is toAddress (their address on Sui). Ask the user for toAddress, then call sodax_swap_prepare again with it.",
     );
     expect(calls).toEqual([]);
     expect((await swapRecords.kept()).open).toBe(0);
@@ -533,7 +535,8 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     const { isError, out } = await quote({ ...USDC_TO_SONIC, amount: "5", fromAddress: USER });
     expect(isError).toBe(true);
     expect(out.error.code).toBe("SWAP_MISMATCH");
-    expect(out.nextStep).toContain("don't retry");
+    expect(out.nextStep).toContain("Calling again won't help");
+    expect(out.nextAction).toEqual({ type: "done" });
     expect(error).toHaveBeenCalledWith(
       expect.objectContaining({ mismatch, "chain.key": "0xa4b1.arbitrum", "tx.data_sha256": expect.any(String) }),
       expect.any(String),
@@ -735,7 +738,9 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
       const calls = stubSwaps();
       const { out } = await quote({ ...USDC_TO_SONIC, amount });
       expect(out.error).toMatchObject({ code: "INVALID_AMOUNT", field: "amount" });
-      expect(out.nextStep).toBe("Call the same tool again with amount as a string holding the user's exact amount.");
+      expect(out.nextStep).toBe(
+        'Give this amount as a string, e.g. "0.5": as a number it may not be exact. Ask the user for amount, then call sodax_swap_price again with it.',
+      );
       expect(calls).toEqual([]);
     },
   );
@@ -812,9 +817,10 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
       const { isError, out } = await quote({ ...USDC_TO_SONIC, amount: "5", fromAddress: USER });
       expect(isError).toBe(true);
       expect(out.error).toMatchObject({ code: "PRICE_OFF_MARKET", usdValue: "5.00", usdOut: "4.40" });
-      expect(out.nextStep).toContain("quoted far below market prices");
+      expect(out.nextStep).toContain("worth far less than the amount sent");
       // Live, $5 to Bitcoin quoted $4.44 and $50 quoted $49.38: on a small swap the fixed fee is the cause.
-      expect(out.nextStep).toContain("ask whether to try a larger amount");
+      expect(out.nextStep).toContain("a larger amount may quote fairly");
+      expect(out.nextAction).toMatchObject({ type: "ask_user", answer: { fields: [{ name: "amount" }] } });
       expect(calls.map(call => call.path)).not.toContain("/intents");
       expect(error).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -859,9 +865,10 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
         stubSwaps(stub);
         const { out } = await quote({ ...USDC_TO_SONIC, amount: "0.5", ...args });
         expect(out.error).toMatchObject({ code: "AMOUNT_TOO_LOW", suggestedAmount: "1.5" });
-        expect(out.nextStep).toBe(
-          "The swap service usually quotes swaps worth about $1.5 or more: ask the user whether to quote at least 1.5 USDC instead.",
+        expect(out.nextStep).toContain(
+          'The swap service usually quotes swaps worth about $1.5 or more: 1.5 USDC is about that. Ask the user "Do you want to swap 1.5 USDC instead?"',
         );
+        expect(out.nextAction).toMatchObject({ type: "ask_user", options: [{ call: { args: { amount: "1.5" } } }] });
       });
 
       it("rounds the amount up to three significant digits", async () => {
@@ -880,7 +887,9 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
         const { out } = await quote({ ...USDC_TO_SONIC, amount });
         expect(out.error).toMatchObject({ code: "AMOUNT_TOO_LOW" });
         expect(out.error.suggestedAmount).toBeUndefined();
-        expect(out.nextStep).toBe("Ask the user whether to quote a larger amount.");
+        expect(out.nextStep).toBe(
+          "The amount is too small for the swap service to quote. Ask the user for amount, then call sodax_swap_price again with it.",
+        );
       });
     });
   });
@@ -943,11 +952,13 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     [-5, "There isn't enough liquidity for this pair at this amount.", "there isn't enough liquidity", "no_liquidity"],
     [-8, "There isn't enough liquidity for this pair at this amount.", "there isn't enough liquidity", "no_liquidity"],
     [-14, "The amount is too large for the swap service to quote.", "the amount is too large", "amount_too_large"],
-  ])("says why the solver refused with %i, and what to try instead", async (code, message, said, reason) => {
+  ])("says why the solver refused with %i, and what to try instead", async (code, message, _said, reason) => {
     stubSwaps({ quote: () => Response.json({ message: "getQuote failed", code }, { status: 422 }) });
     const { out } = await quote({ ...USDC_TO_SONIC, amount: "5" });
     expect(out.error).toEqual({ code: "SWAP_REJECTED", message, reason });
-    expect(out.nextStep).toBe(`Tell the user ${said}; ask whether to try a smaller amount or another token.`);
+    expect(out.nextStep).toBe(
+      `${message} A smaller amount or another token may get past it. Ask the user for amount (and toToken, if they name one), then call sodax_swap_price again with them.`,
+    );
     // Another amount, or token, on the same call: its other arguments in full, the token kept unless another is named.
     expect(out.nextAction).toEqual({
       type: "ask_user",
@@ -988,7 +999,7 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     stubSwaps({ intent: { data: `0x01${word(12500n)}${word(`0x${"8".repeat(40)}`)}` } });
     const { out } = await quote({ ...USDC_TO_SONIC, amount: "5", fromAddress: USER });
     expect(out.error.code).toBe("SWAP_MISMATCH");
-    expect(out.nextStep).toContain("don't retry");
+    expect(out.nextStep).toContain("Calling again won't help");
   });
 
   it.each([
@@ -1006,7 +1017,9 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     const { out } = await quote({ ...USDC_TO_SONIC, amount: "5", fromAddress: USER, deadlineMinutes: minutes });
     expect(out.error?.code).toBe(code);
     if (code === "DEADLINE_TOO_SHORT") {
-      expect(out.nextStep).toBe("Call sodax_swap_prepare again with a longer deadlineMinutes, e.g. 15.");
+      expect(out.nextStep).toBe(
+        "That deadline leaves too little time to send the swap. Call sodax_swap_prepare again with deadlineMinutes set to 15.",
+      );
     }
   });
 
@@ -1018,7 +1031,21 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     stubSwaps({ deadline: String(Number(DEADLINE) - 600), buildSec });
     const { out } = await quote({ ...USDC_TO_SONIC, amount: "5", fromAddress: USER, deadlineMinutes: 5 });
     expect(out.error?.code).toBe(code);
-    if (code) expect(out.nextStep).toBe("Call sodax_swap_prepare again with a longer deadlineMinutes, e.g. 15.");
+    if (code) {
+      expect(out.nextStep).toBe(
+        "Preparing the swap left too little time to send it. Call sodax_swap_prepare again with deadlineMinutes set to 15.",
+      );
+    }
+  });
+
+  // The default deadline is offered once: a prepare already at it that is still too slow ends, whatever the cause.
+  it.each([undefined, 15])("ends a deadline too short at the default (deadlineMinutes: %s)", async minutes => {
+    // 900 s left when the deadline is fetched, and a build that takes all but two minutes of it.
+    stubSwaps({ deadline: DEADLINE, buildSec: 781 });
+    const { out } = await quote({ ...USDC_TO_SONIC, amount: "5", fromAddress: USER, deadlineMinutes: minutes });
+    expect(out.error?.code).toBe("DEADLINE_TOO_SHORT");
+    expect(out).toMatchObject({ terminal: true, nextAction: { type: "done" } });
+    expect(out.nextStep).toContain("the swap service is slow right now");
   });
 
   it("reports a failed hub wallet lookup as unavailable", async () => {
@@ -1073,7 +1100,8 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     const calls = stubSwaps();
     const { out } = await quote({ ...USDC_TO_SONIC, fromChain: "0x1.icon", fromToken: "ICX", amount: "5" });
     expect(out.error.code).toBe("UNSUPPORTED_SOURCE");
-    expect(out.nextStep).toMatch(/^A swap can start only from .*Arbitrum.*: ask the user to swap from one of them\.$/);
+    expect(out.nextStep).toMatch(/^Swaps from ICON aren't supported here\. A swap can start only from .*Arbitrum.*\./);
+    expect(out.nextAction).toMatchObject({ type: "ask_user", question: "Which chain do you mean?" });
     expect(out.nextStep).toContain("Sonic");
     expect(out.error.sourceChains).toContainEqual({ key: "sui", name: "Sui" });
     expect(out.error.sourceChains).toContainEqual({ key: "0xa4b1.arbitrum", name: "Arbitrum" });
@@ -1254,7 +1282,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
       afterSec: 0,
     });
     expect(out.nextStep).toBe(
-      "Check with sodax_get_balance that the wallet holds the amount plus fees on the source chain. If it doesn't, tell the user what's missing; if it does, tell the user the swap couldn't be built right now and to try again later.",
+      "The swap service couldn't build this swap from that wallet. The wallet must hold the amount plus fees on the source chain. Call sodax_get_balance with these arguments to see what the wallet holds there: if it falls short, tell the user what's missing; if not, that this can't be built right now and to try again later.",
     );
     expect(JSON.stringify(out)).not.toContain("SuiIntentService");
     expect(buildNonEvmDeposit).not.toHaveBeenCalled();
@@ -1409,7 +1437,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
     // The sentence and the action give the same wait, and the action the same call in full.
     expect(out).toMatchObject({
       nextStep:
-        "A retry in a minute often works. If none of the retries does, tell the user the swap can't be prepared on Sui right now, and that their wallet must hold the amount plus fees and have sent a transaction before. To retry, call sodax_swap_prepare again in 60 seconds with the same arguments.",
+        "Couldn't prepare the swap on Sui right now. A retry in a minute often works. The wallet must hold the amount plus fees and have sent a transaction before. Call sodax_swap_prepare again in about 60 seconds with the same arguments; this server says when to stop.",
       nextAction: {
         type: "call_tool",
         tool: "sodax_swap_prepare",
@@ -1449,12 +1477,12 @@ describe("checkRecipient", () => {
     ready.mockResolvedValueOnce(false);
     await expect(checkRecipient(near)).rejects.toMatchObject({
       code: "DESTINATION_NOT_READY",
-      nextStep: expect.stringContaining("register storage for USDC on NEAR"),
+      explain: expect.stringContaining("register storage for USDC on NEAR"),
     });
     ready.mockResolvedValueOnce(false);
     await expect(checkRecipient(stellar)).rejects.toMatchObject({
       code: "DESTINATION_NOT_READY",
-      nextStep: expect.stringContaining("trustline for USDC"),
+      explain: expect.stringContaining("trustline for USDC"),
     });
     ready.mockRejectedValueOnce(new Error("SDK call failed"));
     await expect(checkRecipient(near)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });

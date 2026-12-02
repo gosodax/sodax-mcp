@@ -2,9 +2,9 @@
 
 import { ActionError, type ActionErrorCode } from "../../services/shared/errors.js";
 import type { SwapQuote } from "../../services/swap/quote.js";
-import { errorDecision } from "../errorDecisions.js";
 import type { ActionToolName } from "../nextAction.js";
 import type { ToolResult } from "./nextActionChecks.js";
+import { decideError } from "./toolInputs.js";
 
 export const ARBITRUM = { key: "0xa4b1.arbitrum", name: "Arbitrum" };
 export const SONIC = { key: "sonic", name: "Sonic" };
@@ -50,5 +50,5 @@ export const failure = (
   retryable?: boolean,
 ): ToolResult => {
   const error = new ActionError(code, "No.", { details, retryable });
-  return { status: "error", error: { ...details, code }, ...errorDecision(error, { tool, args }) };
+  return { status: "error", error: { ...details, code }, ...decideError(error, { tool, args }) };
 };

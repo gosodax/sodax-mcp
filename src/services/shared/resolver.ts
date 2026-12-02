@@ -11,6 +11,7 @@ import { ZERO_ADDRESS_PATTERN, chainDisplayName } from "../../constants.js";
 import { encodeRecipient } from "../sodax.js";
 import { type ChainInfo, resolveChainKey } from "../sodaxApi.js";
 import { ActionError, type ErrorOption, type Product } from "./errors.js";
+import { ask, pickOr } from "./recovery.js";
 import { rejectHex64, rejectHex64Account } from "./secrets.js";
 import { pinnedSourceOf } from "./sources/index.js";
 import { type CatalogToken, type TokenCatalog, canUseAs, findToken, nativeToken } from "./tokens.js";
@@ -39,7 +40,10 @@ export function checkAddress(address: string, chain: ChainInfo, field: string, p
   const encoded = encodeRecipient(chain.key, address);
   if (!encoded) rejectHex64(address, field, chain.name, "address", product);
   if (!encoded || /^0x0*$/.test(encoded)) {
-    throw new ActionError("INVALID_ADDRESS", `That isn't a valid address on ${chain.name}.`, { details: { field } });
+    throw new ActionError("INVALID_ADDRESS", `That isn't a valid address on ${chain.name}.`, {
+      details: { field },
+      recovery: ask(field),
+    });
   }
   return address;
 }
@@ -61,14 +65,12 @@ export function resolveChain(
   const names = near.map(chain => chain.name).join(" or ");
   throw new ActionError("UNSUPPORTED_CHAIN", `No SODAX ${catalog.product} chain matches that name, key or chain id.`, {
     details: { field, supportedChains: supported, ...(near.length > 0 && { didYouMean: near }) },
-    // The close matches first, then every other chain the sentence offers.
-    hint: {
-      options: chainOptions([...near, ...supported.filter(chain => !near.some(n => n.key === chain.key))], field),
-    },
-    nextStep:
-      near.length > 0
-        ? `Ask the user whether they mean ${names}, or else which chain in error.supportedChains, and pass its key.`
-        : undefined,
+    ...(near.length > 0 && { explain: `The nearest are ${names}; error.supportedChains lists them all.` }),
+    // The close matches first, then every other chain.
+    recovery: pickOr(
+      field,
+      chainOptions([...near, ...supported.filter(chain => !near.some(n => n.key === chain.key))], field),
+    ),
   });
 }
 
@@ -119,7 +121,8 @@ export function resolveExactly(
         : token.chainKey === resolution.chain.key && (!side || canUseAs(token, side));
     throw new ActionError("UNKNOWN_TOKEN", `That token doesn't resolve to exactly one ${catalog.product} token.`, {
       details: { field, ...(side && { side }) },
-      hint: { options: resolutionOptions(resolution, { token: field, chain: chainField }, usable) },
+      explain: `sodax_resolve_token${catalog.product === "bridge" ? " with for: bridge" : ""} lists the candidates.`,
+      recovery: pickOr(field, resolutionOptions(resolution, { token: field, chain: chainField }, usable)),
     });
   }
   return resolution;

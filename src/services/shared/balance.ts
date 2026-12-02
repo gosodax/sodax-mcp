@@ -5,6 +5,7 @@ import type { ChainInfo } from "../sodaxApi.js";
 import { TtlCache } from "../ttlCache.js";
 import { chainRead } from "./chain.js";
 import { ActionError } from "./errors.js";
+import { pickOr } from "./recovery.js";
 import { checkAddress, resolveChain, resolveExactly } from "./resolver.js";
 import { type CatalogToken, type TokenCatalog, nativeToken } from "./tokens.js";
 import { formatUnits } from "./units.js";
@@ -62,9 +63,8 @@ export async function readBalances(
   // The SDK reads only BTC on Bitcoin, and would report any other token there as 0.
   if (token && chainType === "BITCOIN") {
     throw new ActionError("UNKNOWN_TOKEN", "Only the BTC balance can be read on Bitcoin.", {
-      nextStep: "Ask for the BTC balance instead.",
       details: { field: "token" },
-      hint: { options: [{ label: native.symbol, args: { token: "native" } }] },
+      recovery: pickOr("token", [{ label: native.symbol, args: { token: "native" } }]),
     });
   }
 
@@ -97,8 +97,9 @@ export async function readBalances(
     // can't be told apart from a missing trustline, and a retry won't change that.
     if (!stellarRecipientCheckable(token.address)) {
       throw new ActionError("UNKNOWN_TOKEN", `Couldn't read ${token.symbol} on Stellar for this wallet.`, {
-        nextStep: `Tell the user this server can't read their ${token.symbol} on Stellar for now; their wallet shows it.`,
+        explain: "Their wallet shows it.",
         details: { reason: "unreadable" },
+        recovery: { kind: "end" },
       });
     }
     // Stellar's read fails when the account has no trustline for the token (0n: any trustline at all).

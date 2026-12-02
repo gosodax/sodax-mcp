@@ -48,9 +48,7 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
           new ActionError(
             "SWAP_REJECTED",
             `The swap service says ${symbol} on ${chain.name} needs an approval this server can't build.`,
-            {
-              nextStep: `Tell the user a swap of ${symbol} from ${chain.name} isn't available here for now.`,
-            },
+            { explain: `A swap of ${symbol} from ${chain.name} isn't available here for now.` },
           )
         );
       }
@@ -65,7 +63,8 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
         payload: built.relayData.payload,
       }).catch(() => {
         throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't prepare the swap on ${chain.name} right now.`, {
-          nextStep: `A retry in a minute often works. If none of the retries does, tell the user the swap can't be prepared on ${chain.name} right now, and that their wallet must hold the amount plus fees and have sent a transaction before.`,
+          explain:
+            "A retry in a minute often works. The wallet must hold the amount plus fees and have sent a transaction before.",
           details: { retryAfterSec: 60 },
         });
       });

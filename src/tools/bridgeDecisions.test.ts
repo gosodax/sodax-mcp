@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { BRIDGE_HELP } from "../constants.js";
 import type { BalanceResult } from "../services/shared/balance.js";
 import { ACTION_ERROR_CODES, ActionError } from "../services/shared/errors.js";
+import { ask, pickOr } from "../services/shared/recovery.js";
 import {
   ARBITRUM,
   BASE,
@@ -17,9 +18,9 @@ import {
   reached,
 } from "./__fixtures__/bridgeResults.js";
 import { TOOL_ARGS, TOOL_FIELD, type ToolResult, contractBreaks } from "./__fixtures__/nextActionChecks.js";
+import { decideError } from "./__fixtures__/toolInputs.js";
 import { pairsDecision, prepareDecision } from "./bridgeDecisions.js";
 import { balanceDecision } from "./commonDecisions.js";
-import { errorDecision } from "./errorDecisions.js";
 import type { ActionToolName, Decision } from "./nextAction.js";
 
 const TRACK = "sodax_bridge_submit_and_track";
@@ -67,18 +68,24 @@ const SPECIAL_ERRORS: [string, ActionError, on?: ActionToolName[]][] = [
     "pair",
     new ActionError("BRIDGE_REJECTED", "No.", {
       details: { reason: "not_bridgeable", field: "toToken" },
-      hint: { options: [{ label: "USDC", args: { toToken: "0xtoken" } }] },
+      recovery: pickOr("toToken", [{ label: "USDC", args: { toToken: "0xtoken" } }]),
     }),
     PAIR_TOOLS,
   ],
   [
     "chain",
-    new ActionError("BRIDGE_REJECTED", "No.", { details: { reason: "same_chain", field: "toChain" } }),
+    new ActionError("BRIDGE_REJECTED", "No.", {
+      details: { reason: "same_chain", field: "toChain" },
+      recovery: ask("toChain"),
+    }),
     ["sodax_bridge_tokens", ...PAIR_TOOLS],
   ],
   [
     "limit",
-    new ActionError("BRIDGE_REJECTED", "No.", { details: { reason: "above_limit", field: "amount" } }),
+    new ActionError("BRIDGE_REJECTED", "No.", {
+      details: { reason: "above_limit", field: "amount" },
+      recovery: ask("amount"),
+    }),
     PAIR_TOOLS,
   ],
   ["capacity", new ActionError("BRIDGE_REJECTED", "No.", { details: { reason: "no_capacity" } })],
@@ -86,16 +93,22 @@ const SPECIAL_ERRORS: [string, ActionError, on?: ActionToolName[]][] = [
     "wallet",
     new ActionError("BRIDGE_REJECTED", "No.", {
       details: { reason: "wallet_cannot_build" },
-      hint: { balance: { chain: "solana", address: "wallet", token: "native", for: "bridge" } },
+      recovery: {
+        kind: "call",
+        target: { tool: "balance", args: { chain: "solana", address: "wallet", token: "native", for: "bridge" } },
+      },
     }),
   ],
   [
     "recipient",
-    new ActionError("INVALID_ADDRESS", "No.", { details: { missing: ["fromAddress", "toAddress"] } }),
+    new ActionError("INVALID_ADDRESS", "No.", {
+      details: { missing: ["fromAddress", "toAddress"] },
+      recovery: ask("fromAddress", "toAddress"),
+    }),
     ["sodax_bridge_prepare"],
   ],
-  ["amount", new ActionError("AMOUNT_TOO_LOW", "No.", { details: { suggestedAmount: "1", symbol: "USDC" } })],
-  ["unreadable token", new ActionError("UNKNOWN_TOKEN", "No.", { details: { reason: "unreadable" } })],
+  ["amount", new ActionError("AMOUNT_TOO_LOW", "No.", { recovery: ask("amount") })],
+  ["unreadable token", new ActionError("UNKNOWN_TOKEN", "No.", { recovery: { kind: "end" } })],
   // A code that usually passes, which its throw site says won't: handed off in the tool's own words.
   ["won't pass", new ActionError("UPSTREAM_UNAVAILABLE", "No.", { retryable: false })],
 ];
@@ -104,7 +117,7 @@ const FOR_BRIDGE = (["sodax_resolve_token", "sodax_get_balance"] as const).flatM
   [...SPECIAL_ERRORS, ["internal", new ActionError("INTERNAL", "No.")] as const].map(
     ([name, error]): [string, Decision] => [
       `${tool} for a bridge ${name}`,
-      errorDecision(error, { tool, args: { ...TOOL_ARGS[tool], for: "bridge" } }),
+      decideError(error, { tool, args: { ...TOOL_ARGS[tool], for: "bridge" } }),
     ],
   ),
 );
@@ -112,7 +125,7 @@ const NATIVE = { symbol: "ETH", address: "0x0", amount: "1", baseUnits: "1" };
 // Thrown by a tool that takes what it names: its calls are checked against that tool's inputs.
 const THROWN: Case[] = TOOLS.flatMap(tool =>
   SPECIAL_ERRORS.filter(([, , on]) => !on || on.includes(tool)).map(
-    ([name, error]): Case => [`${tool} ${name}`, tool, errorDecision(error, { tool, args: TOOL_ARGS[tool] })],
+    ([name, error]): Case => [`${tool} ${name}`, tool, decideError(error, { tool, args: TOOL_ARGS[tool] })],
   ),
 );
 const CHECKED: Case[] = [...LOOKUPS, ...ERRORS, ...THROWN];
@@ -121,7 +134,7 @@ const ALL: [string, Decision][] = [
   ...TOOLS.flatMap(tool =>
     SPECIAL_ERRORS.filter(([, , on]) => on && !on.includes(tool)).map(([name, error]): [string, Decision] => [
       `${tool} ${name}`,
-      errorDecision(error, { tool, args: TOOL_ARGS[tool] }),
+      decideError(error, { tool, args: TOOL_ARGS[tool] }),
     ]),
   ),
   ...FOR_BRIDGE,

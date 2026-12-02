@@ -5,6 +5,7 @@ import { packagedToken, stellarRecipientCheckable } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { configDisagrees } from "./chain.js";
 import { ActionError, type Product } from "./errors.js";
+import { ask } from "./recovery.js";
 import { resolveExactly } from "./resolver.js";
 import { type CatalogChain, type CatalogToken, type TokenCatalog, canUseAs } from "./tokens.js";
 
@@ -25,9 +26,11 @@ export function addressesNeeded(
   product: Product,
 ): ActionError {
   const asks = missing.map(field => addressAsk(field, from.name, to.name));
+  const [first, ...more] = missing;
   return new ActionError("INVALID_ADDRESS", `Preparing a ${product} needs ${missing.join(" and ")}.`, {
-    nextStep: `Ask the user for ${asks.join(" and ")}, then call sodax_${product}_prepare again with them.`,
-    details: { field: missing[0], missing },
+    explain: `${more.length > 0 ? "They are" : "It is"} ${asks.join(" and ")}.`,
+    details: { field: first, missing },
+    recovery: ask(first, ...more),
   });
 }
 
@@ -43,6 +46,7 @@ export function resolveSide(
     const { symbol } = resolution.token;
     throw new ActionError("RESTRICTED_TOKEN", `${symbol} on ${resolution.chain.name} can't be used on that side.`, {
       details: { side, field: `${side}Token` },
+      recovery: ask(`${side}Token`),
     });
   }
   const config = catalog.chains[resolution.chain.key];
@@ -51,8 +55,9 @@ export function resolveSide(
   if (side === "to" && config.type === "STELLAR" && !stellarRecipientCheckable(resolution.token.address)) {
     const { symbol } = resolution.token;
     throw new ActionError("RESTRICTED_TOKEN", `This server can't check that a Stellar account can receive ${symbol}.`, {
-      nextStep: `Tell the user a ${catalog.product} to ${symbol} on Stellar isn't available here for now, and ask whether they want another token.`,
+      explain: `A ${catalog.product} to ${symbol} on Stellar isn't available here for now.`,
       details: { side, field: `${side}Token` },
+      recovery: ask(`${side}Token`),
     });
   }
   // The amount is scaled by these decimals and the intent checked against this hub asset.

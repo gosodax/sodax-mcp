@@ -23,13 +23,13 @@ export interface Recipient {
 }
 
 const NOT_READY = {
-  NEAR: (symbol: string, product: Product) => ({
+  NEAR: (symbol: string) => ({
     message: `The recipient's NEAR account has no storage registered for ${symbol}.`,
-    nextStep: `Tell the user the recipient must register storage for ${symbol} on NEAR before receiving it, then call sodax_${product}_prepare again.`,
+    explain: `The recipient must register storage for ${symbol} on NEAR before receiving it.`,
   }),
-  STELLAR: (symbol: string, product: Product) => ({
+  STELLAR: (symbol: string) => ({
     message: `The recipient's Stellar account doesn't exist yet, or has no trustline for this much ${symbol}.`,
-    nextStep: `Tell the user the recipient's Stellar account must exist and add (or raise) a trustline for ${symbol} before receiving it, then call sodax_${product}_prepare again.`,
+    explain: `The recipient's Stellar account must exist and add (or raise) a trustline for ${symbol} before receiving it.`,
   }),
 };
 
@@ -44,6 +44,6 @@ export async function checkRecipient(recipient: Recipient): Promise<RecipientChe
     throw new ActionError("UPSTREAM_UNAVAILABLE", `Couldn't check the recipient on ${chainName}.`);
   }
   if (ready) return "ok";
-  const { message, nextStep } = NOT_READY[chainType](token.symbol, recipient.product);
-  throw new ActionError("DESTINATION_NOT_READY", message, { nextStep });
+  const { message, explain } = NOT_READY[chainType](token.symbol);
+  throw new ActionError("DESTINATION_NOT_READY", message, { explain });
 }

@@ -4,6 +4,7 @@
  */
 
 import { ActionError } from "./errors.js";
+import { ask } from "./recovery.js";
 
 export const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
 const MAX_UINT256 = 2n ** 256n - 1n;
@@ -17,13 +18,14 @@ export function parseUnits(amount: string, decimals: number): bigint {
     throw new ActionError(
       "INVALID_AMOUNT",
       `Give the amount as a plain decimal, with no commas or units and at most ${decimals} digits after the point.`,
-      { details: amountField },
+      { details: amountField, recovery: ask("amount") },
     );
   }
   const base = BigInt(whole + fraction.padEnd(decimals, "0"));
   if (base === 0n || base > MAX_UINT256) {
     throw new ActionError("INVALID_AMOUNT", "The amount must be more than zero and fit in 256 bits.", {
       details: amountField,
+      recovery: ask("amount"),
     });
   }
   return base;
@@ -40,10 +42,7 @@ export function amountText(amount: string | number): string {
     throw new ActionError(
       "INVALID_AMOUNT",
       'Give this amount as a string, e.g. "0.5": as a number it may not be exact.',
-      {
-        details: amountField,
-        nextStep: "Call the same tool again with amount as a string holding the user's exact amount.",
-      },
+      { details: amountField, recovery: ask("amount") },
     );
   }
   return text;

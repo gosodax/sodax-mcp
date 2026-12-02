@@ -201,7 +201,7 @@ describe("sodax_get_balance", () => {
     expect(out.error).toEqual({ code: "CHAIN_UNAVAILABLE", message: "Couldn't read Arbitrum right now." });
     // One chain's node is down, not the swap service.
     expect(out.nextStep).toBe(
-      "Call sodax_get_balance again in 30 seconds with the same arguments. If it keeps failing, stop: tell the user that chain can't be read right now (error.message names it) and to try again later.",
+      "Couldn't read Arbitrum right now. Call sodax_get_balance again in about 30 seconds with the same arguments; this server says when to stop.",
     );
     expect(recipientReady).not.toHaveBeenCalled();
   });

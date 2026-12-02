@@ -5,7 +5,7 @@ import { wordlist as italian } from "@scure/bip39/wordlists/italian";
 import { wordlist as portuguese } from "@scure/bip39/wordlists/portuguese";
 import { wordlist as spanish } from "@scure/bip39/wordlists/spanish";
 import { describe, expect, it } from "vitest";
-import { type ActionError, nextStepOf } from "./errors.js";
+import type { ActionError } from "./errors.js";
 import { findSecret, screenSecrets, secretRefusalText } from "./secrets.js";
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -138,11 +138,12 @@ describe("screenSecrets", () => {
     };
     const phrase = refusal({ chain: "arb", query: ABANDON }) as ActionError;
     expect(phrase).toMatchObject({ code: "SECRET_REJECTED", details: { field: "query" } });
-    // The code's own advice covers a key or a phrase.
-    expect(nextStepOf(phrase, "swap")).toContain("treat it as exposed");
+    // The field is asked for again; the value never goes back.
+    expect(phrase.explain).toContain("treat it as exposed");
+    expect(phrase.recovery).toEqual({ kind: "ask", fields: [{ name: "query" }] });
     expect(refusal({ address: `sodax_${"Ab3-".repeat(11)}` })).toMatchObject({
       code: "SECRET_REJECTED",
-      nextStep: expect.stringContaining("rotate that SODAX API key"),
+      explain: expect.stringContaining("rotate that one"),
     });
     expect(JSON.stringify(refusal({ query: ABANDON }))).not.toContain("abandon");
   });
@@ -170,7 +171,7 @@ describe("screenSecrets", () => {
         code: "SECRET_REJECTED",
         details: { field },
         message: expect.stringContaining("a Solana secret key or a transaction signature"),
-        nextStep: expect.stringMatching(/^If it was a private key, .*; if it was a transaction signature, /),
+        explain: expect.stringMatching(/^If it was a private key, .*; if it was a transaction signature, /),
       }),
     );
   });
@@ -179,7 +180,7 @@ describe("screenSecrets", () => {
 describe("secretRefusalText", () => {
   it("gives the same refusal as text, a 64-hex value only where the field never takes one", () => {
     expect(secretRefusalText(ABANDON, {})).toBe(
-      "SECRET_REJECTED: That looks like a private key, seed phrase or API key; it wasn't used or stored. Tell the user to treat it as exposed and move their funds, and never to paste it into a chat; ask for the wallet's public address instead.",
+      "SECRET_REJECTED: That looks like a private key, seed phrase or API key; it wasn't used or stored. The user should treat it as exposed and move their funds, and never paste one into a chat. Ask the user for what this field takes.",
     );
     const hex64 = "ab".repeat(32);
     expect(secretRefusalText(hex64, { notHex64: "an amount" })).toMatch(
@@ -188,7 +189,7 @@ describe("secretRefusalText", () => {
     expect(secretRefusalText(hex64, {})).toBeUndefined();
     // A tx hash in a bridge's field belongs to the bridge's track tool.
     expect(secretRefusalText(hex64, { notHex64: "a bridgeId", trackTool: "sodax_bridge_submit_and_track" })).toContain(
-      "pass it to sodax_bridge_submit_and_track",
+      "it goes to sodax_bridge_submit_and_track",
     );
     expect(secretRefusalText("1,000", { notHex64: "an amount" })).toBeUndefined();
   });

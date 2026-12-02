@@ -6,10 +6,9 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { registerBridgeTools } from "../bridge.js";
 import { ACTION_TOOL_NAMES, type ActionToolName, type Call, type Decision, type NextAction } from "../nextAction.js";
 import { nextActionSchema } from "../nextActionSchema.js";
-import { registerSwapTools, registerTokenTools } from "../swap.js";
+import { toolSchemas } from "./toolInputs.js";
 
 /** A tool's structured content: its result with the decision it carries. */
 export type ToolResult = Record<string, unknown> & {
@@ -79,23 +78,7 @@ const PLACEHOLDERS: Record<string, unknown> = {
   toToken: "USDC",
 };
 
-let inputs: Record<string, z.ZodObject<z.ZodRawShape>> | undefined;
-
-/** Each tool's input schema as it is registered, strict: an argument the tool doesn't take is a break too. */
-function toolInputs(): Record<string, z.ZodObject<z.ZodRawShape>> {
-  if (inputs) return inputs;
-  const recorded: Record<string, z.ZodObject<z.ZodRawShape>> = {};
-  const recorder = {
-    registerTool: (name: string, config: { inputSchema: z.ZodRawShape }) => {
-      recorded[name] = z.object(config.inputSchema).strict();
-    },
-  } as unknown as McpServer;
-  registerSwapTools(recorder);
-  registerBridgeTools(recorder);
-  registerTokenTools(recorder, ["swap", "bridge"]);
-  inputs = recorded;
-  return recorded;
-}
+const toolInputs = toolSchemas;
 
 /** Every way `tool` would refuse `args` once the fields in `fill` are added. */
 export function callBreaks({ tool, args }: Call, fill: readonly string[] = []): string[] {

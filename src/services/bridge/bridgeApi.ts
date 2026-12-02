@@ -131,8 +131,13 @@ async function buildCall<T>(schema: Schema<T>, path: string, request: BridgeRequ
       token: request.srcToken,
       for: "bridge" as const,
     };
-    const { code, message, nextStep, details } = error;
-    throw new ActionError(code, message, { nextStep, details, hint: { balance } });
+    const { code, message, explain, details, retryable } = error;
+    throw new ActionError(code, message, {
+      explain,
+      details,
+      retryable,
+      recovery: { kind: "call", target: { tool: "balance", args: balance } },
+    });
   }
 }
 
@@ -166,8 +171,8 @@ function unexpectedResponse(path: string): ActionError {
 // The route as the "Upstream call" record names it, so one query finds both; the query string is left out.
 const urlTemplate = (path: string) => routeOf(new URL(`${SODAX_BRIDGE_BASE_URL}${path}`).pathname);
 
-const rejected = (message: string, reason: string, nextStep?: string) =>
-  new ActionError("BRIDGE_REJECTED", message, { nextStep, details: { reason } });
+const rejected = (message: string, reason: string, explain?: string) =>
+  new ActionError("BRIDGE_REJECTED", message, { explain, details: { reason } });
 
 function toActionError(error: unknown, route: string): ActionError {
   if (!(error instanceof HttpError)) {
@@ -192,9 +197,14 @@ function toActionError(error: unknown, route: string): ActionError {
   // swap scopes. A new key from the portal carries both.
   if (status === 403 && apiMessage && /\bscope\b/i.test(apiMessage)) {
     return new ActionError("API_KEY_REQUIRED", "This SODAX API key isn't allowed to use the bridge service.", {
-      nextStep:
-        "Tell the user their SODAX API key was made before bridging was added and needs a new key: an organisation's Owner or Admin creates one in the partner portal, https://portal.sodax.com (API keys, then Create key).",
+      explain:
+        "That key was made before bridging was added: a new one carries it. An organisation's Owner or Admin creates one in the partner portal, https://portal.sodax.com (API keys, then Create key).",
       details: { reason: "missing_bridge_scope" },
+      recovery: {
+        kind: "user_acts",
+        question: "Can you connect with a new SODAX API key that allows bridging, then tell me?",
+        after: "resume",
+      },
     });
   }
   if (status === 401 || status === 403) {
@@ -215,7 +225,7 @@ function toActionError(error: unknown, route: string): ActionError {
     return rejected(
       "The bridge service couldn't build this bridge from that wallet.",
       "wallet_cannot_build",
-      "Check with sodax_get_balance that the wallet holds the amount plus fees on the source chain. If it doesn't, tell the user what's missing; if it does, tell the user the bridge couldn't be built right now and to try again later.",
+      "The wallet must hold the amount plus fees on the source chain.",
     );
   }
   // submit-tx never answers 404 itself, and reads no chain: one there is the route missing, the service's problem.

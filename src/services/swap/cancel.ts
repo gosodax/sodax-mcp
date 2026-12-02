@@ -8,6 +8,7 @@
 import { sourceTxHash } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
 import { afterSend } from "../shared/follow.js";
+import { ask, callAgain } from "../shared/recovery.js";
 import { checkSent } from "../shared/sentTx.js";
 import type { CancelStep, Source } from "../shared/sources/types.js";
 import { RETRY_AFTER_SEC } from "../shared/states.js";
@@ -34,29 +35,32 @@ export type CancelInput = { txHash: string; quoteId: string; cancelTxHash?: stri
 
 /** A sent cancel that isn't one the relay or the hub would act on: the right hash is asked for. */
 function wrongCancel(chain: string, reason: "reverted" | "no_log" | "swap_tx"): ActionError {
-  const [message, nextStep] = {
-    reverted: [
-      `That cancel failed on ${chain}.`,
-      "Nothing was cancelled, only gas was spent: call sodax_swap_cancel again without cancelTxHash for a new cancel to send.",
-    ],
-    no_log: [
-      `That transaction on ${chain} isn't this swap's cancel.`,
-      "Ask the user for the hash of the cancel transaction their wallet sent, and call again with it as cancelTxHash.",
-    ],
-    swap_tx: [
-      "That is the swap's own transaction, not its cancel.",
-      "Ask the user for the hash of the cancel transaction their wallet sent, and call again with it as cancelTxHash.",
-    ],
+  const message = {
+    reverted: `That cancel failed on ${chain}.`,
+    no_log: `That transaction on ${chain} isn't this swap's cancel.`,
+    swap_tx: "That is the swap's own transaction, not its cancel.",
   }[reason];
-  return new ActionError("INVALID_TX_HASH", message, { nextStep, details: { field: "cancelTxHash", reason } });
+  // A cancel that reverted cancelled nothing and was dropped (`takeCancel`): the same call without it builds another,
+  // for the user to confirm. Any other is asked for again.
+  return reason === "reverted"
+    ? new ActionError("INVALID_TX_HASH", message, {
+        explain: "Nothing was cancelled, only gas was spent.",
+        details: { field: "cancelTxHash", reason },
+        recovery: callAgain({ omit: ["cancelTxHash"] }),
+      })
+    : new ActionError("INVALID_TX_HASH", message, {
+        explain: "It is the hash of the cancel transaction the wallet sent.",
+        details: { field: "cancelTxHash", reason },
+        recovery: ask("cancelTxHash"),
+      });
 }
 
 /** A row the swap service followed for another intent: this quote's swap is another transaction. */
 const otherSwap = (chain: string) =>
   new ActionError("INVALID_TX_HASH", `That transaction on ${chain} is another swap's, not this quoteId's.`, {
-    nextStep:
-      "Either the hash or the quoteId is of another swap: ask the user for the hash of the swap they want cancelled and the quoteId it was prepared under, and call again with both.",
+    explain: "Either the hash or the quoteId is of another swap: the swap to cancel is named by both.",
     details: { field: "txHash", reason: "other" },
+    recovery: ask("txHash", "quoteId"),
   });
 
 /** The swap's own end, whatever cancel was sent: filled, cancelled, or being refunded. */

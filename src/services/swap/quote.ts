@@ -12,6 +12,7 @@ import type { PartnerFee } from "../partnerFee.js";
 import { chainRead, configDisagrees, isHubSource, sourceChainFor } from "../shared/chain.js";
 import { type RecipientCheck, checkRecipient } from "../shared/destination.js";
 import { ActionError, type Product } from "../shared/errors.js";
+import { ask, callAgain, pickOr } from "../shared/recovery.js";
 import { checkAddress, resolveExactly } from "../shared/resolver.js";
 import { type AddressField, EVM_BURN_ADDRESS, addressesNeeded, resolveSide } from "../shared/sides.js";
 import { swapMismatch } from "../shared/sources/evm.js";
@@ -111,8 +112,8 @@ const MIN_MARKET_SHARE = 0.9;
 const USUAL_MIN_USD = 1.5;
 
 /**
- * AMOUNT_TOO_LOW names an amount of the token worth about USUAL_MIN_USD, so the agent asks once
- * instead of guessing. Only a hint: unpriced, or already worth that much, keeps the plain advice.
+ * AMOUNT_TOO_LOW names an amount of the token worth about USUAL_MIN_USD, offered to the user as the one choice, so
+ * the agent asks once instead of guessing. Unpriced, or already worth that much, it stays the plain ask for an amount.
  */
 function suggestAmount(
   error: ActionError,
@@ -125,9 +126,31 @@ function suggestAmount(
   // Up to three significant digits, so the agent quotes a round figure.
   const step = 10n ** BigInt(Math.max(base.toString().length - 3, 0));
   const suggestedAmount = formatUnits(((base + step - 1n) / step) * step, token.decimals);
+  const label = `${suggestedAmount} ${token.symbol}`;
   return new ActionError("AMOUNT_TOO_LOW", error.message, {
-    nextStep: `The swap service usually quotes swaps worth about $${USUAL_MIN_USD} or more: ask the user whether to quote at least ${suggestedAmount} ${token.symbol} instead.`,
+    explain: `The swap service usually quotes swaps worth about $${USUAL_MIN_USD} or more: ${label} is about that.`,
     details: { suggestedAmount, symbol: token.symbol },
+    recovery: pickOr("amount", [{ label, args: { amount: suggestedAmount } }], `Do you want to swap ${label} instead?`),
+  });
+}
+
+/**
+ * A deadline too short to send by: once more at the default if the user asked for less (which this can't return
+ * twice), else the builds are what's slow, and a retry won't help.
+ */
+function tooShort(error: unknown, deadlineMinutes: number | undefined): unknown {
+  if (!(error instanceof ActionError) || error.code !== "DEADLINE_TOO_SHORT") return error;
+  if (deadlineMinutes !== undefined && deadlineMinutes < DEFAULT_DEADLINE_MINUTES) {
+    return new ActionError(error.code, error.message, {
+      details: error.details,
+      recovery: callAgain({ set: { deadlineMinutes: DEFAULT_DEADLINE_MINUTES } }),
+    });
+  }
+  return new ActionError(error.code, error.message, {
+    explain:
+      "Preparing took too long to leave time to send it: the swap service is slow right now, and a later try may pass.",
+    details: error.details,
+    recovery: { kind: "end" },
   });
 }
 
@@ -158,8 +181,10 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
       : undefined;
   // The recipient the swap ends with, the sender's own address included: a placeholder sender pays the burn address.
   if (toAddress !== undefined && to.config.type === "EVM" && same(toAddress, EVM_BURN_ADDRESS)) {
+    const field = input.toAddress ? "toAddress" : "fromAddress";
     throw new ActionError("INVALID_ADDRESS", `That address burns whatever it receives on ${to.chain.name}.`, {
-      details: { field: input.toAddress ? "toAddress" : "fromAddress" },
+      details: { field },
+      recovery: ask(field),
     });
   }
   const missing: AddressField[] = [];
@@ -186,7 +211,11 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
         ? suggestAmount(error, from.token, amount, await usdSent)
         : error;
     }),
-    ready ? getDeadline((input.deadlineMinutes ?? DEFAULT_DEADLINE_MINUTES) * 60) : undefined,
+    ready
+      ? getDeadline((input.deadlineMinutes ?? DEFAULT_DEADLINE_MINUTES) * 60).catch(error => {
+          throw tooShort(error, input.deadlineMinutes);
+        })
+      : undefined,
     usdSent,
     // A dead source RPC fails the quote before any steps, not the track after the user has sent them: where building
     // the swap doesn't read the chain, the source reads it first.
@@ -197,7 +226,9 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
   const minOutput = (quoted * BigInt(10_000 - slippageBps)) / 10_000n;
   if ((input.mode === "prepare" ? minOutput : quoted) === 0n) {
     const what = input.mode === "prepare" ? "the minimum received" : "the amount received";
-    const error = new ActionError("AMOUNT_TOO_LOW", `The amount is too small: ${what} would be zero.`);
+    const error = new ActionError("AMOUNT_TOO_LOW", `The amount is too small: ${what} would be zero.`, {
+      recovery: ask("amount"),
+    });
     throw suggestAmount(error, from.token, amount, usd);
   }
   const fee = partnerFee ? (amount * BigInt(partnerFee.bps)) / 10_000n : 0n;
@@ -215,7 +246,10 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
       "A swap quote is off market",
     );
     throw new ActionError("PRICE_OFF_MARKET", "The quoted amount is worth far less than the amount sent.", {
+      explain:
+        "So the swap wasn't prepared (error.usdValue sent, error.usdOut received). On a small swap, fixed fees (to Bitcoin, for one) can cost this much: a larger amount may quote fairly, or a later try.",
       details: { field: "amount", chainKey: from.chain.key, usdValue: usd?.toFixed(2), usdOut: usdOut.toFixed(2) },
+      recovery: ask("amount"),
     });
   }
 
@@ -279,7 +313,10 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
   );
   // The builds above can take most of a minute, which a short deadline can't spare.
   if (!leavesTimeToSend(deadline)) {
-    throw new ActionError("DEADLINE_TOO_SHORT", "Preparing the swap left too little time to send it.");
+    throw tooShort(
+      new ActionError("DEADLINE_TOO_SHORT", "Preparing the swap left too little time to send it."),
+      input.deadlineMinutes,
+    );
   }
 
   // Kept past the deadline, so a swap sent near it is still followed to its fill, its refund or its cancel.

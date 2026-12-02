@@ -13,7 +13,8 @@ import { wordlist as italian } from "@scure/bip39/wordlists/italian";
 import { wordlist as portuguese } from "@scure/bip39/wordlists/portuguese";
 import { wordlist as spanish } from "@scure/bip39/wordlists/spanish";
 import { BASE58, BASE58_64_BYTES, HEX_64, SODAX_KEY_PATTERN, base58Bytes, isSodaxKey } from "../../constants.js";
-import { ActionError, type Product, nextStepOf } from "./errors.js";
+import { ActionError, type Product } from "./errors.js";
+import { ask } from "./recovery.js";
 import { AMOUNT_PATTERN } from "./units.js";
 
 // A 64-byte base58 value is a Solana secret key or, as often, a Solana tx signature: refused, but hedged.
@@ -88,7 +89,10 @@ function isEd25519Keypair(bytes: Uint8Array): boolean {
 
 /** For a value that is a key or, as often, something else of the same shape. */
 const ifKeyElse = (other: string) =>
-  `If it was a private key, tell the user to treat it as exposed and move their funds; if it was ${other}.`;
+  `If it was a private key, the user should treat it as exposed and move their funds; if it was ${other}.`;
+
+/** The field it came in is asked for again, if the refusal names one: the value itself never goes back. */
+const askAgain = (field: string | undefined) => (field ? { recovery: ask(field) } : {});
 
 function secretRefusal(kind: SecretKind, field?: string): ActionError {
   const solana = kind === "solana_key_or_signature";
@@ -99,14 +103,13 @@ function secretRefusal(kind: SecretKind, field?: string): ActionError {
       : "That looks like a private key, seed phrase or API key; it wasn't used or stored.",
     {
       details: { field },
-      // The default next step covers keys and phrases; a SODAX key belongs in a header.
-      ...(kind === "api_key" && {
-        nextStep:
-          "Tell the user to rotate that SODAX API key in the partner portal (https://portal.sodax.com) and send keys only as the x-api-key header, never as a tool input.",
-      }),
-      ...(solana && {
-        nextStep: ifKeyElse("a transaction signature, this field doesn't take one, so ask for what it needs"),
-      }),
+      ...askAgain(field),
+      explain:
+        kind === "api_key"
+          ? "A SODAX API key belongs only in the x-api-key header, never in a tool input: the user should rotate that one in the partner portal (https://portal.sodax.com)."
+          : solana
+            ? ifKeyElse("a transaction signature, this field doesn't take one")
+            : "The user should treat it as exposed and move their funds, and never paste one into a chat.",
     },
   );
 }
@@ -116,7 +119,8 @@ const trackTool = (product: Product) => `sodax_${product}_submit_and_track`;
 function hex64Refusal(notA: string, field?: string, track = trackTool("swap")): ActionError {
   return new ActionError("SECRET_REJECTED", `That's a 64-hex value, not ${notA}.`, {
     details: { field },
-    nextStep: ifKeyElse(`a transaction hash, pass it to ${track}`),
+    ...askAgain(field),
+    explain: ifKeyElse(`a transaction hash, it goes to ${track}`),
   });
 }
 
@@ -163,9 +167,8 @@ export function rejectHex64Account(value: string, field: string, chainName: stri
     `That's a 64-hex value: no token SODAX ${product}s on ${chainName} has that address, and it may be a private key.`,
     {
       details: { field },
-      nextStep: ifKeyElse(
-        `a token's address, SODAX doesn't ${product} that token on ${chainName}: ask the user for another`,
-      ),
+      ...askAgain(field),
+      explain: ifKeyElse(`a token's address, SODAX doesn't ${product} that token on ${chainName}`),
     },
   );
 }
@@ -191,6 +194,6 @@ export function secretRefusalText(value: string, field: SecretField): string | u
     : field.notHex64 && HEX_64.test(value.trim())
       ? hex64Refusal(field.notHex64, undefined, field.trackTool)
       : undefined;
-  // SECRET_REJECTED's own advice names neither toolset.
-  return refusal && `${refusal.code}: ${refusal.message} ${nextStepOf(refusal, "swap")}`;
+  // Before the tool runs there is no decision to say what next: this one sentence does, and names neither toolset.
+  return refusal && `${refusal.code}: ${refusal.message} ${refusal.explain} Ask the user for what this field takes.`;
 }

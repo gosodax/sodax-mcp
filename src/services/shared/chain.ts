@@ -5,7 +5,8 @@
 
 import { logger } from "../logger.js";
 import { type ChainInfo } from "../sodaxApi.js";
-import { ActionError, type Product, nextStepOf } from "./errors.js";
+import { ActionError, type Product } from "./errors.js";
+import { ask, pickOr } from "./recovery.js";
 import { catalogChains, chainOptions, isSource, toChain } from "./resolver.js";
 import { pinnedSourceOf, sourceChainKeys } from "./sources/index.js";
 import type { Source, SourceChain } from "./sources/types.js";
@@ -19,17 +20,15 @@ export function sourceTxHash(source: Source, value: string, product: Product, fi
   const { format, spell } = source.adapter.txHash;
   const txHash = spell(value.trim());
   if (txHash === undefined) {
-    const refusal = (nextStep?: string) =>
-      new ActionError("INVALID_TX_HASH", `That isn't a transaction hash on ${source.chain.name}.`, {
-        nextStep,
-        details: { field, format },
-      });
-    // A batch id is EVM's: a wallet that sent a batch reports both.
-    throw source.adapter.family === "EVM"
-      ? refusal(
-          `${nextStepOf(refusal(), product)} From a batch, it's the transaction hash wallet_getCallsStatus reports, not the batch id.`,
-        )
-      : refusal();
+    throw new ActionError("INVALID_TX_HASH", `That isn't a transaction hash on ${source.chain.name}.`, {
+      // A batch id is EVM's: a wallet that sent a batch reports both.
+      explain:
+        source.adapter.family === "EVM"
+          ? `The ${product}'s is as the wallet shows it (error.format). From a batch, it's the transaction hash wallet_getCallsStatus reports, not the batch id.`
+          : `The ${product}'s is as the wallet shows it (error.format).`,
+      details: { field, format },
+      recovery: ask({ name: field, format }),
+    });
   }
   return txHash;
 }
@@ -57,15 +56,14 @@ function unsupportedSource(
   sent = false,
 ): ActionError {
   const names = sources.map(({ name }) => name).join(", ");
-  const nextStep = sent
-    ? `No ${product} can start from ${chain.name}: ask the user which chain they sent the ${product} from${names && ` (one of ${names})`} and pass its key.`
-    : names && `A ${product} can start only from ${names}: ask the user to ${product} from one of them.`;
   const field = sent ? "chain" : "fromChain";
   const plural = product === "bridge" ? "Bridges" : "Swaps";
   return new ActionError("UNSUPPORTED_SOURCE", `${plural} from ${chain.name} aren't supported here.`, {
-    nextStep: nextStep || undefined,
+    ...(names && {
+      explain: sent ? `A ${product} here was sent from one of ${names}.` : `A ${product} can start only from ${names}.`,
+    }),
     details: { field, ...(sources.length > 0 && { sourceChains: sources }) },
-    hint: { options: chainOptions(sources, field) },
+    recovery: pickOr(field, chainOptions(sources, field)),
   });
 }
 

@@ -13,6 +13,7 @@ import { TtlCache } from "../ttlCache.js";
 import { alertOperator } from "./alerts.js";
 import { ActionError, type Product } from "./errors.js";
 import type { Records, StoredRecord } from "./recordStore.js";
+import { ask } from "./recovery.js";
 import { checkSent } from "./sentTx.js";
 import type { Source } from "./sources/types.js";
 import { type FollowState, RETRY_AFTER_SEC, isWaiting } from "./states.js";
@@ -110,31 +111,36 @@ export function afterSend(error: unknown, product: Product): unknown {
 }
 
 /**
- * A transaction that can't be the one to submit: the right hash is asked for. What the user must not do comes from the
- * decision, which knows a send came before (`errorDecision`).
+ * A transaction that can't be the one to submit: the right hash is asked for. That nothing is to be sent again is the
+ * decision's to say, which knows a send came before (`errorDecision`).
  */
 function wrongTx(product: Product, chain: string, reason: "reverted" | "no_log" | "unseen" | "other"): ActionError {
-  const ask = `ask the user for the hash of the ${product} transaction their wallet sent on ${chain} (not the approve's; from a batch, the transaction hash wallet_getCallsStatus reports, not the batch id), and call again with it`;
+  const which = `It is the hash of the ${product} transaction the wallet sent on ${chain}: not the approve's, and from a batch, the transaction hash wallet_getCallsStatus reports, not the batch id.`;
   const id = product === "bridge" ? "bridgeId" : "quoteId";
-  const [message, nextStep] = {
+  const [message, explain] = {
     reverted: [
       `That transaction failed on ${chain}.`,
-      `A transaction that failed moved nothing. Ask the user whether their wallet shows another transaction for this ${product} (a retry, or the ${product} step after an approve): if it does, call again with that one's hash. Only if the wallet shows no other may they prepare a new ${product}.`,
+      `A transaction that failed moved nothing: the wallet may show another for this ${product} (a retry, or the ${product} step after an approve). Only if it shows none may the user prepare a new ${product}. ${which}`,
     ],
     no_log: [
       `That transaction on ${chain} isn't a SODAX ${product}.`,
-      `It succeeded but sent nothing to SODAX: ${ask}.`,
+      `It succeeded but sent nothing to SODAX. ${which}`,
     ],
     unseen: [
       `${chain}'s node doesn't have that transaction.`,
-      `Check that it is a transaction hash on ${chain}: ${ask}. Only if the wallet shows it was never sent was nothing sent.`,
+      `It may not be a transaction hash on ${chain}. ${which}`,
     ],
     other: [
       `That transaction on ${chain} is another ${product}'s, not this ${id}'s.`,
-      `Either the hash or the ${id} is of another ${product}: ${ask}, or with the ${id} that transaction was prepared under.`,
+      `Either the hash or the ${id} is of another ${product}. ${which}`,
     ],
   }[reason];
-  return new ActionError("INVALID_TX_HASH", message, { nextStep, details: { field: "txHash", reason } });
+  return new ActionError("INVALID_TX_HASH", message, {
+    explain,
+    details: { field: "txHash", reason },
+    recovery: ask("txHash"),
+    ...(reason === "reverted" && { nothingSent: true }),
+  });
 }
 
 // Transactions whose own log was read as this record's: not read again for an hour.

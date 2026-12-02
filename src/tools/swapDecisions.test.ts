@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { SODAX_HELP_DESK } from "../constants.js";
+import { SODAX_HELP_DESK, SWAP_HELP } from "../constants.js";
 import type { BalanceResult } from "../services/shared/balance.js";
 import { ACTION_ERROR_CODES, ActionError, type ActionErrorCode, RETRYABLE_CODES } from "../services/shared/errors.js";
+import { type Recovery, ask, callAgain, pickOr } from "../services/shared/recovery.js";
 import type { Resolution } from "../services/shared/resolver.js";
 import type { CatalogToken } from "../services/shared/tokens.js";
 import type { SwapQuote } from "../services/swap/quote.js";
 import { TOOL_ARGS, TOOL_FIELD, type ToolResult, contractBreaks } from "./__fixtures__/nextActionChecks.js";
 import { ARBITRUM, LATER, PRICE, QUOTE_ID, READY, SONIC, SUI, TX, failure } from "./__fixtures__/swapResults.js";
+import { allInputs, decideError } from "./__fixtures__/toolInputs.js";
 import { balanceDecision, resolveDecision } from "./commonDecisions.js";
-import { errorDecision } from "./errorDecisions.js";
 import type { ActionToolName, Decision, NextAction } from "./nextAction.js";
 import { quoteDecision } from "./swapDecisions.js";
 
@@ -25,10 +26,10 @@ const failed = (code: ActionErrorCode, tool: ActionToolName, details?: Record<st
   decided(failure(code, tool, TOOL_ARGS[tool], details, retryable));
 const REJECTIONS = ["no_route", "no_liquidity", "amount_too_large", "wallet_cannot_build", "trustline_room"];
 const offering = (code: ActionErrorCode, tool: ActionToolName) =>
-  errorDecision(
+  decideError(
     new ActionError(code, "No.", {
       details: { field: TOOL_FIELD[tool] },
-      hint: { options: [{ label: "The other one", args: { [TOOL_FIELD[tool]]: TX } }] },
+      recovery: pickOr(TOOL_FIELD[tool], [{ label: "The other one", args: { [TOOL_FIELD[tool]]: TX } }]),
     }),
     { tool, args: TOOL_ARGS[tool] },
   );
@@ -209,50 +210,58 @@ describe("resolveDecision", () => {
 });
 
 describe("errorDecision", () => {
+  const PRICE_ARGS = TOOL_ARGS.sodax_swap_price;
+  const PREPARE_ARGS = TOOL_ARGS.sodax_swap_prepare;
+  const TRACK_ARGS = TOOL_ARGS.sodax_swap_submit_and_track;
+  const failing = (error: ActionError, tool: ActionToolName, args = TOOL_ARGS[tool]) =>
+    decideError(error, { tool, args });
+
   it("builds another cancel after one that reverted, instead of asking for a hash that cancelled nothing", () => {
     const reverted = new ActionError("INVALID_TX_HASH", "That cancel failed on Arbitrum.", {
-      nextStep: "Nothing was cancelled, only gas was spent: call sodax_swap_cancel again without cancelTxHash.",
       details: { field: "cancelTxHash", reason: "reverted" },
+      recovery: callAgain({ omit: ["cancelTxHash"] }),
     });
     const args = { txHash: TX, quoteId: QUOTE_ID, cancelTxHash: `0x${"c".repeat(64)}` };
-    const decision = errorDecision(reverted, { tool: "sodax_swap_cancel", args });
+    const decision = failing(reverted, "sodax_swap_cancel", args);
     expect(decision).toMatchObject({
       terminal: false,
       nextAction: { type: "call_tool", tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: QUOTE_ID } },
     });
     expect(decision.nextAction).not.toHaveProperty("args.cancelTxHash");
+    // The swap itself was sent: that stands.
+    expect(decision.nextStep).toContain("must not send the swap again");
   });
 
-  it("lets the user prepare again after a swap transaction that reverted, and says no word of not sending", () => {
+  it("says no word of not sending after the swap's own transaction failed on chain: it moved nothing", () => {
     const reverted = new ActionError("INVALID_TX_HASH", "That transaction failed on Arbitrum.", {
-      nextStep: "If it is the swap's transaction, nothing left the wallet but gas: the user can prepare a new swap.",
       details: { field: "txHash", reason: "reverted" },
+      recovery: ask("txHash"),
+      nothingSent: true,
     });
-    const { nextStep } = errorDecision(reverted, {
-      tool: "sodax_swap_submit_and_track",
-      args: { txHash: TX, quoteId: QUOTE_ID },
-    });
-    expect(nextStep).not.toContain("must not send");
+    const decision = failing(reverted, "sodax_swap_submit_and_track");
+    expect(decision.nextStep).not.toContain("must not send");
+    expect(decision.nextAction).toMatchObject({ type: "ask_user", answer: { fields: [{ name: "txHash" }] } });
   });
 
-  const option = { label: "Arbitrum", args: { fromChain: ARBITRUM.key } };
-  const PRICE_ARGS = TOOL_ARGS.sodax_swap_price;
-
-  it("offers the options a failure carries, each the same call with its args, and asks for the field without", () => {
-    const withOptions = errorDecision(
-      new ActionError("UNSUPPORTED_SOURCE", "No.", { details: { field: "fromChain" }, hint: { options: [option] } }),
-      { tool: "sodax_swap_price", args: PRICE_ARGS },
+  it("offers the choices a failure carries, each the same call changed, and asks for the field without any", () => {
+    const withChoices = failing(
+      new ActionError("UNSUPPORTED_SOURCE", "No.", {
+        recovery: pickOr("fromChain", [{ label: "Arbitrum", args: { fromChain: ARBITRUM.key } }]),
+      }),
+      "sodax_swap_price",
     );
-    expect(withOptions).toMatchObject({ terminal: false });
-    expect(withOptions.nextAction).toEqual({
+    expect(withChoices.nextAction).toEqual({
       type: "ask_user",
       question: "Which chain do you mean?",
       options: [
         { label: "Arbitrum", call: { tool: "sodax_swap_price", args: { ...PRICE_ARGS, fromChain: ARBITRUM.key } } },
       ],
     });
-    const { toToken: _asked, ...rest } = TOOL_ARGS.sodax_swap_prepare;
-    expect(failed("RESTRICTED_TOKEN", "sodax_swap_prepare", { side: "to", field: "toToken" }).nextAction).toEqual({
+    const { toToken: _asked, ...rest } = PREPARE_ARGS;
+    expect(
+      failing(new ActionError("RESTRICTED_TOKEN", "No.", { recovery: pickOr("toToken", []) }), "sodax_swap_prepare")
+        .nextAction,
+    ).toEqual({
       type: "ask_user",
       question: "What is the token to receive?",
       // The field asked for is left out of the call: the user's answer is the only value for it.
@@ -260,95 +269,130 @@ describe("errorDecision", () => {
     });
   });
 
+  it("changes a token and its chain together when a choice names both", () => {
+    const decision = failing(
+      new ActionError("UNKNOWN_TOKEN", "No.", {
+        recovery: pickOr("toToken", [{ label: "USDC on Sonic", args: { toChain: SONIC.key, toToken: "0x29" } }]),
+      }),
+      "sodax_swap_price",
+    );
+    expect(decision.nextAction).toMatchObject({
+      options: [{ call: { args: { ...PRICE_ARGS, toChain: SONIC.key, toToken: "0x29" } } }],
+    });
+  });
+
+  it("asks for an address a prepare can leave out, though the call doesn't carry it", () => {
+    const { fromAddress: _missing, ...args } = PREPARE_ARGS;
+    const decision = failing(
+      new ActionError("INVALID_ADDRESS", "No.", { recovery: ask("fromAddress") }),
+      "sodax_swap_prepare",
+      args,
+    );
+    expect(decision.nextAction).toEqual({
+      type: "ask_user",
+      question: "What is your wallet address on the source chain?",
+      answer: { fields: [{ name: "fromAddress" }], call: { tool: "sodax_swap_prepare", args } },
+    });
+  });
+
   it("asks for a pasted secret's own field again, and never hands it back", () => {
     const secret = "abandon ".repeat(11).concat("about");
-    const decision = errorDecision(new ActionError("SECRET_REJECTED", "No.", { details: { field: "fromAddress" } }), {
-      tool: "sodax_swap_prepare",
-      args: { ...TOOL_ARGS.sodax_swap_prepare, fromAddress: secret },
-    });
-    const { fromAddress: _secret, ...rest } = TOOL_ARGS.sodax_swap_prepare;
+    const decision = failing(
+      new ActionError("SECRET_REJECTED", "No.", { details: { field: "fromAddress" }, recovery: ask("fromAddress") }),
+      "sodax_swap_prepare",
+      { ...PREPARE_ARGS, fromAddress: secret },
+    );
+    const { fromAddress: _secret, ...rest } = PREPARE_ARGS;
     expect(decision.nextAction).toEqual({
       type: "ask_user",
       question: "What is your wallet address on the source chain?",
       answer: { fields: [{ name: "fromAddress" }], call: { tool: "sodax_swap_prepare", args: rest } },
     });
-    expect(failed("SECRET_REJECTED", "sodax_swap_submit_and_track", { field: "txHash" }).nextAction).toMatchObject({
-      answer: { fields: [{ name: "txHash" }], call: { args: { quoteId: QUOTE_ID } } },
-    });
+    expect(JSON.stringify(decision)).not.toContain("abandon");
   });
 
-  it("returns an off-market price to the tool that priced it", () => {
-    expect(failed("PRICE_OFF_MARKET", "sodax_swap_price", { field: "amount" }).nextAction).toMatchObject({
-      answer: { fields: [{ name: "amount" }], call: { tool: "sodax_swap_price" } },
-    });
-  });
-
-  it("offers a suggested amount as the same call with it, and asks for one without it", () => {
-    expect(failed("AMOUNT_TOO_LOW", "sodax_swap_price", { suggestedAmount: "1.5", symbol: "USDC" }).nextAction).toEqual(
-      {
-        type: "ask_user",
-        question: "Do you want to swap 1.5 USDC instead?",
-        options: [{ label: "1.5 USDC", call: { tool: "sodax_swap_price", args: { ...PRICE_ARGS, amount: "1.5" } } }],
-      },
+  it("offers a suggested amount as the same call with it", () => {
+    const decision = failing(
+      new ActionError("AMOUNT_TOO_LOW", "No.", {
+        recovery: pickOr(
+          "amount",
+          [{ label: "1.5 USDC", args: { amount: "1.5" } }],
+          "Do you want to swap 1.5 USDC instead?",
+        ),
+      }),
+      "sodax_swap_price",
     );
-    expect(failed("AMOUNT_TOO_LOW", "sodax_swap_price").nextAction).toMatchObject({
+    expect(decision.nextAction).toEqual({
       type: "ask_user",
-      answer: { fields: [{ name: "amount" }] },
+      question: "Do you want to swap 1.5 USDC instead?",
+      options: [{ label: "1.5 USDC", call: { tool: "sodax_swap_price", args: { ...PRICE_ARGS, amount: "1.5" } } }],
     });
   });
 
-  it("retries a short deadline at 15 minutes, and ends one already that long", () => {
-    const args = { ...TOOL_ARGS.sodax_swap_prepare, deadlineMinutes: 5 };
-    const short = errorDecision(new ActionError("DEADLINE_TOO_SHORT", "No."), { tool: "sodax_swap_prepare", args });
+  it("prepares again at the deadline it is told, at once", () => {
+    const args = { ...PREPARE_ARGS, deadlineMinutes: 5 };
+    const short = failing(
+      new ActionError("DEADLINE_TOO_SHORT", "That deadline leaves too little time to send the swap.", {
+        recovery: callAgain({ set: { deadlineMinutes: 15 } }),
+      }),
+      "sodax_swap_prepare",
+      args,
+    );
     expect(short.nextAction).toEqual({
       type: "call_tool",
       tool: "sodax_swap_prepare",
       args: { ...args, deadlineMinutes: 15 },
       afterSec: 0,
     });
-    expect(short.nextStep).toBe("Call sodax_swap_prepare again with a longer deadlineMinutes, e.g. 15.");
-    // The retry's own failure can't ask for a third: at the default the branch isn't taken.
-    const long = failed("DEADLINE_TOO_SHORT", "sodax_swap_prepare");
-    expect(long).toMatchObject({ nextAction: { type: "done" }, terminal: true });
-    expect(long.nextStep).not.toContain("deadlineMinutes");
+    expect(short.nextStep).toBe(
+      "That deadline leaves too little time to send the swap. Call sodax_swap_prepare again with deadlineMinutes set to 15.",
+    );
   });
 
-  it.each([
-    ["no_route", "ask_user"],
-    ["no_liquidity", "ask_user"],
-    ["amount_too_large", "ask_user"],
-    ["trustline_room", "ask_user"],
-    ["rejected", "done"],
-  ])("moves on from SWAP_REJECTED %s with a %s", (reason, expected) => {
-    expect(type(failed("SWAP_REJECTED", "sodax_swap_prepare", { reason }))).toBe(expected);
+  it.each<[string, Recovery | undefined, NextAction["type"]]>([
+    ["asked for", ask("amount", { name: "toToken", optional: true }), "ask_user"],
+    ["the user's to see to", { kind: "user_acts", question: "Can you raise it?", after: "resume" }, "ask_user"],
+    ["nothing to try", undefined, "done"],
+  ])("moves on from a refusal with %s as a %s", (_name, recovery, expected) => {
+    expect(type(failing(new ActionError("SWAP_REJECTED", "No.", { recovery }), "sodax_swap_prepare"))).toBe(expected);
   });
 
-  it("asks for another amount, and optionally another token, when a swap has no route", () => {
-    const { amount: _asked, ...rest } = TOOL_ARGS.sodax_swap_prepare;
-    expect(failed("SWAP_REJECTED", "sodax_swap_prepare", { reason: "no_route" }).nextAction).toMatchObject({
+  it("asks for another amount, and optionally another token, keeping the token it has", () => {
+    const { amount: _asked, ...rest } = PREPARE_ARGS;
+    const decision = failing(
+      new ActionError("SWAP_REJECTED", "No.", { recovery: ask("amount", { name: "toToken", optional: true }) }),
+      "sodax_swap_prepare",
+    );
+    expect(decision.nextAction).toMatchObject({
       // toToken stays in the call: it's replaced only if the user names another.
       answer: { fields: [{ name: "amount" }, { name: "toToken", optional: true }], call: { args: rest } },
     });
   });
 
-  it("makes the same call again once the user has set their wallet up", () => {
-    expect(failed("SWAP_REJECTED", "sodax_swap_prepare", { reason: "trustline_room" }).nextAction).toMatchObject({
+  it("makes the same call again once the user has seen to what only they can", () => {
+    const trustline = new ActionError("SWAP_REJECTED", "No.", {
+      recovery: { kind: "user_acts", question: "Can you raise it?", after: "resume" },
+    });
+    expect(failing(trustline, "sodax_swap_prepare").nextAction).toMatchObject({
       type: "ask_user",
-      retry: { tool: "sodax_swap_prepare", args: TOOL_ARGS.sodax_swap_prepare },
+      retry: { tool: "sodax_swap_prepare", args: PREPARE_ARGS },
     });
     for (const code of ["DESTINATION_NOT_READY", "API_KEY_REQUIRED", "QUOTE_KEY_MISMATCH"] as const) {
       expect(failed(code, "sodax_swap_prepare").nextAction).toMatchObject({
         type: "ask_user",
-        retry: { tool: "sodax_swap_prepare", args: TOOL_ARGS.sodax_swap_prepare },
+        retry: { tool: "sodax_swap_prepare", args: PREPARE_ARGS },
       });
     }
   });
 
   it("checks the balance a wallet couldn't build from, with the quote's canonical arguments", () => {
     const balance = { chain: "sui", address: "0xuser", token: "0x2::sui::SUI" };
-    const decision = errorDecision(
-      new ActionError("SWAP_REJECTED", "No.", { details: { reason: "wallet_cannot_build" }, hint: { balance } }),
-      { tool: "sodax_swap_prepare", args: {} },
+    const decision = failing(
+      new ActionError("SWAP_REJECTED", "No.", {
+        recovery: { kind: "call", target: { tool: "balance", args: balance } },
+      }),
+      "sodax_swap_prepare",
+      {},
     );
     expect(decision.nextAction).toEqual({ type: "call_tool", tool: "sodax_get_balance", args: balance, afterSec: 0 });
   });
@@ -363,22 +407,70 @@ describe("errorDecision", () => {
   });
 
   it("ends a failure its throw site says won't pass, whatever its code's default", () => {
-    const bug = new ActionError("INTERNAL", "No.", { retryable: false, nextStep: "Don't repeat it." });
-    expect(errorDecision(bug, { tool: "sodax_swap_prepare", args: {} })).toEqual({
-      nextStep: "Don't repeat it.",
+    const bug = new ActionError("INTERNAL", "No.", { retryable: false, explain: "It builds the same way each time." });
+    expect(failing(bug, "sodax_swap_prepare", {})).toEqual({
+      nextStep: `No. It builds the same way each time. Calling again won't help: tell the user. ${SWAP_HELP}`,
       nextAction: { type: "done" },
       terminal: true,
     });
-    // After a send, its sentence says the same: no call again.
-    expect(errorDecision(bug, { tool: "sodax_swap_submit_and_track", args: {} }).nextStep).toBe(
-      "Don't repeat it. The user must not send the swap again.",
-    );
+    // After a send, the hand-off says the same: no call again, nothing sent again.
+    const sent = failing(bug, "sodax_swap_submit_and_track", {});
+    expect(sent).toMatchObject({ terminal: true, outcome: "unknown" });
+    expect(sent.nextStep).toContain("must not send it again");
   });
 
-  it("never asks for an amount after a send: track and cancel take none", () => {
-    const decision = failed("SWAP_REJECTED", "sodax_swap_cancel", { reason: "no_liquidity" });
-    expect(decision).toMatchObject({ nextAction: { type: "done", outcome: "unknown" }, terminal: true });
-    expect(decision.nextStep).toContain(SODAX_HELP_DESK);
+  it("ends a retry its throw site says won't pass: a retry only of what may", () => {
+    const decision = failing(
+      new ActionError("UPSTREAM_UNAVAILABLE", "No.", { retryable: false, recovery: { kind: "retry" } }),
+      "sodax_swap_price",
+    );
+    expect(decision).toMatchObject({ terminal: true, nextAction: { type: "done" } });
+  });
+
+  // After a send nothing prepares or sends again, nor changes what was sent, whichever way a recovery asks for it.
+  it.each<[string, Recovery]>([
+    ["asking for an amount", ask("amount")],
+    ["offering another token", pickOr("toToken", [{ label: "USDC", args: { toToken: "0x1" } }])],
+    ["changing the amount", callAgain({ set: { amount: "2" } })],
+    ["a choice that sets the recipient", pickOr("txHash", [{ label: "Another", args: { toAddress: "0x1" } }])],
+  ])("never ends in a new swap after a send: %s", (_name, recovery) => {
+    for (const tool of AFTER_SEND) {
+      const decision = failing(new ActionError("SWAP_REJECTED", "No.", { recovery }), tool);
+      expect(decision).toMatchObject({ terminal: true, nextAction: { type: "done", outcome: "unknown" } });
+      expect(decision.nextStep).toContain(SODAX_HELP_DESK);
+    }
+  });
+
+  it("never names a tool this connection doesn't serve, nor an argument its tool doesn't take", () => {
+    const balance = { chain: "sui", address: "0xuser", token: "0x2::sui::SUI" };
+    const noBalanceTool = decideError(
+      new ActionError("SWAP_REJECTED", "No.", {
+        recovery: { kind: "call", target: { tool: "balance", args: balance } },
+      }),
+      {
+        tool: "sodax_swap_prepare",
+        args: PREPARE_ARGS,
+        inputs: tool => (tool === "sodax_get_balance" ? undefined : allInputs(tool)),
+      },
+    );
+    expect(noBalanceTool).toMatchObject({ terminal: true, nextAction: { type: "done" } });
+    const strayField = failing(
+      new ActionError("INVALID_AMOUNT", "No.", { recovery: ask("slippage") }),
+      "sodax_swap_price",
+    );
+    expect(strayField).toMatchObject({ terminal: true, nextAction: { type: "done" } });
+  });
+
+  it("never offers a choice that reads as a secret", () => {
+    const secret = "abandon ".repeat(11).concat("about");
+    const decision = failing(
+      new ActionError("UNKNOWN_TOKEN", "No.", {
+        recovery: pickOr("toToken", [{ label: secret, args: { toToken: "0x1" } }]),
+      }),
+      "sodax_swap_price",
+    );
+    expect(decision).toMatchObject({ terminal: true });
+    expect(JSON.stringify(decision)).not.toContain("abandon");
   });
 
   it("retries a failure that may pass with the same call and its full arguments, counting nothing", () => {
@@ -392,29 +484,24 @@ describe("errorDecision", () => {
     // After a send, never terminal: a later track can still answer, and the deposit may be unsubmitted.
     expect(find("sodax_swap_submit_and_track UPSTREAM_UNAVAILABLE")).toMatchObject({
       terminal: false,
-      nextAction: {
-        type: "call_tool",
-        tool: "sodax_swap_submit_and_track",
-        args: TOOL_ARGS.sodax_swap_submit_and_track,
-        afterSec: 30,
-      },
+      nextAction: { type: "call_tool", tool: "sodax_swap_submit_and_track", args: TRACK_ARGS, afterSec: 30 },
     });
   });
 
-  it("says when a failure that may pass is retried, as the action does, and what to do if it keeps failing", () => {
+  it("says when a failure that may pass is retried, as the action does, and that this server says when to stop", () => {
     expect(find("sodax_swap_price UPSTREAM_UNAVAILABLE").nextStep).toBe(
-      "Call sodax_swap_price again in 30 seconds with the same arguments. If it keeps failing, stop: tell the user the SODAX swap service is unavailable right now.",
+      "No. Call sodax_swap_price again in about 30 seconds with the same arguments; this server says when to stop.",
     );
     expect(find("sodax_swap_submit_and_track UPSTREAM_UNAVAILABLE").nextStep).toBe(
-      `Call sodax_swap_submit_and_track again in 30 seconds with the same arguments, and don't send the swap again meanwhile. If it keeps failing, stop: tell the user this server can't follow the swap right now, that they must not send it again, and to give the swap's transaction hash and this result's requestId to ${SODAX_HELP_DESK}.`,
+      "No. Call sodax_swap_submit_and_track again in about 30 seconds with the same arguments; this server says when to stop. The user must not send the swap again.",
     );
-    const custom = new ActionError("RATE_LIMITED", "Full.", {
-      nextStep: "Wait retryAfterSec seconds, then try again. sodax_swap_price still works meanwhile: it holds none.",
+    const full = new ActionError("RATE_LIMITED", "Full.", {
+      explain: "sodax_swap_price still works meanwhile: it holds none.",
       details: { retryAfterSec: 40 },
     });
-    expect(errorDecision(custom, { tool: "sodax_swap_prepare", args: {} })).toMatchObject({
+    expect(failing(full, "sodax_swap_prepare")).toMatchObject({
       nextStep:
-        "Wait retryAfterSec seconds, then try again. sodax_swap_price still works meanwhile: it holds none. To retry, call sodax_swap_prepare again in 40 seconds with the same arguments.",
+        "Full. sodax_swap_price still works meanwhile: it holds none. Call sodax_swap_prepare again in about 40 seconds with the same arguments; this server says when to stop.",
       nextAction: { afterSec: 40 },
     });
   });
@@ -422,36 +509,40 @@ describe("errorDecision", () => {
   it("ends a failure that may pass once this server has retried it long enough, before and after a send", () => {
     const down = new ActionError("UPSTREAM_UNAVAILABLE", "Down.");
     const prepare = (failingForMs: number) =>
-      errorDecision(down, { tool: "sodax_swap_prepare", args: {}, failingForMs });
+      decideError(down, { tool: "sodax_swap_prepare", args: PREPARE_ARGS, failingForMs });
     expect(prepare(3 * 60_000 - 1)).toMatchObject({ terminal: false, nextAction: { type: "call_tool" } });
     expect(prepare(3 * 60_000)).toMatchObject({ terminal: true, nextAction: { type: "done" } });
+    expect(prepare(3 * 60_000).nextStep).toContain("kept failing for 3 minutes");
     const track = (failingForMs: number) =>
-      errorDecision(down, { tool: "sodax_swap_submit_and_track", args: {}, failingForMs });
+      decideError(down, { tool: "sodax_swap_submit_and_track", args: TRACK_ARGS, failingForMs });
     expect(track(3 * 60_000)).toMatchObject({ terminal: false });
     const ended = track(30 * 60_000);
     expect(ended).toMatchObject({ terminal: true, outcome: "unknown", nextAction: { type: "done" } });
     expect(ended.nextStep).toContain("must not send it again");
   });
 
-  it("ends a generic rejection before a send with a sentence that doesn't ask to try again", () => {
-    const decision = errorDecision(new ActionError("SWAP_REJECTED", "No."), { tool: "sodax_swap_prepare", args: {} });
+  it("ends a refusal with nothing to try with a sentence that doesn't ask to try again", () => {
+    const decision = failing(new ActionError("SWAP_REJECTED", "No."), "sodax_swap_prepare", {});
     expect(decision).toMatchObject({ terminal: true, nextAction: { type: "done" } });
-    expect(decision.nextStep).toContain("start over");
+    expect(decision.nextStep).toContain("Calling again won't help");
   });
 
   it.each(ACTION_ERROR_CODES)("never writes back a value that reads as a secret, whatever %s refused", code => {
     const refused = "abandon ".repeat(11).concat("about");
     for (const tool of [...PRE_SEND, ...AFTER_SEND]) {
-      const decision = errorDecision(new ActionError(code, "No.", { details: { field: "query" } }), {
-        tool,
-        args: { query: refused, deadlineMinutes: 5 },
-      });
+      const decision = decideError(
+        new ActionError(code, "No.", { details: { field: "query" }, recovery: ask("query") }),
+        {
+          tool,
+          args: { query: refused, deadlineMinutes: 5 },
+        },
+      );
       expect(JSON.stringify(decision)).not.toContain("abandon");
     }
   });
 
-  it("ends a failure whose throw site named no field", () => {
-    expect(failed("INVALID_AMOUNT", "sodax_swap_price")).toMatchObject({
+  it("ends a failure whose throw site said nothing of what to ask", () => {
+    expect(failed("INVALID_AMOUNT", "sodax_swap_price", { field: "amount" })).toMatchObject({
       nextAction: { type: "done" },
       terminal: true,
     });

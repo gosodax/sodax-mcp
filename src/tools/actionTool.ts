@@ -19,8 +19,7 @@ import { screenSecrets } from "../services/shared/secrets.js";
 import { markFailure } from "../services/toolFailure.js";
 import { registerAppTool } from "../services/toolRegistry.js";
 import { TtlCache } from "../services/ttlCache.js";
-import { helpFor } from "./commonDecisions.js";
-import { errorDecision } from "./errorDecisions.js";
+import { type ToolInputs, errorDecision } from "./errorDecisions.js";
 import { type ActionToolName, type Decision, OUTCOMES } from "./nextAction.js";
 import { nextActionField } from "./nextActionSchema.js";
 
@@ -40,6 +39,14 @@ const failingSince = new TtlCache(60 * 60 * 1000, 10_000);
 /** Test only. */
 export function clearFailingSince(): void {
   failingSince.clear();
+}
+
+// Each connection's action tools and their inputs, as registered: what a failure's next call may name and take.
+const servedInputs = new WeakMap<McpServer, Map<string, z.ZodObject<z.ZodRawShape>>>();
+
+/** The inputs of the action tools `server` serves, by name. */
+export function inputsOf(server: McpServer): ToolInputs {
+  return tool => servedInputs.get(server)?.get(tool);
 }
 
 /**
@@ -99,7 +106,12 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
       });
     }
     const out = { error: { ...failure.details, code: failure.code, message: failure.message } };
-    const decision = errorDecision(failure, { tool: name, args, failingForMs: failingFor(failure, args) });
+    const decision = errorDecision(failure, {
+      tool: name,
+      args,
+      inputs: inputsOf(server),
+      failingForMs: failingFor(failure, args),
+    });
     const result = toResult({ status: "error", ...out, ...decision }, true);
     // A bug's "Tool call" record is the error, with its class and stack (never its message: SDK and viem errors can
     // carry what the agent sent).
@@ -125,7 +137,6 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
       const bug = new ActionError("INTERNAL", "This server built a result outside its contract.", {
         // The same call builds it the same way, and a prepare holds a quote each time.
         retryable: false,
-        nextStep: `Tell the user this server can't answer that call right now, and not to repeat it. ${helpFor(product)}`,
         details: { reason: "output_contract" },
       });
       return failed(bug, args, thrown ?? bug);
@@ -137,6 +148,9 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
       return broken(error);
     }
   };
+  const served = servedInputs.get(server) ?? new Map<string, z.ZodObject<z.ZodRawShape>>();
+  served.set(name, z.object(input as z.ZodRawShape));
+  servedInputs.set(server, served);
   // ToolCallback<Args> is a conditional type TypeScript can't narrow while Args is generic;
   // for a zod shape it is exactly (args: ShapeOutput<Args>, extra) => CallToolResult.
   registerAppTool(

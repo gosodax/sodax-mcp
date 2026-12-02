@@ -243,7 +243,6 @@ export class Records<T extends StoredRecord> {
 
   private full(now: number, until: number): ActionError {
     return new ActionError("RATE_LIMITED", FULL[this.product], {
-      nextStep: `Tell the user too many ${this.product}s were prepared here, and wait retryAfterSec seconds before preparing again.`,
       details: { retryAfterSec: Math.min(300, Math.max(1, Math.ceil((until - now) / 1000))), reason: "store" },
     });
   }

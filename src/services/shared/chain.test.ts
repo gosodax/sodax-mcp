@@ -4,7 +4,7 @@ import { logger } from "../logger.js";
 import { initSodax } from "../sodax.js";
 import { fixtureCatalog } from "./__fixtures__/catalog.js";
 import { sourceChainFor } from "./chain.js";
-import { type ActionError, nextStepOf } from "./errors.js";
+import type { ActionError } from "./errors.js";
 import { toChain } from "./resolver.js";
 import { EVM_SPOKE, HUB } from "./sources/evm.js";
 import { pinnedSourceOf } from "./sources/index.js";
@@ -43,11 +43,8 @@ describe("sourceChainFor", () => {
     });
   });
 
-  // With no live chain config, there's no list to name; a sent swap still isn't told to swap again.
-  it.each([
-    [false, "A swap can't start from that chain: ask the user to swap from another one."],
-    [true, "No swap can start from ICON: ask the user which chain they sent the swap from and pass its key."],
-  ])("refuses with no source to name (sent: %s)", (sent, nextStep) => {
+  // With no live chain config, there's no list to name or offer: the chain is asked for.
+  it.each([false, true])("refuses with no source to name (sent: %s)", sent => {
     const catalog = { ...fixtureCatalog(), chains: {} };
     let refusal: unknown;
     try {
@@ -55,13 +52,13 @@ describe("sourceChainFor", () => {
     } catch (error) {
       refusal = error;
     }
+    const field = sent ? "chain" : "fromChain";
     expect(refusal).toMatchObject({
       code: "UNSUPPORTED_SOURCE",
-      details: { field: sent ? "chain" : "fromChain" },
-      hint: { options: [] },
+      details: { field },
+      recovery: { kind: "ask", fields: [{ name: field }] },
     });
-    // With no source to name, the code's own advice.
-    expect(nextStepOf(refusal as ActionError, "swap")).toBe(nextStep);
+    expect((refusal as ActionError).explain).toBeUndefined();
   });
 
   it("refuses ICON, which isn't a source here", () => {

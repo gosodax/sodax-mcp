@@ -107,7 +107,7 @@ describe("resolveToken", () => {
     const mayBeEither = expect.objectContaining({
       code: "SECRET_REJECTED",
       message: expect.stringContaining("no token SODAX swaps on"),
-      nextStep: expect.stringContaining("if it was a token's address, SODAX doesn't swap that token"),
+      explain: expect.stringContaining("if it was a token's address, SODAX doesn't swap that token"),
     });
     expect(() => resolveToken(near, "near", "ab".repeat(32))).toThrow(mayBeEither);
     expect(() => resolve("sui", `0x${"ab".repeat(32)}`)).toThrow(mayBeEither);
@@ -176,11 +176,12 @@ describe("resolveToken", () => {
           !catalog.tokens["0xa4b1.arbitrum"].some(here => here.symbol === token.symbol),
       );
     expect(listedElsewhere).toBeDefined();
-    let options: { args: Record<string, string> }[] | undefined;
+    let options: { args: Record<string, string | number> }[] | undefined;
     try {
       resolveExactly(catalog, "Arbitrum", listedElsewhere?.symbol ?? "", field, side);
     } catch (error) {
-      options = (error as { hint?: { options?: { args: Record<string, string> }[] } }).hint?.options;
+      const { recovery } = error as ActionError;
+      options = recovery?.kind === "pick" ? recovery.choices.map(choice => ({ args: choice.change.set ?? {} })) : [];
     }
     expect(options?.every(option => option.args[chainField] === "0xa4b1.arbitrum")).toBe(true);
   });
@@ -223,7 +224,7 @@ describe("resolveToken", () => {
     expect(() => resolve(chain, "USDC")).toThrow(
       expect.objectContaining({
         details: expect.objectContaining({ didYouMean }),
-        nextStep: `Ask the user whether they mean ${didYouMean[0].name}, or else which chain in error.supportedChains, and pass its key.`,
+        explain: `The nearest are ${didYouMean[0].name}; error.supportedChains lists them all.`,
       }),
     );
     // The options the user picks from: that one first, then every other chain the sentence offers.
@@ -234,7 +235,7 @@ describe("resolveToken", () => {
         return error as ActionError;
       }
     })();
-    const options = thrown?.hint?.options?.map(option => option.label) ?? [];
+    const options = thrown?.recovery?.kind === "pick" ? thrown.recovery.choices.map(choice => choice.label) : [];
     expect(options[0]).toBe(didYouMean[0].name);
     expect(options).toHaveLength((thrown?.details?.supportedChains as unknown[]).length);
   });

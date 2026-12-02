@@ -57,8 +57,11 @@ describe("sodax_resolve_token", () => {
     expect(result.structuredContent).toMatchObject({
       status: "error",
       error: { code: "UNSUPPORTED_CHAIN" },
-      nextStep: "Ask the user which chain in error.supportedChains they mean and pass its key.",
+      // Each chain offered is the same lookup on it.
+      nextAction: { type: "ask_user", question: "Which chain do you mean?" },
     });
+    const { nextAction } = result.structuredContent as { nextAction: { options: { call: unknown }[] } };
+    expect(nextAction.options[0].call).toMatchObject({ tool: "sodax_resolve_token", args: { query: "USDC" } });
   });
 });
 

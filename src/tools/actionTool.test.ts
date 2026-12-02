@@ -9,6 +9,7 @@ import { logger } from "../services/logger.js";
 import { runWithRequestContext } from "../services/requestContext.js";
 import { clearAlerts } from "../services/shared/alerts.js";
 import { ActionError } from "../services/shared/errors.js";
+import { ask } from "../services/shared/recovery.js";
 import { clearFailingSince, registerActionTool } from "./actionTool.js";
 import { type Decision, done } from "./nextAction.js";
 
@@ -70,13 +71,13 @@ afterEach(() => {
 
 describe("registerActionTool", () => {
   it("returns an ActionError with its code, details and next step", async () => {
-    const error = new ActionError("UNSUPPORTED_CHAIN", "No.", { nextStep: "Ask the user.", details: { hint: 1 } });
+    const error = new ActionError("UNSUPPORTED_CHAIN", "No.", { explain: "It isn't one.", details: { hint: 1 } });
     const result = await callFailingTool(error);
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toEqual({
       status: "error",
       error: { code: "UNSUPPORTED_CHAIN", message: "No.", hint: 1 },
-      nextStep: "Ask the user.",
+      nextStep: `No. It isn't one. Calling again won't help: tell the user. ${SWAP_HELP}`,
       // It names no field to ask for again: the calls end here.
       nextAction: { type: "done" },
       terminal: true,
@@ -165,7 +166,7 @@ describe("registerActionTool", () => {
   it("points the user to the SODAX team on Discord on an INTERNAL failure only", async () => {
     for (const error of [new Error("bug"), new ActionError("INTERNAL", "Built something unrecognized.")]) {
       const { nextStep } = (await callFailingTool(error)).structuredContent as { nextStep: string };
-      expect(nextStep).toMatch(/^Call sodax_swap_price again in 30 seconds/);
+      expect(nextStep).toContain("Call sodax_swap_price again in about 30 seconds");
       expect(nextStep.endsWith(SWAP_HELP)).toBe(true);
       expect(nextStep).toContain("https://www.sodax.com/discord");
     }
@@ -180,15 +181,19 @@ describe("registerActionTool", () => {
   });
 
   it("gives each code a default next step, and a retry the same call with its arguments", async () => {
-    // Named as its throw sites name it: with no field to ask for, a failure ends the calls.
-    const amount = await callFailingTool(new ActionError("INVALID_AMOUNT", "No.", { details: { field: "amount" } }));
-    expect(amount.structuredContent).toMatchObject({
-      nextStep: expect.stringContaining("Ask the user for the amount"),
+    // As its throw site declares it: the argument is asked for again, one the tool takes.
+    const value = await callFailingTool(new ActionError("INVALID_AMOUNT", "No.", { recovery: ask("value") }));
+    expect(value.structuredContent).toMatchObject({
+      nextStep: expect.stringContaining("Ask the user for value"),
+      nextAction: { type: "ask_user", answer: { fields: [{ name: "value" }] } },
     });
+    // One it doesn't take ends the calls: the agent is never asked for what the tool would refuse.
+    const amount = await callFailingTool(new ActionError("INVALID_AMOUNT", "No.", { recovery: ask("amount") }));
+    expect(amount.structuredContent).toMatchObject({ nextAction: { type: "done" }, terminal: true });
     const down = await callFailingTool(new ActionError("UPSTREAM_UNAVAILABLE", "Down."));
     expect(down.structuredContent).toMatchObject({
       nextStep:
-        "Call sodax_swap_price again in 30 seconds with the same arguments. If it keeps failing, stop: tell the user the SODAX swap service is unavailable right now.",
+        "Down. Call sodax_swap_price again in about 30 seconds with the same arguments; this server says when to stop.",
       nextAction: { type: "call_tool", tool: "sodax_swap_price", args: { value: "x" }, afterSec: 30 },
       terminal: false,
     });
@@ -203,10 +208,27 @@ describe("registerActionTool", () => {
       const over = (await down()).structuredContent as Decision;
       expect(over).toMatchObject({ terminal: true, nextAction: { type: "done" } });
       expect(over.nextStep).toBe(
-        "This call has kept failing for 3 minutes, so stop calling: tell the user the SODAX swap service is unavailable right now.",
+        "Down. This call has kept failing for 3 minutes, so stop calling: tell the user the SODAX swap service is unavailable right now and to try again later.",
       );
       await callTool("x", async () => DONE);
       expect((await down()).structuredContent).toMatchObject({ terminal: false, nextAction: { type: "call_tool" } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps one clock for a call whose failure changes code, so no code starts the wait over", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const fail = (code: "UPSTREAM_UNAVAILABLE" | "RATE_LIMITED") => callFailingTool(new ActionError(code, "No."));
+      expect((await fail("UPSTREAM_UNAVAILABLE")).structuredContent).toMatchObject({ terminal: false });
+      vi.setSystemTime(Date.now() + 2 * 60_000);
+      expect((await fail("RATE_LIMITED")).structuredContent).toMatchObject({ terminal: false });
+      vi.setSystemTime(Date.now() + 60_000);
+      expect((await fail("UPSTREAM_UNAVAILABLE")).structuredContent).toMatchObject({
+        terminal: true,
+        nextAction: { type: "done" },
+      });
     } finally {
       vi.useRealTimers();
     }

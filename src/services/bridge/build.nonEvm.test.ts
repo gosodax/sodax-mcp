@@ -125,10 +125,9 @@ describe("buildNonEvmBridge", () => {
     bridgeApi({ tx: {}, relayData: RELAY });
     const error = await refusal("sui");
     expect(error.code).toBe("CHAIN_UNAVAILABLE");
-    // Bounded as the swap's: a minute apart, then the user is told, never another prepare.
-    expect(error.nextStep).toContain("If it still fails, stop: tell the user");
-    expect(error.nextStep).not.toContain("sodax_bridge_prepare");
-    expect(error.details).toMatchObject({ retryAfterSec: 60 });
+    // Retried a minute apart, and this server says when to stop: its code's way on, nothing of its own.
+    expect(error).toMatchObject({ retryable: true, recovery: undefined, details: { retryAfterSec: 60 } });
+    expect(error.explain).toContain("amount plus fees");
   });
 
   it.each([

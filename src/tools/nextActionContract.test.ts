@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import type { BalanceResult } from "../services/shared/balance.js";
 import { ACTION_ERROR_CODES, ActionError, RETRYABLE_CODES } from "../services/shared/errors.js";
+import { type Recovery, ask, pickOr } from "../services/shared/recovery.js";
 import type { Resolution } from "../services/shared/resolver.js";
 import type { CatalogToken } from "../services/shared/tokens.js";
 import { READY as BRIDGE_READY, DESTINATIONS, NON_EVM_READY, PAIRS, PREVIEW } from "./__fixtures__/bridgeResults.js";
@@ -19,10 +20,10 @@ import {
   contractBreaks,
 } from "./__fixtures__/nextActionChecks.js";
 import { ARBITRUM, PRICE, READY, SUI } from "./__fixtures__/swapResults.js";
+import { decideError } from "./__fixtures__/toolInputs.js";
 import { CANCEL_RESULTS, STATES, trackedBridge, trackedSwap } from "./__fixtures__/trackResults.js";
 import { destinationsDecision, pairsDecision, prepareDecision, previewDecision } from "./bridgeDecisions.js";
 import { balanceDecision, resolveDecision } from "./commonDecisions.js";
-import { errorDecision } from "./errorDecisions.js";
 import { ACTION_TOOL_NAMES, type ActionToolName, type Decision } from "./nextAction.js";
 import { nextActionSchema } from "./nextActionSchema.js";
 import { cancelDecision, quoteDecision } from "./swapDecisions.js";
@@ -124,7 +125,7 @@ const SPECIAL: [name: string, on: ActionToolName[], error: () => ActionError][] 
     () =>
       new ActionError("UNSUPPORTED_SOURCE", "No.", {
         details: { field: "fromChain" },
-        hint: { options: [{ label: "Arbitrum", args: { fromChain: ARBITRUM.key } }] },
+        recovery: pickOr("fromChain", [{ label: "Arbitrum", args: { fromChain: ARBITRUM.key } }]),
       }),
   ],
   [
@@ -133,7 +134,7 @@ const SPECIAL: [name: string, on: ActionToolName[], error: () => ActionError][] 
     () =>
       new ActionError("UNKNOWN_TOKEN", "No.", {
         details: { field: "toToken", side: "to" },
-        hint: { options: [{ label: "USDC on Base", args: { toChain: "0x2105.base", toToken: "0x1" } }] },
+        recovery: pickOr("toToken", [{ label: "USDC on Base", args: { toChain: "0x2105.base", toToken: "0x1" } }]),
       }),
   ],
   [
@@ -142,28 +143,44 @@ const SPECIAL: [name: string, on: ActionToolName[], error: () => ActionError][] 
     () =>
       new ActionError("BRIDGE_REJECTED", "No.", {
         details: { reason: "not_bridgeable", field: "toToken" },
-        hint: { options: [{ label: "USDC", args: { toToken: "0x1" } }] },
+        recovery: pickOr("toToken", [{ label: "USDC", args: { toToken: "0x1" } }]),
       }),
   ],
   [
     "missing addresses",
     PREPARES,
-    () => new ActionError("INVALID_ADDRESS", "No.", { details: { field: "fromAddress", missing: ["fromAddress"] } }),
+    () =>
+      new ActionError("INVALID_ADDRESS", "No.", {
+        details: { field: "fromAddress", missing: ["fromAddress"] },
+        recovery: ask("fromAddress"),
+      }),
   ],
   [
     "a suggested amount",
     PAIR_TOOLS,
-    () => new ActionError("AMOUNT_TOO_LOW", "No.", { details: { suggestedAmount: "1.5", symbol: "USDC" } }),
+    () =>
+      new ActionError("AMOUNT_TOO_LOW", "No.", {
+        details: { suggestedAmount: "1.5", symbol: "USDC" },
+        recovery: pickOr("amount", [{ label: "1.5 USDC", args: { amount: "1.5" } }], "Do you want 1.5 USDC instead?"),
+      }),
   ],
   [
     "a hash in the wrong format",
     [...AFTER_SEND_TOOLS],
-    () => new ActionError("INVALID_TX_HASH", "No.", { details: { field: "txHash", format: "0x and 64 hex" } }),
+    () =>
+      new ActionError("INVALID_TX_HASH", "No.", {
+        details: { field: "txHash", format: "0x and 64 hex" },
+        recovery: ask({ name: "txHash", format: "0x and 64 hex" }),
+      }),
   ],
   [
     "a cancel hash that isn't a cancel",
     ["sodax_swap_cancel"],
-    () => new ActionError("INVALID_TX_HASH", "No.", { details: { field: "cancelTxHash", reason: "no_log" } }),
+    () =>
+      new ActionError("INVALID_TX_HASH", "No.", {
+        details: { field: "cancelTxHash", reason: "no_log" },
+        recovery: ask("cancelTxHash"),
+      }),
   ],
   [
     "a wallet that can't build",
@@ -171,17 +188,32 @@ const SPECIAL: [name: string, on: ActionToolName[], error: () => ActionError][] 
     () =>
       new ActionError("SWAP_REJECTED", "No.", {
         details: { reason: "wallet_cannot_build" },
-        hint: { balance: { chain: "sui", address: "0xuser", token: "0x2::sui::SUI" } },
+        recovery: {
+          kind: "call",
+          target: { tool: "balance", args: { chain: "sui", address: "0xuser", token: "0x2::sui::SUI" } },
+        },
       }),
   ],
-  ...["no_route", "no_liquidity", "amount_too_large", "trustline_room", "same_chain", "above_limit", "other"].map(
-    (reason): [string, ActionToolName[], () => ActionError] => [
-      `rejected: ${reason}`,
-      [...ACTION_TOOL_NAMES],
-      () => new ActionError("SWAP_REJECTED", "No.", { details: { reason } }),
-    ],
-  ),
-  ["a pasted secret", PREPARES, () => new ActionError("SECRET_REJECTED", "No.", { details: { field: "fromAddress" } })],
+  // Each refusal's own way on, on every tool: where the tool can't take it, the calls end.
+  ...(
+    [
+      ["no_route", ask("amount", { name: "toToken", optional: true })],
+      ["trustline_room", { kind: "user_acts", question: "Can you raise it?", after: "resume" }],
+      ["same_chain", ask("toChain")],
+      ["above_limit", ask("amount")],
+      ["other", undefined],
+    ] as [string, Recovery | undefined][]
+  ).map(([reason, recovery]): [string, ActionToolName[], () => ActionError] => [
+    `rejected: ${reason}`,
+    [...ACTION_TOOL_NAMES],
+    () => new ActionError("SWAP_REJECTED", "No.", { details: { reason }, recovery }),
+  ]),
+  [
+    "a pasted secret",
+    PREPARES,
+    () =>
+      new ActionError("SECRET_REJECTED", "No.", { details: { field: "fromAddress" }, recovery: ask("fromAddress") }),
+  ],
 ];
 
 const ERRORS: Case[] = ACTION_TOOL_NAMES.flatMap(tool => {
@@ -189,7 +221,7 @@ const ERRORS: Case[] = ACTION_TOOL_NAMES.flatMap(tool => {
   const from = AFTER_SEND_TOOLS.includes(tool) ? tool : undefined;
   const failed = (name: string, error: ActionError, callArgs = args): Case => ({
     name: `${tool} ${name}`,
-    decision: errorDecision(error, { tool, args: callArgs }),
+    decision: decideError(error, { tool, args: callArgs }),
     from,
   });
   return [
@@ -198,7 +230,7 @@ const ERRORS: Case[] = ACTION_TOOL_NAMES.flatMap(tool => {
       failed(`${code}, naming none`, new ActionError(code, "No.")),
       failed(
         `${code}, with its own advice`,
-        new ActionError(code, "No.", { nextStep: "Tell the user it didn't work.", details: { retryAfterSec: 40 } }),
+        new ActionError(code, "No.", { explain: "It didn't work.", details: { retryAfterSec: 40 } }),
       ),
     ]),
     ...RETRYABLE_CODES.map(code => failed(`${code}, won't pass`, new ActionError(code, "No.", { retryable: false }))),

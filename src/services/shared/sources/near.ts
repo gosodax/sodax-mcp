@@ -2,6 +2,7 @@
 
 import { RPC_CALL_TIMEOUT_MS, bounded, spokeClients } from "../../sodax.js";
 import { ActionError } from "../errors.js";
+import { ask } from "../recovery.js";
 import { base58Hash, nonEvmAdapter } from "./nonEvm.js";
 
 export const NEAR = nonEvmAdapter({
@@ -18,8 +19,9 @@ export const NEAR = nonEvmAdapter({
   checkSender(address) {
     if (!address.startsWith("0x")) return;
     throw new ActionError("INVALID_ADDRESS", "Swaps from an Ethereum-style (0x) NEAR account aren't supported here.", {
-      nextStep: "Ask the user for a named NEAR account (such as alice.near) or a 64-hex implicit one to send from.",
+      explain: "A named NEAR account (such as alice.near) or a 64-hex implicit one can send.",
       details: { field: "fromAddress" },
+      recovery: ask("fromAddress"),
     });
   },
 });

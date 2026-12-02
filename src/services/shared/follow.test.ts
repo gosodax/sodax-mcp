@@ -121,7 +121,7 @@ describe("follow", () => {
     vi.mocked(checkSent).mockResolvedValue(sent);
     const error = await refusal(run());
     expect(error).toMatchObject({ code: "INVALID_TX_HASH", details: { field: "txHash", reason: sent } });
-    expect(error.nextStep).toMatch(/hash/);
+    expect(error.recovery).toEqual({ kind: "ask", fields: [{ name: "txHash" }] });
     expect(submit).not.toHaveBeenCalled();
   });
 

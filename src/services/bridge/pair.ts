@@ -8,6 +8,7 @@ import { HUB_CHAIN_KEY } from "@sodax/types";
 import { sameHex as same } from "../../constants.js";
 import { chainRead, sourceChainFor } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
+import { ask, pickOr } from "../shared/recovery.js";
 import { resolveChain, toChain, tokenLabel } from "../shared/resolver.js";
 import { type CatalogToken, type TokenCatalog, canUseAs, findToken } from "../shared/tokens.js";
 import { formatUnits } from "../shared/units.js";
@@ -35,8 +36,8 @@ function bridgeTargets(catalog: TokenCatalog, from: ChainToken, toChainKey: stri
 
 function sameChain(chain: ChainInfo): ActionError {
   return new ActionError("BRIDGE_REJECTED", `A bridge moves a token to another chain, and both are ${chain.name}.`, {
-    nextStep: "Ask the user which other chain to bridge to.",
     details: { reason: "same_chain", field: "toChain" },
+    recovery: ask("toChain"),
   });
 }
 
@@ -51,17 +52,19 @@ export function checkBridgePair(catalog: TokenCatalog, from: BridgeSide, to: Bri
   const named = `${from.token.symbol} on ${from.chain.name}`;
   const labels = targets.map(token => tokenLabel(token, targets));
   throw new ActionError("BRIDGE_REJECTED", `${named} can't be bridged to ${to.token.symbol} on ${to.chain.name}.`, {
-    nextStep:
-      targets.length > 0
-        ? `${named} bridges only to ${labels.join(", ")} on ${to.chain.name}: ask the user which, or which other chain to bridge to.`
-        : `${named} can't be bridged to ${to.chain.name}: ask the user which other chain or token to bridge.`,
+    ...(targets.length > 0 && { explain: `${named} bridges only to ${labels.join(", ")} on ${to.chain.name}.` }),
     details: { reason: "not_bridgeable", field: "toToken" },
-    hint: {
-      options: targets.map((token, i) => ({
-        label: `${labels[i]} on ${to.chain.name}`,
-        args: { toChain: to.chain.key, toToken: token.address },
-      })),
-    },
+    // With nothing it bridges to there, another chain or token is the user's to name.
+    recovery:
+      targets.length > 0
+        ? pickOr(
+            "toToken",
+            targets.map((token, i) => ({
+              label: `${labels[i]} on ${to.chain.name}`,
+              args: { toChain: to.chain.key, toToken: token.address },
+            })),
+          )
+        : ask("toChain", "toToken"),
   });
 }
 
@@ -78,14 +81,15 @@ export async function checkBridgeLimit(amount: bigint, from: BridgeSide, to: Bri
   // A cap lowered below what's deposited leaves less than nothing: no room either.
   if (most <= 0n) {
     throw new ActionError("BRIDGE_REJECTED", `${symbol} can't be bridged ${route} right now.`, {
-      nextStep: `Tell the user ${symbol} can't be bridged ${route} right now; ask whether to try later, or another token or chain.`,
+      explain: "A later try, or another token or chain, may bridge.",
       details: { reason: "no_capacity" },
     });
   }
   const maxAmount = formatUnits(most, decimals);
   throw new ActionError("BRIDGE_REJECTED", `At most ${maxAmount} ${symbol} can be bridged ${route} right now.`, {
-    nextStep: `Ask the user whether to bridge ${maxAmount} ${symbol} or less instead.`,
+    explain: `${maxAmount} ${symbol} or less can.`,
     details: { reason: "above_limit", field: "amount", maxAmount },
+    recovery: ask("amount"),
   });
 }
 
