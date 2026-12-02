@@ -19,9 +19,10 @@ import { screenSecrets } from "../services/shared/secrets.js";
 import { markFailure } from "../services/toolFailure.js";
 import { registerAppTool } from "../services/toolRegistry.js";
 import { TtlCache } from "../services/ttlCache.js";
+import { helpFor } from "./commonDecisions.js";
+import { errorDecision } from "./errorDecisions.js";
 import { type ActionToolName, type Decision, OUTCOMES } from "./nextAction.js";
 import { nextActionField } from "./nextActionSchema.js";
-import { errorDecision, helpFor } from "./swapDecisions.js";
 
 type ActionOutput = Record<string, unknown> & { status: string } & Decision;
 

@@ -2,8 +2,8 @@
 
 import { ActionError, type ActionErrorCode } from "../../services/shared/errors.js";
 import type { SwapQuote } from "../../services/swap/quote.js";
+import { errorDecision } from "../errorDecisions.js";
 import type { ActionToolName } from "../nextAction.js";
-import { errorDecision } from "../swapDecisions.js";
 import type { ToolResult } from "./nextActionChecks.js";
 
 export const ARBITRUM = { key: "0xa4b1.arbitrum", name: "Arbitrum" };

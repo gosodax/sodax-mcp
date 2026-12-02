@@ -4,8 +4,8 @@ import type { BridgeDestinations, BridgePairs } from "../../services/bridge/pair
 import type { BridgePreview, BridgeQuote } from "../../services/bridge/prepare.js";
 import { ActionError, type ActionErrorCode } from "../../services/shared/errors.js";
 import { destinationsDecision, pairsDecision, prepareDecision, previewDecision } from "../bridgeDecisions.js";
+import { errorDecision } from "../errorDecisions.js";
 import type { ActionToolName } from "../nextAction.js";
-import { errorDecision } from "../swapDecisions.js";
 import type { ToolResult } from "./nextActionChecks.js";
 import { ARBITRUM, LATER, SONIC } from "./swapResults.js";
 

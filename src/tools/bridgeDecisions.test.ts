@@ -18,8 +18,9 @@ import {
 } from "./__fixtures__/bridgeResults.js";
 import { TOOL_ARGS, TOOL_FIELD, type ToolResult, contractBreaks } from "./__fixtures__/nextActionChecks.js";
 import { pairsDecision, prepareDecision } from "./bridgeDecisions.js";
+import { balanceDecision } from "./commonDecisions.js";
+import { errorDecision } from "./errorDecisions.js";
 import type { ActionToolName, Decision } from "./nextAction.js";
-import { balanceDecision, errorDecision } from "./swapDecisions.js";
 
 const TRACK = "sodax_bridge_submit_and_track";
 const TOOLS: ActionToolName[] = ["sodax_bridge_tokens", "sodax_bridge_preview", "sodax_bridge_prepare", TRACK];

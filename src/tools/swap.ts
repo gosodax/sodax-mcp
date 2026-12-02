@@ -19,14 +19,8 @@ import { DEFAULT_DEADLINE_MINUTES, DEFAULT_SLIPPAGE_BPS, quoteSwap } from "../se
 import { trackSwapWaiting } from "../services/swap/track.js";
 import { TRACK_WAIT_SEC } from "../services/trackWait.js";
 import { registerActionTool } from "./actionTool.js";
-import {
-  type TokenPurpose,
-  balanceDecision,
-  cancelDecision,
-  quoteDecision,
-  resolveDecision,
-  trackDecision,
-} from "./swapDecisions.js";
+import { type TokenPurpose, balanceDecision, resolveDecision } from "./commonDecisions.js";
+import { cancelDecision, quoteDecision, trackDecision } from "./swapDecisions.js";
 
 /**
  * `schema`, plus the SECRET_REJECTED refusal for a value that fails it and looks like a secret: the

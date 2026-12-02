@@ -21,9 +21,11 @@ import {
 import { ARBITRUM, PRICE, READY, SUI } from "./__fixtures__/swapResults.js";
 import { CANCEL_RESULTS, STATES, trackedBridge, trackedSwap } from "./__fixtures__/trackResults.js";
 import { destinationsDecision, pairsDecision, prepareDecision, previewDecision } from "./bridgeDecisions.js";
+import { balanceDecision, resolveDecision } from "./commonDecisions.js";
+import { errorDecision } from "./errorDecisions.js";
 import { ACTION_TOOL_NAMES, type ActionToolName, type Decision } from "./nextAction.js";
 import { nextActionSchema } from "./nextActionSchema.js";
-import { balanceDecision, cancelDecision, errorDecision, quoteDecision, resolveDecision } from "./swapDecisions.js";
+import { cancelDecision, quoteDecision } from "./swapDecisions.js";
 
 interface Case {
   name: string;

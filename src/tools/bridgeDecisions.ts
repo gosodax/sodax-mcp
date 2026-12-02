@@ -8,7 +8,6 @@ import type { BridgeDestinations, BridgePairs } from "../services/bridge/pair.js
 import type { BridgePreview, BridgeQuote, PartnerFeeAmount } from "../services/bridge/prepare.js";
 import type { BridgeTrack } from "../services/bridge/track.js";
 import { addressAsk } from "../services/shared/sides.js";
-import { type ConfirmSummary, type Decision, askAnswer, askOptions, done, ongoing } from "./nextAction.js";
 import {
   SEND_BATCH,
   SIGN_NON_EVM_TX,
@@ -17,7 +16,8 @@ import {
   pairArgsOf,
   sendsToOwnAddressElsewhere,
   walletFirst,
-} from "./swapDecisions.js";
+} from "./commonDecisions.js";
+import { type ConfirmSummary, type Decision, askAnswer, askOptions, done, ongoing } from "./nextAction.js";
 import { stateDecision } from "./trackDecisions.js";
 
 const TOKENS = "sodax_bridge_tokens";

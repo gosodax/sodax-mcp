@@ -7,8 +7,10 @@ import type { CatalogToken } from "../services/shared/tokens.js";
 import type { SwapQuote } from "../services/swap/quote.js";
 import { TOOL_ARGS, TOOL_FIELD, type ToolResult, contractBreaks } from "./__fixtures__/nextActionChecks.js";
 import { ARBITRUM, LATER, PRICE, QUOTE_ID, READY, SONIC, SUI, TX, failure } from "./__fixtures__/swapResults.js";
+import { balanceDecision, resolveDecision } from "./commonDecisions.js";
+import { errorDecision } from "./errorDecisions.js";
 import type { ActionToolName, Decision, NextAction } from "./nextAction.js";
-import { balanceDecision, errorDecision, quoteDecision, resolveDecision } from "./swapDecisions.js";
+import { quoteDecision } from "./swapDecisions.js";
 
 /** A tool result as the decision it carries. */
 const decided = (result: ToolResult) => result as unknown as Decision;
