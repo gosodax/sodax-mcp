@@ -239,9 +239,13 @@ An agent counts nothing and merges nothing: the server bounds every wait by its 
 waits is a `call_tool` of the same tool. The text content of a result starts with `Next: ` and the instruction, then
 the full result as JSON, for clients that pass only text on.
 
-`scripts/eval/run.ts` (`pnpm eval`) drives a real model through the tools with a fake wallet and a fake backend: a
-whole swap, a wrong hash, an expired quote and a cancel. It needs a model API key in the runner's environment and is
-not part of `pnpm test`.
+`pnpm eval` (`scripts/eval/model.eval.ts`) drives a real model through the tools with a fake wallet and a fake
+backend: a whole swap, a wrong hash, an expired quote and a cancel. It fails a run that sends twice, asks the wallet
+for a send it shouldn't, loops, or stops short of the scenario's end, and prints a table of the runs. It needs a
+model API credential in the runner's environment (`ANTHROPIC_API_KEY`) and is skipped without one; every run costs
+model tokens. `EVAL_MODEL` picks the model (default `claude-opus-5-5`), `EVAL_EFFORT` its effort (`low` to `max`,
+default `medium`), and `EVAL_RUNS` how many times each scenario runs (default 1). It is not part of `pnpm test`,
+where `scripts/eval/contract.test.ts` runs the same scenarios with an agent that only follows each `nextAction`.
 
 A prepared quote's top-level `afterSend` predates `nextAction` and will be removed in a later release: read
 `nextAction.afterSend` instead.

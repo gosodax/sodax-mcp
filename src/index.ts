@@ -83,6 +83,7 @@ import { swapCatalogAgeSec } from "./services/swap/catalog.js";
 import { swapRecords } from "./services/swap/records.js";
 import { getStaticToolCounts, getToolNamesByModule } from "./services/toolRegistry.js";
 import { readSwitches } from "./services/toolsets.js";
+import { TRACK_WAIT_SEC } from "./services/trackWait.js";
 import { getCachedDocsToolNames } from "./tools/docsProxy.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -158,8 +159,8 @@ async function runStdio(rpcOverrides: Record<string, RpcOverride>, switches: Swi
   if (toolsets.bridge) await openRecordStore(bridgeRecords, `sodax-mcp:bridges:v2:${SODAX_ENV}:`, "bridge store");
   if (keyedTools) {
     // The server exits once its client closes stdin and nothing else keeps it running, which a Redis connection would.
-    // Closed a while later, after the calls in flight (a track waits up to 20 s).
-    process.stdin.once("end", () => setTimeout(() => void closeStores(), 30_000).unref());
+    // Closed a while later, after the calls in flight (a track waits up to TRACK_WAIT_SEC).
+    process.stdin.once("end", () => setTimeout(() => void closeStores(), (TRACK_WAIT_SEC + 10) * 1000).unref());
     await initSodax(rpcOverrides);
   }
   const partnerFee = partnerFeeFromEnv(process.env);

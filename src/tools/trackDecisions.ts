@@ -5,6 +5,7 @@
 
 import { SODAX_HELP_DESK } from "../constants.js";
 import type { FollowState, NeedsSupport } from "../services/shared/states.js";
+import { TRACK_WAIT_SEC } from "../services/trackWait.js";
 import { type ActionToolName, type Decision, askAnswer, askOptions, callTool, done, ongoing } from "./nextAction.js";
 
 /** What a result says of the swap or bridge it tracked, beyond its state. */
@@ -31,6 +32,12 @@ interface Words {
   id: string;
 }
 
+/**
+ * How long the last hop from the hub usually takes at most, in minutes: past it the user asks SODAX. A hint in words
+ * only, as nothing here can see that hop.
+ */
+const LAST_HOP_MINUTES = 15;
+
 export const helpDesk = (txHash: string) =>
   `give the transaction hash ${txHash} and this result's requestId to ${SODAX_HELP_DESK}`;
 
@@ -54,7 +61,7 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
   const args = { txHash, [field]: words.id };
   const chain = result.chain?.name ?? "the source chain";
   const again = (seconds: number) =>
-    `call ${tool} again in about ${seconds} seconds with the same arguments (each call also waits up to 20 seconds for it to move on)`;
+    `call ${tool} again in about ${seconds} seconds with the same arguments (each call also waits up to ${TRACK_WAIT_SEC} seconds for it to move on)`;
   const noResend = `The user must not send the ${what} again.`;
   switch (result.status) {
     case "not_found":
@@ -105,7 +112,7 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
         );
       }
       return done(
-        `${onItsWay}; this server can't see them arrive. Tell the user sodax_get_balance on the recipient or ${to}'s explorer shows it; if they aren't there in 15 minutes, to ${helpDesk(txHash)}. ${noResend}`,
+        `${onItsWay}; this server can't see them arrive. Tell the user sodax_get_balance on the recipient or ${to}'s explorer shows it; if they aren't there in ${LAST_HOP_MINUTES} minutes, to ${helpDesk(txHash)}. ${noResend}`,
         "sent",
       );
     }

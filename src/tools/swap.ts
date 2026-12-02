@@ -17,6 +17,7 @@ import { cancelSwap } from "../services/swap/cancel.js";
 import { getSwapCatalog } from "../services/swap/catalog.js";
 import { DEFAULT_DEADLINE_MINUTES, DEFAULT_SLIPPAGE_BPS, quoteSwap } from "../services/swap/quote.js";
 import { trackSwapWaiting } from "../services/swap/track.js";
+import { TRACK_WAIT_SEC } from "../services/trackWait.js";
 import { registerActionTool } from "./actionTool.js";
 import {
   type TokenPurpose,
@@ -139,7 +140,7 @@ export function registerSwapTools(server: McpServer): void {
   registerActionTool(
     server,
     "sodax_swap_submit_and_track",
-    "Submit and track a swap once the user's wallet has sent its swap transaction. Call it right after sending, since its first call is what hands the swap to the SODAX swap service; then follow each result's nextAction until terminal is true (a call to make again waits up to 20 seconds for the swap to move on), or its nextStep. It reports that service's own status of the swap, and a repeat does no harm. This server never signs or moves funds.",
+    `Submit and track a swap once the user's wallet has sent its swap transaction. Call it right after sending, since its first call is what hands the swap to the SODAX swap service; then follow each result's nextAction until terminal is true (a call to make again waits up to ${TRACK_WAIT_SEC} seconds for the swap to move on), or its nextStep. It reports that service's own status of the swap, and a repeat does no harm. This server never signs or moves funds.`,
     swapArgs,
     swapActionHints,
     async args => {
