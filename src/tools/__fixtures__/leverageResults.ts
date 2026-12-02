@@ -10,7 +10,7 @@ import { ARBITRUM, BASE, CANCEL_RESULTS, ID, TX } from "./trackResults.js";
 
 const SONIC = { key: "sonic", name: "Sonic" };
 const LATER = "2026-10-26T12:20:00.000Z";
-const VAULT = { name: "lsodaWEETH", address: "0xvault", asset: "weETH", netAprPercent: 4.2 };
+const VAULT = { name: "lsodaWEETH", address: "0xvault", asset: "weETH", netAprPercent: 4.2, totalAssetsUsd: "2500.00" };
 const WALLET = `0x${"1".repeat(40)}`;
 const HUB_WALLET = `0x${"c".repeat(40)}`;
 
@@ -106,7 +106,7 @@ export const VAULT_FACTS: VaultFacts[] = [
       stakingSource: "ether.fi",
       stakingStale: false,
     },
-    leverage: 3,
+    exposure: 4,
     targetLtvPercent: 66.7,
     totalAssets: { amount: "120", usd: "400000.00" },
   } as unknown as VaultFacts,

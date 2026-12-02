@@ -14,7 +14,7 @@ import type { CancelResult } from "../../services/shared/intent/cancel.js";
 import { isHubChain } from "../../services/sodax.js";
 import { type Decision, askAnswer, askOptions, done, ongoing } from "../nextAction.js";
 import { approveOf, approveText, readyQuestion, sendsToOwnAddressElsewhere, walletFirst } from "./common.js";
-import { cancelDecisionFor, sendDecision, sendStep, usdWarning } from "./intent.js";
+import { cancelDecisionFor, sendDecision, sendStep, usd, usdWarning } from "./intent.js";
 import { PRODUCT_TOOLS } from "./products.js";
 import { stateDecision } from "./track.js";
 
@@ -34,7 +34,7 @@ const percent = (value: number) => `${value.toFixed(2)}%`;
 
 export const vaultsDecision = (vaults: VaultFacts[]): Decision =>
   done(
-    `Show the user the ${vaults.length} vaults: each one's net yield a year (netAprPercent: what it earns less what it pays to borrow, which can be negative), its parts, its leverage and what it holds in all. A deposit swaps a token into a vault's shares; ${QUOTE} prices one.`,
+    `Show the user the ${vaults.length} vaults: each one's net yield a year (netAprPercent: what it earns less what it pays to borrow, which can be negative), its parts, its exposure (how much of the asset it holds for each 1 deposited, the rest borrowed) and what it holds in all. A deposit swaps a token into a vault's shares; ${QUOTE} prices one.`,
   );
 
 export function positionDecision({ rows, chainsRead }: Positions): Decision {
@@ -59,6 +59,22 @@ function goAhead(quote: LeverageQuote): string {
     : "Do you want to go ahead?";
 }
 
+// A deposit this large a part of the vault may not come out in one withdraw: live, 7% of a vault routed out, 40% didn't.
+const LARGE_PART = 0.2;
+
+/** What a deposit's user hears before agreeing to it, priced and again ready: the yield now, and a hard exit. */
+function caveats({ operation, vault, usdValue }: LeverageQuote): string {
+  if (operation !== "deposit") return "";
+  const total = Number(vault.totalAssetsUsd);
+  const part = usdValue !== null && total > 0 ? Number(usdValue) / total : 0;
+  return [
+    vault.netAprPercent === null ? "" : ` The vault's net yield is ${percent(vault.netAprPercent)} a year now.`,
+    part < LARGE_PART
+      ? ""
+      : ` This deposit is about ${Math.round(part * 100)}% of all the vault holds (${usd(total)}): a withdraw that large may find no route, so taking it out may need several smaller withdraws.`,
+  ].join("");
+}
+
 const sells = ({ operation, from, to, vault }: LeverageQuote) =>
   operation === "deposit"
     ? `deposit ${from.amount} ${from.symbol} on ${from.chain.name} into ${vault.name} and receive about ${to.expectedAmount} ${vault.name} shares`
@@ -81,11 +97,8 @@ function priceDecision(quote: LeverageQuote & { status: "price" }): Decision {
   const prepare = PREPARE[operation];
   const call = { tool: prepare, args: prepareArgs(quote) };
   const held = operation === "deposit" ? ` The shares go to ${ACCOUNT}, not to their wallet.` : "";
-  const apr = quote.vault.netAprPercent;
-  const yieldNow =
-    operation === "deposit" && apr !== null ? ` The vault's net yield is ${percent(apr)} a year now.` : "";
   const needs = quote.prepareNeeds.length > 0 ? ` plus ${quote.prepareNeeds.join(" and ")}` : "";
-  const nextStep = `Show the user they would ${sells(quote)}.${held}${yieldNow}${usdWarning(quote, NOUNS[operation])} Once the user is ready to sign, call ${prepare} with these arguments${needs}. ${walletFirst(from.chain.name)}`;
+  const nextStep = `Show the user they would ${sells(quote)}.${held}${caveats(quote)}${usdWarning(quote, NOUNS[operation])} Once the user is ready to sign, call ${prepare} with these arguments${needs}. ${walletFirst(from.chain.name)}`;
   if (quote.prepareNeeds.length === 0) {
     return ongoing(nextStep, askOptions(goAhead(quote), [{ label: `Prepare the ${NOUNS[operation]}`, call }]));
   }
@@ -104,7 +117,7 @@ function readyDecision(quote: LeverageQuote & { status: "ready" }): Decision {
       ? `Show the user they deposit ${from.amount} ${from.symbol} on ${from.chain.name}${fee} into ${vault.name} and receive about ${to.expectedAmount} shares (at least ${to.minimumAmount}), held in ${ACCOUNT} at ${quote.toAddress}, not in their wallet.${allowance ? approveText(allowance) : ""}`
       : `Before their wallet opens, tell the user: they sell ${from.amount} ${vault.name} shares from ${ACCOUNT} for at least ${to.minimumAmount} ${to.symbol} on ${to.chain.name}, sent to ${quote.toAddress}${ownAddress ? ` (their own address: make sure they control it on ${to.chain.name})` : ""}; their wallet signs a message to that account, so no token leaves the wallet and it shows no amount.`;
   const nextStep = [
-    `${show} The quote expires at ${quote.expiresAt}.${usdWarning(quote, what)}`,
+    `${show}${caveats(quote)} The quote expires at ${quote.expiresAt}.${usdWarning(quote, what)}`,
     operation === "deposit" ? "Balances aren't checked here; sodax_get_balance reads them." : "",
     sendStep(quote, what),
     `Right after it is broadcast, call ${TRACK} with the quoteId and its hash, even past the expiry: it submits the ${what}${operation === "deposit" && !isHubChain(from.chain.key) ? ", or starts its refund" : ""}.`,

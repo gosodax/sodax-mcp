@@ -159,6 +159,8 @@ const helpWith = (what: string) =>
 export const SWAP_HELP = helpWith("a swap");
 /** In the bridge instructions. */
 export const BRIDGE_HELP = helpWith("a swap or a bridge");
+/** In the leverage instructions. */
+export const LEVERAGE_HELP = helpWith("a vault deposit or withdrawal");
 
 export const EVM_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
 export const ZERO_ADDRESS_PATTERN = /^0x0{40}$/i;

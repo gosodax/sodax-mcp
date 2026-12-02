@@ -202,6 +202,8 @@ describe("sodax_leverage_vaults and sodax_leverage_position", () => {
     const out = await call("sodax_leverage_vaults", {});
     expect(out.vaults).toHaveLength(VAULTS.length);
     expect((out.vaults as { netAprPercent: number }[])[0].netAprPercent).toBeCloseTo(4.2);
+    // The SDK's multiplier (3) is debt ÷ equity: the vault holds 4 of the asset for each 1 deposited.
+    expect((out.vaults as { exposure: number }[])[0].exposure).toBe(4);
     expect(out.nextAction).toEqual({ type: "done" });
   });
 
@@ -217,6 +219,13 @@ describe("sodax_leverage_vaults and sodax_leverage_position", () => {
   it("refuses a 64-hex address before any read, as it may be a private key", async () => {
     const out = await call("sodax_leverage_position", { address: `0x${"ab".repeat(32)}`, chain: "0xa4b1.arbitrum" });
     expect(out.error?.code).toBe("SECRET_REJECTED");
+    expect(vi.mocked(hubBalances)).not.toHaveBeenCalled();
+  });
+
+  it("refuses a chain no vault deposit starts from, before any read", async () => {
+    stubLeverage();
+    const out = await call("sodax_leverage_position", { address: USER, chain: "sui" });
+    expect(out.error?.code).toBe("UNSUPPORTED_SOURCE");
     expect(vi.mocked(hubBalances)).not.toHaveBeenCalled();
   });
 
@@ -286,6 +295,12 @@ describe("a vault withdraw", () => {
     const out = await call("sodax_leverage_withdraw_prepare", WITHDRAW);
     expect(out.error?.code).toBe("NO_SHARES");
     expect(out.nextAction.type).toBe("ask_user");
+  });
+
+  it("reads the shares before asking for a recipient", async () => {
+    stubLeverage();
+    const out = await call("sodax_leverage_withdraw_prepare", { ...WITHDRAW, toChain: "sui", toToken: "SUI" });
+    expect(out.error?.code).toBe("NO_SHARES");
   });
 
   it("refuses more shares than are held, offering every one", async () => {

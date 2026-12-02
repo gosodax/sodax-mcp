@@ -87,7 +87,7 @@ export interface WithdrawInput extends Common {
 
 type Summary = IntentSummary & {
   operation: Operation;
-  vault: { name: string; address: string; asset: string; netAprPercent: number | null };
+  vault: { name: string; address: string; asset: string; netAprPercent: number | null; totalAssetsUsd: string | null };
 };
 
 export type LeverageQuote =
@@ -118,7 +118,7 @@ async function price(
   vault: Vault,
   args: Omit<PriceArgs, "verb">,
 ): Promise<{ priced: Priced; summary: Summary }> {
-  const [priced, netAprPercent] = await Promise.all([
+  const [priced, facts] = await Promise.all([
     priceIntent(LEVERAGE, {
       ...args,
       verb: operation,
@@ -127,11 +127,15 @@ async function price(
           throw await tooLargeFor(vault, error);
         }),
     }),
-    vaultFacts(vault)
-      .then(facts => facts.netAprPercent)
-      .catch(() => null),
+    vaultFacts(vault).catch(() => undefined),
   ]);
-  const about = { name: vault.name, address: vault.address, asset: vault.asset.symbol, netAprPercent };
+  const about = {
+    name: vault.name,
+    address: vault.address,
+    asset: vault.asset.symbol,
+    netAprPercent: facts?.netAprPercent ?? null,
+    totalAssetsUsd: facts?.totalAssets.usd ?? null,
+  };
   return { priced, summary: { ...priced.summary, operation, vault: about } };
 }
 
@@ -322,11 +326,16 @@ export async function quoteWithdraw(input: WithdrawInput): Promise<LeverageQuote
     product: "leverage",
   });
   const max = isMax(input.amount);
-  // Every share held is a read of the hub wallet, which only the sender's address names.
-  const needed = input.mode === "prepare" ? missing : max && !fromAddress ? ["fromAddress" as const] : [];
-  if (needed.length > 0) throw addressesNeeded(needed, chain, side.chain, "leverage");
-  const isReady = input.mode === "prepare" && fromAddress !== undefined && toAddress !== undefined;
-  if (isReady) await LEVERAGE.records.checkRoom();
+  // The shares held are read from the hub wallet, which only the sender's address names. A recipient is asked for
+  // after them: holding none is the first answer.
+  if (!fromAddress && (input.mode === "prepare" || max)) {
+    throw input.mode === "prepare"
+      ? addressesNeeded(missing, chain, side.chain, "leverage")
+      : new ActionError("INVALID_ADDRESS", 'A withdraw of "max" needs fromAddress: the shares held are read from it.', {
+          details: { field: "fromAddress" },
+          recovery: ask("fromAddress"),
+        });
+  }
 
   // Read together; holding none is the answer before any trouble counting the amount.
   const [held, asked] = await Promise.allSettled([
@@ -340,11 +349,15 @@ export async function quoteWithdraw(input: WithdrawInput): Promise<LeverageQuote
   const shares = asked.value ?? holding?.shares ?? 0n;
   if (shares === 0n) throw zeroOutput(false);
   if (holding && shares > holding.shares) throw moreThanHeld(vault, holding.shares);
+  if (input.mode === "prepare" && missing.length > 0) throw addressesNeeded(missing, chain, side.chain, "leverage");
+  const isReady = input.mode === "prepare" && fromAddress !== undefined && toAddress !== undefined;
+  if (isReady) await LEVERAGE.records.checkRoom();
 
   const quoted = await price("withdraw", vault, {
     from,
     to,
     amount: shares,
+    held: holding?.shares,
     quote: () =>
       getWithdrawQuote({
         vault: vault.address,

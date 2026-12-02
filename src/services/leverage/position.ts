@@ -15,7 +15,7 @@ import { formatUnits } from "../shared/units.js";
 import { usdValue } from "../shared/usd.js";
 import { encodeRecipient, hubBalances } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
-import { leverageOn } from "./families.js";
+import { STARTS, leverageOn } from "./families.js";
 import { previewRedeem } from "./leverageApi.js";
 import { VAULTS, type Vault } from "./vaults.js";
 
@@ -38,13 +38,15 @@ export interface Positions {
   rows: PositionRow[];
 }
 
+function startsDeposits(chain: ChainInfo): boolean {
+  const source = pinnedSourceOf(chain.key);
+  return source !== undefined && leverageOn(source.adapter.family, "deposit");
+}
+
 /** The chains a vault deposit starts from that take this address. */
 async function depositChains(address: string): Promise<ChainInfo[]> {
   const catalog = await getSwapCatalog();
-  return catalogChains(catalog, true).filter(chain => {
-    const source = pinnedSourceOf(chain.key);
-    return source && leverageOn(source.adapter.family, "deposit") && encodeRecipient(chain.key, address);
-  });
+  return catalogChains(catalog, true).filter(chain => startsDeposits(chain) && encodeRecipient(chain.key, address));
 }
 
 /** Each hub wallet's shares of each vault, `[i][j]` for `hubWallets[i]` and `vaults[j]`. */
@@ -78,6 +80,16 @@ async function rowOf(chain: ChainInfo, vault: Vault, shares: bigint): Promise<Po
 export async function positions(given: string, chain?: string, only?: Vault): Promise<Positions> {
   // Checked before any read, as every address is: a 64-hex value may be a private key.
   const asked = chain ? resolveChain(await getSwapCatalog(), chain, true, "chain") : undefined;
+  if (asked && !startsDeposits(asked)) {
+    throw new ActionError(
+      "UNSUPPORTED_SOURCE",
+      `No vault deposit starts from ${asked.name}, so nothing is held through it.`,
+      {
+        explain: STARTS,
+        details: { chainKey: asked.key },
+      },
+    );
+  }
   if (!asked) rejectHex64(given, "address", "any chain a deposit starts from", "address", "leverage");
   const address = asked ? checkAddress(given, asked, "address", "leverage") : given;
   const chainsRead = asked ? [asked] : await depositChains(address);
@@ -92,7 +104,10 @@ export async function positions(given: string, chain?: string, only?: Vault): Pr
   const held = chainsRead.flatMap((read, i) =>
     vaults.flatMap((vault, j) => (balances[i][j] > 0n ? [{ chain: read, vault, shares: balances[i][j] }] : [])),
   );
-  const rows = await Promise.all(held.map(({ chain: read, vault, shares }) => rowOf(read, vault, shares)));
+  // Less than a cent is dust a withdraw can't move: left out.
+  const rows = (await Promise.all(held.map(({ chain: read, vault, shares }) => rowOf(read, vault, shares)))).filter(
+    row => row.usd === null || Number(row.usd) >= 0.01,
+  );
   return { address, chainsRead, rows };
 }
 

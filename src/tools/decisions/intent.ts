@@ -24,7 +24,7 @@ import { helpDesk, stateDecision } from "./track.js";
 
 // ── Quotes ──────────────────────────────────────────────────────────────
 
-const usd = (value: number) => `$${value.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+export const usd = (value: number) => `$${value.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 
 type QuoteWarning = Extract<ConfirmSummary, { kind: "swap" }>["warnings"][number];
 

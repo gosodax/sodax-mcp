@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { BRIDGE_HELP, SWAP_HELP } from "./constants.js";
+import { BRIDGE_HELP, LEVERAGE_HELP, SWAP_HELP } from "./constants.js";
 import { withAnalytics } from "./services/analytics.js";
 import type { ToolSelection, Toolsets } from "./services/profiles.js";
 import { KEYED_TOOLSETS, type KeyedToolset, TOOLSET_NAMES, type ToolsetName } from "./services/toolsets.js";
@@ -114,7 +114,7 @@ const LEVERAGE_INSTRUCTIONS = [
   "submits it, so call it at least once, and never resend one it hasn't reported failed at the source. To cancel a",
   "submitted one, use `sodax_leverage_cancel`. Every leverage tool result, errors included, carries nextAction: follow",
   `it until the result is terminal, or read its nextStep; the \`${NEXT_ACTION_URI}\` resource says how to run it.`,
-  SWAP_HELP,
+  LEVERAGE_HELP,
 ].join(" ");
 
 // A connection that takes no fee never learns it could: the fee is set where the connection is, not in a tool. Said

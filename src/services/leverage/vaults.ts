@@ -76,8 +76,8 @@ export interface VaultFacts {
     /** The staking yield is a fallback figure, not a live read. */
     stakingStale: boolean;
   };
-  /** How many times its deposits the vault holds of the asset, at its target. */
-  leverage: number;
+  /** How much of the asset the vault holds for each 1 deposited, at its target: 1 ÷ (1 − target LTV), the rest borrowed. */
+  exposure: number;
   targetLtvPercent: number;
   /** Everything the vault holds: the most a single deposit or withdraw can move is far less. */
   totalAssets: { amount: string; usd: string | null };
@@ -98,7 +98,8 @@ function toFacts(vault: Vault, apr: EffectiveApr, totalAssets: bigint, usd: numb
       stakingSource: apr.lsdApr.label,
       stakingStale: apr.lsdApr.stale,
     },
-    leverage: Number((BigInt(apr.leverageMultiplierWad) * 100n) / 10n ** 18n) / 100,
+    // The SDK's multiplier is debt ÷ equity: the exposure is one more.
+    exposure: 1 + Number((BigInt(apr.leverageMultiplierWad) * 100n) / 10n ** 18n) / 100,
     targetLtvPercent: Number(apr.targetLtvBps) / 100,
     totalAssets: { amount: formatUnits(totalAssets, vault.asset.decimals), usd: usd?.toFixed(2) ?? null },
   };

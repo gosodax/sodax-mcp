@@ -87,6 +87,8 @@ export interface PriceArgs {
   slippageBps?: number;
   /** What the user does with the amount, in a suggestion of another: swap, deposit, withdraw. */
   verb?: string;
+  /** What the sender holds of what it sends, when read: a smaller amount suggested never exceeds it. */
+  held?: bigint;
 }
 
 /**
@@ -102,7 +104,7 @@ export async function priceIntent(flow: IntentFlow, args: PriceArgs): Promise<Pr
   const [{ amount: quoted, quotedAt }, deadline, usd] = await Promise.all([
     args.quote().catch(async (error: unknown) => {
       throw error instanceof ActionError && error.code === "AMOUNT_TOO_LOW"
-        ? suggestAmount(error, from, amount, await usdSent, verb)
+        ? suggestAmount(error, from, amount, await usdSent, verb, args.held)
         : error;
     }),
     prepare

@@ -4,7 +4,7 @@
  */
 
 import { ChainKeys } from "@sodax/types";
-import { BRIDGE_HELP, SWAP_HELP } from "../../constants.js";
+import { BRIDGE_HELP, LEVERAGE_HELP, SWAP_HELP } from "../../constants.js";
 import type { BalanceResult } from "../../services/shared/balance.js";
 import type { Product } from "../../services/shared/errors.js";
 import { type Resolution, resolutionOptions, tokenLabel } from "../../services/shared/resolver.js";
@@ -12,7 +12,8 @@ import type { AddressField } from "../../services/shared/sides.js";
 import type { EvmStep, NonEvmSourceType } from "../../services/shared/sources/types.js";
 import { type AnswerField, type Call, type Decision, askAnswer, askOptions, done, ongoing } from "../nextAction.js";
 
-export const helpFor = (what: Product) => (what === "bridge" ? BRIDGE_HELP : SWAP_HELP);
+const HELP: Record<Product, string> = { swap: SWAP_HELP, bridge: BRIDGE_HELP, leverage: LEVERAGE_HELP };
+export const helpFor = (what: Product) => HELP[what];
 
 // A swap deposits the token the user sends into its hub vault and withdraws the one they receive.
 const RESTRICTED = {

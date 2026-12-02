@@ -23,7 +23,8 @@ export const minimumOf = (quoted: bigint, slippageBps: number) => (quoted * BigI
 /**
  * AMOUNT_TOO_LOW names an amount of the token worth about USUAL_MIN_USD, offered to the user as the one choice, so
  * the agent asks once instead of guessing. Unpriced, or already worth that much, it stays the plain ask for an amount.
- * `verb` is what the user does with it: swap, deposit.
+ * `verb` is what the user does with it: swap, deposit. With `held` (what the sender holds, when read) it never names
+ * more: all of it is the most it offers, and holding less than the usual least ends the flow.
  */
 export function suggestAmount(
   error: ActionError,
@@ -31,15 +32,25 @@ export function suggestAmount(
   amount: bigint,
   usd: number | null,
   verb = "swap",
+  held?: bigint,
 ): ActionError {
   if (usd === null || usd <= 0 || usd >= USUAL_MIN_USD) return error;
   const base = BigInt(Math.ceil((USUAL_MIN_USD / usd) * Number(amount)));
+  const usual = `The swap service usually quotes swaps worth about $${USUAL_MIN_USD} or more`;
+  if (held !== undefined && held < base) {
+    const all = formatUnits(held, token.decimals);
+    return new ActionError("AMOUNT_TOO_LOW", error.message, {
+      explain: `${usual}, and all ${all} ${token.symbol} held is worth less: too little to ${verb} on its own.`,
+      details: { held: all, symbol: token.symbol },
+    });
+  }
   // Up to three significant digits, so the agent quotes a round figure.
   const step = 10n ** BigInt(Math.max(base.toString().length - 3, 0));
-  const suggestedAmount = formatUnits(((base + step - 1n) / step) * step, token.decimals);
+  const rounded = ((base + step - 1n) / step) * step;
+  const suggestedAmount = formatUnits(held !== undefined && rounded > held ? held : rounded, token.decimals);
   const label = `${suggestedAmount} ${token.symbol}`;
   return new ActionError("AMOUNT_TOO_LOW", error.message, {
-    explain: `The swap service usually quotes swaps worth about $${USUAL_MIN_USD} or more: ${label} is about that.`,
+    explain: `${usual}: ${label} is about that.`,
     details: { suggestedAmount, symbol: token.symbol },
     recovery: pickOr(
       "amount",
