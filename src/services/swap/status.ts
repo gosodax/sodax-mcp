@@ -1,6 +1,7 @@
 /** A swap's state from the record kept at prepare and the swap service's row for its transaction. Pure. */
 
 import { EVM_TX_HASH_PATTERN, sameHex as same } from "../../constants.js";
+import { LAST_ANSWER_MS, waitedUntil } from "../shared/recordStore.js";
 import { type FollowState, RETRY_AFTER_SEC } from "../shared/states.js";
 import { intentHash, isHubChain } from "../sodax.js";
 import type { SwapRecord } from "./records.js";
@@ -13,7 +14,7 @@ export const CANCEL_WAIT_MS = 10 * 60 * 1000;
 /** A swap is followed this long past its deadline: its refund starts within it. */
 export const SWAP_GRACE_MS = 30 * 60 * 1000;
 /** How long past its deadline a quote is kept: a cancel sent at the end of the grace is still waited for. */
-export const SWAP_KEEP_MS = SWAP_GRACE_MS + CANCEL_WAIT_MS;
+export const SWAP_KEEP_MS = SWAP_GRACE_MS + CANCEL_WAIT_MS + LAST_ANSWER_MS;
 
 export const deadlineMs = (record: Pick<SwapRecord, "intent">) => Number(record.intent.deadline) * 1000;
 
@@ -40,9 +41,9 @@ export function rowIsOf(record: Pick<SwapRecord, "intent">, row: SubmitTxStatus)
   return followed === undefined ? undefined : same(followed, intentHash(record.intent));
 }
 
-/** Whether a sent cancel is still worth waiting for: past it, a person looks. */
-export const cancelWaited = (record: Pick<SwapRecord, "cancelSentAt">, now: number) =>
-  now - (record.cancelSentAt ?? 0) < CANCEL_WAIT_MS;
+/** Whether a sent cancel is still worth waiting for: past it, or near the record's own end, a person looks. */
+export const cancelWaited = (record: Pick<SwapRecord, "cancelSentAt" | "expiresAt">, now: number) =>
+  now < waitedUntil((record.cancelSentAt ?? 0) + CANCEL_WAIT_MS, record);
 
 /** Until when a swap is followed (epoch ms): its refund starts within the grace past its deadline. */
 export const followedUntil = (record: Pick<SwapRecord, "intent">) => deadlineMs(record) + SWAP_GRACE_MS;

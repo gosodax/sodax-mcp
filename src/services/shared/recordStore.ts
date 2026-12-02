@@ -11,6 +11,16 @@ import { randomUUID } from "node:crypto";
 import { callerKeyHash } from "../requestContext.js";
 import { ActionError, type Product } from "./errors.js";
 
+/**
+ * A wait ends this long before its record does, so its last answer is a person's, never "not found" for a swap or
+ * bridge still on its way: longer than a call's own wait plus the time to the next. Records are kept this much longer.
+ */
+export const LAST_ANSWER_MS = 2 * 60 * 1000;
+
+/** Until when a sent swap, bridge or cancel is waited for: its own wait, ended before its record. */
+export const waitedUntil = (wait: number, record: { expiresAt: number }) =>
+  Math.min(wait, record.expiresAt - LAST_ANSWER_MS);
+
 /** The most records a store keeps: past it a prepare is refused until one expires. Nothing is evicted. */
 export const MAX_RECORDS = 10_000;
 

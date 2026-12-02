@@ -186,8 +186,11 @@ async function cancelState(
     const record = found.cancelTakenAt === undefined ? await takeCancel(found, source, named) : found;
     return waitedFor(record, record.cancelTxHash ?? sent, now);
   }
-  // Past the time a swap is followed, a cancel taken now would outlive the quote it is kept on.
-  const reason = whyNotCancellable(row) ?? (now >= followedUntil(found) ? "too_late" : undefined);
+  // The swap's own end first. Past the time a swap is followed, a cancel taken now would outlive the quote it is kept
+  // on, whatever its row still waits for (not on the hub yet, say).
+  const why = whyNotCancellable(row);
+  const over = why === "solved" || why === "cancelled" || why === "refunding";
+  const reason = over ? why : now >= followedUntil(found) ? "too_late" : why;
   if (reason) return { status: "not_cancellable", reason };
   const step = await source.adapter.cancelStep(source, found.intent, buildCancel).catch(error => {
     throw afterSend(error, "swap");

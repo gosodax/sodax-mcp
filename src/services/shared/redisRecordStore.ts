@@ -1,6 +1,6 @@
 /**
  * Records in Redis (`REDIS_URL`), so a restart or a second server keeps them. Each record is a hash that expires by
- * itself; a sorted set of ids by expiry counts them. Plain commands in transactions, and one script to clear a sent
+ * itself; a sorted set of ids by expiry counts them. Plain commands in transactions, and two scripts (EVAL) to replace or clear a sent
  * cancel only while it is still the one kept.
  */
 

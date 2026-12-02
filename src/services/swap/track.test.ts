@@ -160,10 +160,19 @@ describe("trackSwap", () => {
       expect(await track(id)).toMatchObject({ status: "failed", funds: "returning" });
     });
 
-    it("lets a relay failure that may pass be retried", async () => {
+    it("lets a relay failure that may pass be retried, a key refusal included", async () => {
       const { id } = await prepare();
       vi.mocked(relaySpokeTx).mockRejectedValue(new ActionError("RATE_LIMITED", "later"));
       await expect(track(id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+      // Past the swap's send, never "get a new key": only the key that prepared it can track it.
+      vi.mocked(relaySpokeTx).mockRejectedValue(new ActionError("API_KEY_REQUIRED", "key"));
+      await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE", retryable: true });
+    });
+
+    it("hands a relay that refuses the deposit to a person, with the operator alerted", async () => {
+      const { id } = await prepare();
+      vi.mocked(relaySpokeTx).mockRejectedValue(new ActionError("SWAP_REJECTED", "No."));
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "submit_refused", alerted: true });
     });
 
     it("relays nothing from the hub, where the expired intent is refunded as it is", async () => {
@@ -229,6 +238,16 @@ describe("trackSwap", () => {
     await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
     vi.setSystemTime(DEADLINE + SWAP_GRACE_MS);
     expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
+  });
+
+  it("follows the row when the chain can't be read to tie the transaction to the quote", async () => {
+    const { id } = await prepare();
+    vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "solved", result: { dstIntentTxHash: HUB_TX } });
+    vi.mocked(checkSent).mockRejectedValue(new ActionError("CHAIN_UNAVAILABLE", "rpc"));
+    expect(await track(id)).toMatchObject({ status: "delivered" });
+    // A transaction shown to be another's still refuses it.
+    vi.mocked(checkSent).mockResolvedValue("other");
+    await expect(track(id)).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { reason: "other" } });
   });
 
   it("hands a swap still waiting half an hour past its deadline to a person", async () => {

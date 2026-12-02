@@ -194,7 +194,7 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
   // Only a prepare reserves room, so watching a price can't use up the key's open quotes.
   const ready = input.mode === "prepare" && fromAddress !== undefined && toAddress !== undefined;
   const { probe } = source.adapter;
-  // Before any upstream call, so a key at its cap of open quotes costs nothing.
+  // Before any upstream call, so a prepare refused for a full store costs nothing.
   if (ready) await swapRecords.checkRoom();
 
   const usdSent = usdValue(from.token.hubAsset, formatUnits(amount, from.token.decimals));

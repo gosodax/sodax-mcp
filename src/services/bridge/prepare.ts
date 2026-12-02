@@ -178,7 +178,7 @@ export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee)
   if (!fromAddress) missing.push("fromAddress");
   if (!toAddress && !defaultsToSender) missing.push("toAddress");
   if (!fromAddress || !toAddress) throw addressesNeeded(missing, from.chain, to.chain, "bridge");
-  // Before any upstream call, so a key at its cap of open bridges costs nothing.
+  // Before any upstream call, so a prepare refused for a full store costs nothing.
   await bridgeRecords.checkRoom();
 
   // Read alongside the checks and the build: a balance that can't be read is a warning, never a refusal.

@@ -12,7 +12,7 @@ import { readWhileWaiting } from "../trackWait.js";
 import { TtlCache } from "../ttlCache.js";
 import { alertOperator } from "./alerts.js";
 import { ActionError, type Product } from "./errors.js";
-import type { Records, StoredRecord } from "./recordStore.js";
+import { type Records, type StoredRecord, waitedUntil } from "./recordStore.js";
 import { ask } from "./recovery.js";
 import { checkSent } from "./sentTx.js";
 import type { Source } from "./sources/types.js";
@@ -150,12 +150,12 @@ const STALLED: FollowState = { status: "needs_support", reason: "stalled", alert
 
 export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, sent: Sent<T>): Promise<FollowState> {
   const since = await of.records.trackedSince(sent.record);
+  const until = waitedUntil(of.waitUntil(sent.record, since), sent.record);
   try {
-    return await read(of, sent, since);
+    return await read(of, sent, until);
   } catch (error) {
     // Past the wait, a failure that would be retried goes to a person, as a state still waiting would.
-    if (error instanceof ActionError && error.retryable && Date.now() >= of.waitUntil(sent.record, since))
-      return STALLED;
+    if (error instanceof ActionError && error.retryable && Date.now() >= until) return STALLED;
     throw error;
   }
 }
@@ -163,7 +163,7 @@ export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, 
 async function read<T extends StoredRecord, Row>(
   of: Followed<T, Row>,
   sent: Sent<T>,
-  since: number,
+  until: number,
 ): Promise<FollowState> {
   const { record, source, txHash } = sent;
   const { product } = of;
@@ -173,9 +173,7 @@ async function read<T extends StoredRecord, Row>(
   const now = Date.now();
   const bounded = (state: FollowState): FollowState =>
     // A cancel on its way is bounded by its own wait (the product's `toState`), not by the swap's.
-    isWaiting(state) && !("stage" in state && state.stage === "cancelling") && now >= of.waitUntil(record, since)
-      ? STALLED
-      : state;
+    isWaiting(state) && !("stage" in state && state.stage === "cancelling") && now >= until ? STALLED : state;
   const memo = `${callerKeyHash()}:${record.id}:${source.chain.key}:${txHash}`;
   const mark = of.mark?.(sent);
   if (row) {
@@ -184,7 +182,8 @@ async function read<T extends StoredRecord, Row>(
     const belongs = of.belongs?.(sent, row);
     if (belongs === false) throw wrongTx(product, source.chain.name, "other");
     if (belongs === undefined && mark && !verified.get<true>(memo)) {
-      const onChain = await checkSent(source, txHash, product, mark);
+      // Only a transaction shown to be another's refuses the row: a chain that can't be read now doesn't hide it.
+      const onChain = await checkSent(source, txHash, product, mark).catch(() => undefined);
       if (onChain === "other") throw wrongTx(product, source.chain.name, "other");
       if (onChain === "ok") verified.set(memo, true);
     }

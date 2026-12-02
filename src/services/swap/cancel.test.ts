@@ -98,6 +98,17 @@ describe("cancelSwap", () => {
     expect(buildCancel).not.toHaveBeenCalled();
   });
 
+  it("stops waiting for a swap that never reached the hub once it is no longer followed", async () => {
+    const { id } = await prepare();
+    vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "relaying" });
+    expect(await cancel(id)).toMatchObject({ status: "not_cancellable", reason: "not_on_hub_yet" });
+    vi.setSystemTime(Number(FROM_SPOKE.intent.deadline) * 1000 + 30 * 60_000);
+    expect(await cancel(id)).toMatchObject({ status: "not_cancellable", reason: "too_late" });
+    // Its own end still comes first.
+    vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "solved", result: { dstIntentTxHash: HUB_TX } });
+    expect(await cancel(id)).toMatchObject({ status: "not_cancellable", reason: "solved" });
+  });
+
   it("builds no cancel once the swap is no longer followed: the quote wouldn't outlive the wait for it", async () => {
     const { id } = await prepare(FROM_HUB);
     vi.setSystemTime(Number(FROM_HUB.intent.deadline) * 1000 + 30 * 60_000);

@@ -6,7 +6,8 @@
 
 import { logger } from "../logger.js";
 import { sourceTxHash } from "../shared/chain.js";
-import { type Followed, type Sent, follow, followWaiting, once } from "../shared/follow.js";
+import { ActionError } from "../shared/errors.js";
+import { type Followed, type Sent, afterSend, follow, followWaiting, once } from "../shared/follow.js";
 import { toChain } from "../shared/resolver.js";
 import type { Source } from "../shared/sources/types.js";
 import { type FollowState, RETRY_AFTER_SEC, executedOnSend } from "../shared/states.js";
@@ -43,7 +44,14 @@ async function refundExpired(
   if (now < deadlineMs(record)) return undefined;
   if (source.kind === "hub") return { status: "failed", funds: "returning" };
   const data = source.adapter.commitsHash ? record.relayData : undefined;
-  if (!(await relaySpokeTx(record.intent.srcChain, txHash, data))) return undefined;
+  const relayed = await relaySpokeTx(record.intent.srcChain, txHash, data).catch(error => {
+    // Past the swap's send, a key refusal is retried like an outage; a refusal of the relay is the operator's, with
+    // the alert submit-tx's refusal raises.
+    const failure = afterSend(error, "swap");
+    if (failure instanceof ActionError && failure.retryable) throw failure;
+    return false;
+  });
+  if (!relayed) return undefined;
   logger.info({ "chain.key": source.chain.key, "quote.id": record.id }, "Relayed an expired swap deposit for refund");
   return { status: "failed", funds: "returning" };
 }

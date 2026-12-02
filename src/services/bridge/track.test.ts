@@ -3,7 +3,7 @@ import { runWithRequestContext } from "../requestContext.js";
 import { clearAlerts } from "../shared/alerts.js";
 import { ActionError } from "../shared/errors.js";
 import { clearSubmitMemo } from "../shared/follow.js";
-import { MemoryRecordBackend } from "../shared/recordStore.js";
+import { LAST_ANSWER_MS, MemoryRecordBackend } from "../shared/recordStore.js";
 import { checkSent } from "../shared/sentTx.js";
 import { initSodax } from "../sodax.js";
 import { getBridgeTxStatus, submitBridgeTx } from "./bridgeApi.js";
@@ -104,10 +104,19 @@ describe("trackBridge", () => {
   it("keeps the build for as long as a bridge sent at the last moment is followed", async () => {
     const { id } = await prepare();
     vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "relaying" });
-    const lastSend = NOW + BRIDGE_KEEP_MS - BRIDGE_WAIT_MS - 1;
+    const lastSend = NOW + BRIDGE_KEEP_MS - LAST_ANSWER_MS - BRIDGE_WAIT_MS - 1;
     vi.setSystemTime(lastSend);
     expect(await track(id)).toMatchObject({ status: "in_progress" });
     vi.setSystemTime(lastSend + BRIDGE_WAIT_MS - 1);
     expect(await track(id)).toMatchObject({ status: "in_progress" });
+  });
+
+  it("hands a bridge first tracked late to a person before its build goes, never not_found", async () => {
+    const { id } = await prepare();
+    vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "relaying" });
+    vi.setSystemTime(NOW + BRIDGE_KEEP_MS - 10 * 60_000);
+    expect(await track(id)).toMatchObject({ status: "in_progress" });
+    vi.setSystemTime(NOW + BRIDGE_KEEP_MS - LAST_ANSWER_MS);
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
   });
 });

@@ -12,7 +12,7 @@ const record = (over: Partial<SwapRecord> = {}): SwapRecord =>
   ({
     id: "q",
     keyHash: "k",
-    expiresAt: NOW + 60_000,
+    expiresAt: NOW + 60 * 60_000,
     srcChainKey: "0xa4b1.arbitrum",
     dstChainKey: "0x2105.base",
     srcAddress: "0x0",
