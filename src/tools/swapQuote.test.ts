@@ -1437,7 +1437,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
     // The sentence and the action give the same wait, and the action the same call in full.
     expect(out).toMatchObject({
       nextStep:
-        "Couldn't prepare the swap on Sui right now. A retry in a minute often works. The wallet must hold the amount plus fees and have sent a transaction before. Call sodax_swap_prepare again in about 60 seconds with the same arguments; this server says when to stop.",
+        "Couldn't prepare the swap on Sui right now. The wallet must hold the amount plus fees and have sent a transaction before. Call sodax_swap_prepare again in about 60 seconds with the same arguments; this server says when to stop.",
       nextAction: {
         type: "call_tool",
         tool: "sodax_swap_prepare",

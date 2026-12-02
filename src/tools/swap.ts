@@ -8,7 +8,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { getBridgeCatalog } from "../services/bridge/catalog.js";
 import { getRequestContext } from "../services/requestContext.js";
-import { readBalances } from "../services/shared/balance.js";
+import { BALANCE_FRESH_SEC, readBalances } from "../services/shared/balance.js";
 import { ActionError } from "../services/shared/errors.js";
 import { resolveToken } from "../services/shared/resolver.js";
 import { type SecretField, secretRefusalText } from "../services/shared/secrets.js";
@@ -210,7 +210,7 @@ export function registerTokenTools(server: McpServer, purposes: Purposes = ["swa
   registerActionTool(
     server,
     "sodax_get_balance",
-    `Read a wallet's native balance on a chain and, optionally, one token's. ${tools} don't check balances; use this when the user isn't sure they hold enough${both ? ", with for: bridge for a bridge's token" : ""}. Figures can be up to 5 seconds old; after sending ${both ? "a swap or a bridge" : `a ${module}`}, follow it with its submit_and_track tool rather than re-reading balances.`,
+    `Read a wallet's native balance on a chain and, optionally, one token's. ${tools} don't check balances; use this when the user isn't sure they hold enough${both ? ", with for: bridge for a bridge's token" : ""}. Figures can be up to ${BALANCE_FRESH_SEC} seconds old; after sending ${both ? "a swap or a bridge" : `a ${module}`}, follow it with its submit_and_track tool rather than re-reading balances.`,
     {
       chain: chainArg().describe(
         'Chain name, ticker or key, e.g. "Arbitrum", "arb" or "0xa4b1.arbitrum", or EVM chain id (e.g. "42161").',

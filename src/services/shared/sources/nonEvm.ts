@@ -63,8 +63,7 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
         payload: built.relayData.payload,
       }).catch(() => {
         throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't prepare the swap on ${chain.name} right now.`, {
-          explain:
-            "A retry in a minute often works. The wallet must hold the amount plus fees and have sent a transaction before.",
+          explain: "The wallet must hold the amount plus fees and have sent a transaction before.",
           details: { retryAfterSec: 60 },
         });
       });

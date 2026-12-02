@@ -38,7 +38,10 @@ export interface BalanceResult {
 
 // A few seconds: an agent polling one wallet reads the chain once, and a top-up still shows soon.
 // Bounded, since every address a caller passes is a new key.
-const balances = new TtlCache(5_000, 10_000);
+/** How old a balance read may be, in seconds: what the balance tool tells the agent. */
+export const BALANCE_FRESH_SEC = 5;
+
+const balances = new TtlCache(BALANCE_FRESH_SEC * 1000, 10_000);
 
 export function clearBalanceCache(): void {
   balances.clear();

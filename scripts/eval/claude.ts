@@ -14,7 +14,8 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 type Effort = (typeof EFFORTS)[number];
 
 export function claude(
-  model = process.env.EVAL_MODEL ?? "claude-opus-5-5",
+  // The cheapest model by default: one that follows the contract says more than one that would anyway.
+  model = process.env.EVAL_MODEL ?? "claude-haiku-5-5",
   effort: Effort = EFFORTS.find(level => level === process.env.EVAL_EFFORT) ?? "medium",
 ): Model {
   const client = new Anthropic({ fetch: realFetch });

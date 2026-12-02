@@ -243,7 +243,7 @@ the full result as JSON, for clients that pass only text on.
 backend: a whole swap, a wrong hash, an expired quote and a cancel. It fails a run that sends twice, asks the wallet
 for a send it shouldn't, loops, or stops short of the scenario's end, and prints a table of the runs. It needs a
 model API credential in the runner's environment (`ANTHROPIC_API_KEY`) and is skipped without one; every run costs
-model tokens. `EVAL_MODEL` picks the model (default `claude-opus-5-5`), `EVAL_EFFORT` its effort (`low` to `max`,
+model tokens. `EVAL_MODEL` picks the model (default `claude-haiku-5-5`, the cheapest: try a larger one with it too), `EVAL_EFFORT` its effort (`low` to `max`,
 default `medium`), and `EVAL_RUNS` how many times each scenario runs (default 1). It is not part of `pnpm test`,
 where `scripts/eval/contract.test.ts` runs the same scenarios with an agent that only follows each `nextAction`.
 
