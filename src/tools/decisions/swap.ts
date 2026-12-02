@@ -7,23 +7,13 @@
  * and questions are built from enums, catalog names, checked hashes and the quote's record only.
  */
 
-import { SODAX_HELP_DESK, SWAP_USD_WARN } from "../constants.js";
-import { addressAsk } from "../services/shared/sides.js";
-import { isHubChain } from "../services/sodax.js";
-import type { CancelResult } from "../services/swap/cancel.js";
-import type { SwapQuote } from "../services/swap/quote.js";
-import type { NotCancellable } from "../services/swap/status.js";
-import type { TrackResult } from "../services/swap/track.js";
-import {
-  SEND_BATCH,
-  SIGN_NON_EVM_TX,
-  addressQuestion,
-  approveOf,
-  pairArgsOf,
-  sendsToOwnAddressElsewhere,
-  walletFirst,
-} from "./commonDecisions.js";
-import { DEFAULT_RETRY_AFTER_SEC } from "./errorDecisions.js";
+import { SODAX_HELP_DESK, SWAP_USD_WARN } from "../../constants.js";
+import { addressAsk } from "../../services/shared/sides.js";
+import { isHubChain } from "../../services/sodax.js";
+import type { CancelResult } from "../../services/swap/cancel.js";
+import type { SwapQuote } from "../../services/swap/quote.js";
+import type { NotCancellable } from "../../services/swap/status.js";
+import type { TrackResult } from "../../services/swap/track.js";
 import {
   type ConfirmSummary,
   type Decision,
@@ -33,8 +23,18 @@ import {
   callTool,
   done,
   ongoing,
-} from "./nextAction.js";
-import { helpDesk, stateDecision } from "./trackDecisions.js";
+} from "../nextAction.js";
+import {
+  SEND_BATCH,
+  SIGN_NON_EVM_TX,
+  addressQuestion,
+  approveOf,
+  pairArgsOf,
+  sendsToOwnAddressElsewhere,
+  walletFirst,
+} from "./common.js";
+import { DEFAULT_RETRY_AFTER_SEC } from "./errors.js";
+import { helpDesk, stateDecision } from "./track.js";
 
 const TRACK = "sodax_swap_submit_and_track";
 const CANCEL = "sodax_swap_cancel";

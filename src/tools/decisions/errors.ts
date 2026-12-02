@@ -8,12 +8,11 @@
  */
 
 import type { z } from "zod";
-import { SODAX_HELP_DESK } from "../constants.js";
-import { logger } from "../services/logger.js";
-import type { ActionError, Product } from "../services/shared/errors.js";
-import { type AskedField, type CallChange, recoveryOf } from "../services/shared/recovery.js";
-import { screenSecrets } from "../services/shared/secrets.js";
-import { fieldsQuestion, helpFor, pickQuestion } from "./commonDecisions.js";
+import { SODAX_HELP_DESK } from "../../constants.js";
+import { logger } from "../../services/logger.js";
+import type { ActionError, Product } from "../../services/shared/errors.js";
+import { type AskedField, type CallChange, recoveryOf } from "../../services/shared/recovery.js";
+import { screenSecrets } from "../../services/shared/secrets.js";
 import {
   type ActionToolName,
   type Call,
@@ -24,7 +23,8 @@ import {
   callTool,
   done,
   ongoing,
-} from "./nextAction.js";
+} from "../nextAction.js";
+import { fieldsQuestion, helpFor, pickQuestion } from "./common.js";
 
 const TRACK = "sodax_swap_submit_and_track";
 const CANCEL = "sodax_swap_cancel";

@@ -19,7 +19,7 @@ import { screenSecrets } from "../services/shared/secrets.js";
 import { markFailure } from "../services/toolFailure.js";
 import { registerAppTool } from "../services/toolRegistry.js";
 import { TtlCache } from "../services/ttlCache.js";
-import { type ToolInputs, errorDecision } from "./errorDecisions.js";
+import { type ToolInputs, errorDecision } from "./decisions/errors.js";
 import { type ActionToolName, type Decision, OUTCOMES } from "./nextAction.js";
 import { nextActionField } from "./nextActionSchema.js";
 

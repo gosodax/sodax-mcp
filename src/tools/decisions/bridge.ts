@@ -4,10 +4,11 @@
  * own codes.
  */
 
-import type { BridgeDestinations, BridgePairs } from "../services/bridge/pair.js";
-import type { BridgePreview, BridgeQuote, PartnerFeeAmount } from "../services/bridge/prepare.js";
-import type { BridgeTrack } from "../services/bridge/track.js";
-import { addressAsk } from "../services/shared/sides.js";
+import type { BridgeDestinations, BridgePairs } from "../../services/bridge/pair.js";
+import type { BridgePreview, BridgeQuote, PartnerFeeAmount } from "../../services/bridge/prepare.js";
+import type { BridgeTrack } from "../../services/bridge/track.js";
+import { addressAsk } from "../../services/shared/sides.js";
+import { type ConfirmSummary, type Decision, askAnswer, askOptions, done, ongoing } from "../nextAction.js";
 import {
   SEND_BATCH,
   SIGN_NON_EVM_TX,
@@ -16,9 +17,8 @@ import {
   pairArgsOf,
   sendsToOwnAddressElsewhere,
   walletFirst,
-} from "./commonDecisions.js";
-import { type ConfirmSummary, type Decision, askAnswer, askOptions, done, ongoing } from "./nextAction.js";
-import { stateDecision } from "./trackDecisions.js";
+} from "./common.js";
+import { stateDecision } from "./track.js";
 
 const TOKENS = "sodax_bridge_tokens";
 const TRACK = "sodax_bridge_submit_and_track";
@@ -175,6 +175,6 @@ export function prepareDecision(quote: BridgeQuote): Decision {
   });
 }
 
-/** What follows a tracked bridge: the states and decisions a swap has (`trackDecisions.ts`), in a bridge's words. */
+/** What follows a tracked bridge: the states and decisions a swap has (`track.ts`), in a bridge's words. */
 export const trackDecision = (result: BridgeTrack): Decision =>
   stateDecision({ what: "bridge", tool: TRACK, id: result.bridgeId }, result);

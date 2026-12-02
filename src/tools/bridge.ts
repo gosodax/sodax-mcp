@@ -18,7 +18,7 @@ import {
   prepareDecision,
   previewDecision,
   trackDecision,
-} from "./bridgeDecisions.js";
+} from "./decisions/bridge.js";
 import { addressArg, chainArg, screened, textArg, tokenArg, txHashArg } from "./swap.js";
 
 // What is sent and received; a function, so each tool gets its own schema.

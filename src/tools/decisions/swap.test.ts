@@ -1,17 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { SODAX_HELP_DESK, SWAP_HELP } from "../constants.js";
-import type { BalanceResult } from "../services/shared/balance.js";
-import { ACTION_ERROR_CODES, ActionError, type ActionErrorCode, RETRYABLE_CODES } from "../services/shared/errors.js";
-import { type Recovery, ask, callAgain, pickOr } from "../services/shared/recovery.js";
-import type { Resolution } from "../services/shared/resolver.js";
-import type { CatalogToken } from "../services/shared/tokens.js";
-import type { SwapQuote } from "../services/swap/quote.js";
-import { TOOL_ARGS, TOOL_FIELD, type ToolResult, contractBreaks } from "./__fixtures__/nextActionChecks.js";
-import { ARBITRUM, LATER, PRICE, QUOTE_ID, READY, SONIC, SUI, TX, failure } from "./__fixtures__/swapResults.js";
-import { allInputs, decideError } from "./__fixtures__/toolInputs.js";
-import { balanceDecision, resolveDecision } from "./commonDecisions.js";
-import type { ActionToolName, Decision, NextAction } from "./nextAction.js";
-import { quoteDecision } from "./swapDecisions.js";
+import { SODAX_HELP_DESK, SWAP_HELP } from "../../constants.js";
+import type { BalanceResult } from "../../services/shared/balance.js";
+import {
+  ACTION_ERROR_CODES,
+  ActionError,
+  type ActionErrorCode,
+  RETRYABLE_CODES,
+} from "../../services/shared/errors.js";
+import { type Recovery, ask, callAgain, pickOr } from "../../services/shared/recovery.js";
+import type { Resolution } from "../../services/shared/resolver.js";
+import type { CatalogToken } from "../../services/shared/tokens.js";
+import type { SwapQuote } from "../../services/swap/quote.js";
+import { TOOL_ARGS, TOOL_FIELD, type ToolResult, contractBreaks } from "../__fixtures__/nextActionChecks.js";
+import { ARBITRUM, LATER, PRICE, QUOTE_ID, READY, SONIC, SUI, TX, failure } from "../__fixtures__/swapResults.js";
+import { allInputs, decideError } from "../__fixtures__/toolInputs.js";
+import type { ActionToolName, Decision, NextAction } from "../nextAction.js";
+import { balanceDecision, resolveDecision } from "./common.js";
+import { quoteDecision } from "./swap.js";
 
 /** A tool result as the decision it carries. */
 const decided = (result: ToolResult) => result as unknown as Decision;

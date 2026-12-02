@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { FollowState } from "../services/shared/states.js";
-import { asksToResend, contractBreaks } from "./__fixtures__/nextActionChecks.js";
+import type { FollowState } from "../../services/shared/states.js";
+import { asksToResend, contractBreaks } from "../__fixtures__/nextActionChecks.js";
 import {
   ARBITRUM,
   CANCEL_RESULTS,
@@ -10,9 +10,9 @@ import {
   TX,
   trackedBridge as bridge,
   trackedSwap as swap,
-} from "./__fixtures__/trackResults.js";
-import type { ActionToolName, Decision } from "./nextAction.js";
-import { cancelDecision } from "./swapDecisions.js";
+} from "../__fixtures__/trackResults.js";
+import type { ActionToolName, Decision } from "../nextAction.js";
+import { cancelDecision } from "./swap.js";
 
 const label = (state: FollowState) => JSON.stringify(state);
 

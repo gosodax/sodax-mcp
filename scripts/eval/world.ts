@@ -8,7 +8,7 @@ import type { SwapRecord } from "../../src/services/swap/records.js";
 import { deadlineMs } from "../../src/services/swap/status.js";
 import { CREATOR, INTENT, USER, cacheQuote } from "../../src/tools/__fixtures__/swapBackend.js";
 import { resultText } from "../../src/tools/actionTool.js";
-import { quoteDecision } from "../../src/tools/swapDecisions.js";
+import { quoteDecision } from "../../src/tools/decisions/swap.js";
 import type { Scenario, ToolDef } from "./harness.js";
 
 export const SWAP_TX = `0x${"5".repeat(64)}`;

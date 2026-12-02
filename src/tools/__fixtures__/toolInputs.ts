@@ -7,7 +7,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { ActionError } from "../../services/shared/errors.js";
 import { registerBridgeTools } from "../bridge.js";
-import { type FailureContext, type ToolInputs, errorDecision } from "../errorDecisions.js";
+import { type FailureContext, type ToolInputs, errorDecision } from "../decisions/errors.js";
 import type { Decision } from "../nextAction.js";
 import { registerSwapTools, registerTokenTools } from "../swap.js";
 

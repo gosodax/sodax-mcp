@@ -1,7 +1,7 @@
 /**
  * What can be done about a failure, as its throw site knows it: the intent only, never returned as is. The tool that
  * failed binds it to its own call, checks it against the tools' inputs and where the swap or bridge stands, and says
- * it to the agent as one of the four next actions (`tools/errorDecisions.ts`).
+ * it to the agent as one of the four next actions (`tools/decisions/errors.ts`).
  *
  * A throw site that sets none gets its code's (`DEFAULT_RECOVERY`), which goes by what the code alone guarantees:
  * nothing here reads a failure's details to guess what its throw site meant.

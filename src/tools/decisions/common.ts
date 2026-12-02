@@ -4,12 +4,12 @@
  */
 
 import { ChainKeys } from "@sodax/types";
-import { BRIDGE_HELP, SWAP_HELP } from "../constants.js";
-import type { BalanceResult } from "../services/shared/balance.js";
-import { type Resolution, resolutionOptions, tokenLabel } from "../services/shared/resolver.js";
-import type { AddressField } from "../services/shared/sides.js";
-import type { EvmStep, NonEvmSourceType } from "../services/shared/sources/types.js";
-import { type AnswerField, type Call, type Decision, askAnswer, askOptions, done, ongoing } from "./nextAction.js";
+import { BRIDGE_HELP, SWAP_HELP } from "../../constants.js";
+import type { BalanceResult } from "../../services/shared/balance.js";
+import { type Resolution, resolutionOptions, tokenLabel } from "../../services/shared/resolver.js";
+import type { AddressField } from "../../services/shared/sides.js";
+import type { EvmStep, NonEvmSourceType } from "../../services/shared/sources/types.js";
+import { type AnswerField, type Call, type Decision, askAnswer, askOptions, done, ongoing } from "../nextAction.js";
 
 export const helpFor = (what: "swap" | "bridge") => (what === "bridge" ? BRIDGE_HELP : SWAP_HELP);
 

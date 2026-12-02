@@ -2,8 +2,8 @@
 
 import type { FollowState, NeedsSupport } from "../../services/shared/states.js";
 import type { CancelResult } from "../../services/swap/cancel.js";
-import { trackDecision as bridgeTrackDecision } from "../bridgeDecisions.js";
-import { trackDecision } from "../swapDecisions.js";
+import { trackDecision as bridgeTrackDecision } from "../decisions/bridge.js";
+import { trackDecision } from "../decisions/swap.js";
 
 export const TX = `0x${"a".repeat(64)}`;
 export const CANCEL_TX = `0x${"c".repeat(64)}`;

@@ -3,7 +3,7 @@
 import type { BridgeDestinations, BridgePairs } from "../../services/bridge/pair.js";
 import type { BridgePreview, BridgeQuote } from "../../services/bridge/prepare.js";
 import { ActionError, type ActionErrorCode } from "../../services/shared/errors.js";
-import { destinationsDecision, pairsDecision, prepareDecision, previewDecision } from "../bridgeDecisions.js";
+import { destinationsDecision, pairsDecision, prepareDecision, previewDecision } from "../decisions/bridge.js";
 import type { ActionToolName } from "../nextAction.js";
 import type { ToolResult } from "./nextActionChecks.js";
 import { ARBITRUM, LATER, SONIC } from "./swapResults.js";

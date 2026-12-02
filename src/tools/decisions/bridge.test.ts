@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { BRIDGE_HELP } from "../constants.js";
-import type { BalanceResult } from "../services/shared/balance.js";
-import { ACTION_ERROR_CODES, ActionError } from "../services/shared/errors.js";
-import { ask, pickOr } from "../services/shared/recovery.js";
+import { BRIDGE_HELP } from "../../constants.js";
+import type { BalanceResult } from "../../services/shared/balance.js";
+import { ACTION_ERROR_CODES, ActionError } from "../../services/shared/errors.js";
+import { ask, pickOr } from "../../services/shared/recovery.js";
 import {
   ARBITRUM,
   BASE,
@@ -16,12 +16,12 @@ import {
   prepared,
   previewed,
   reached,
-} from "./__fixtures__/bridgeResults.js";
-import { TOOL_ARGS, TOOL_FIELD, type ToolResult, contractBreaks } from "./__fixtures__/nextActionChecks.js";
-import { decideError } from "./__fixtures__/toolInputs.js";
-import { pairsDecision, prepareDecision } from "./bridgeDecisions.js";
-import { balanceDecision } from "./commonDecisions.js";
-import type { ActionToolName, Decision } from "./nextAction.js";
+} from "../__fixtures__/bridgeResults.js";
+import { TOOL_ARGS, TOOL_FIELD, type ToolResult, contractBreaks } from "../__fixtures__/nextActionChecks.js";
+import { decideError } from "../__fixtures__/toolInputs.js";
+import type { ActionToolName, Decision } from "../nextAction.js";
+import { pairsDecision, prepareDecision } from "./bridge.js";
+import { balanceDecision } from "./common.js";
 
 const TRACK = "sodax_bridge_submit_and_track";
 const TOOLS: ActionToolName[] = ["sodax_bridge_tokens", "sodax_bridge_preview", "sodax_bridge_prepare", TRACK];
