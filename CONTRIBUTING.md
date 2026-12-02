@@ -29,6 +29,10 @@ All commits must follow [Conventional Commits](https://www.conventionalcommits.o
 
 Scopes (e.g. `feat(drift-check): …`) are optional but encouraged.
 
+## A lesson ships with its fix
+
+A fix that teaches something the code can't show (a silent failure, a cost someone paid) adds its entry to `docs/kb/` in the same PR, and a PR that makes an entry wrong fixes it. The format and what's checked are in `docs/kb/README.md`. Coding agents start at `AGENTS.md`.
+
 ## Merge strategies (important — do not deviate)
 
 | PR | Strategy | Why |
