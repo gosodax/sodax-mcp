@@ -178,7 +178,6 @@ export const pairArgsOf = ({
   amount: from.amount,
 });
 
-/** How the user is asked for the addresses preparing needs. */
 /** What the approve step allows, named the same for a swap and a bridge: it is the same kind of contract. */
 export const approveText = (allowance: { spender: string; amount: string; symbol: string }) =>
   ` The approve lets the SODAX contract that takes the tokens, ${allowance.spender}, spend ${allowance.amount} ${allowance.symbol}.`;

@@ -14,10 +14,11 @@ import { ask, callAgain } from "../recovery.js";
 import { type SentTx, checkSent } from "../sentTx.js";
 import type { CancelStep, Source } from "../sources/types.js";
 import { RETRY_AFTER_SEC } from "../states.js";
-import { getSubmitTxStatus, relaySpokeTx } from "./api.js";
+import { relaySpokeTx } from "./api.js";
 import type { IntentFlow } from "./flow.js";
 import { type IntentRecord, intentRecord, relayIdOf, sourceOf } from "./records.js";
-import { type NotCancellable, cancelWaited, followedUntil, rowIsOf, whyNotCancellable } from "./state.js";
+import { type NotCancellable, cancelWaited, followedUntil, whyNotCancellable } from "./state.js";
+import { intentRow } from "./track.js";
 import type { SubmitTxStatus } from "./types.js";
 
 export type CancelState =
@@ -63,14 +64,6 @@ function wrongCancel(what: string, chain: string, reason: "reverted" | "no_log" 
         recovery: ask("cancelTxHash"),
       });
 }
-
-/** A row the swap service followed for another intent: this quote's transaction is another one. */
-const otherIntent = (what: string, chain: string) =>
-  new ActionError("INVALID_TX_HASH", `That transaction on ${chain} is another ${what}'s, not this quoteId's.`, {
-    explain: `Either the hash or the quoteId is of another ${what}: the ${what} to cancel is named by both.`,
-    details: { field: "txHash", reason: "other" },
-    recovery: ask("txHash", "quoteId"),
-  });
 
 /** The swap's own end, whatever cancel was sent: filled, cancelled, or being refunded. */
 function ended(row: SubmitTxStatus | null): CancelState | undefined {
@@ -193,15 +186,15 @@ async function cancelState(
   named: string | undefined,
   keptNow: boolean,
 ): Promise<CancelState> {
-  // Past the swap's send, a key refusal is retried: only this key can use the quote.
-  const row = await getSubmitTxStatus(flow.base, txHash, source.chain.key).catch(error => {
-    throw afterSend(error, flow.product);
+  // Only a row shown to be this quote's transaction says anything of it.
+  const row = await intentRow(flow, { record: found, source, txHash }).catch(async error => {
+    // The hash names another intent, or none: a cancel kept with it in this call isn't this quote's either.
+    // The refusal says more than a drop that failed would, and a cancel kept that isn't this intent's is dropped once
+    // looked at (`takeCancel`).
+    const wrong = error instanceof ActionError && error.code === "INVALID_TX_HASH";
+    if (wrong && keptNow && named) await flow.records.cancelDropped(found, named).catch(() => undefined);
+    throw error;
   });
-  if (row && rowIsOf(found, row) === false) {
-    // The transaction named is another quote's: a cancel kept with it in this call isn't this quote's either.
-    if (keptNow && named) await flow.records.cancelDropped(found, named);
-    throw otherIntent(NOUN[flow.product], source.chain.name);
-  }
   const now = Date.now();
   // A cancel the wallet sent; the swap's own end comes first.
   const sent = found.cancelTxHash;

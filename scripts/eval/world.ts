@@ -1,14 +1,12 @@
 /**
- * The fake world a scenario runs in: a wallet that sends what the scenario scripts, the swap service's answers, and
- * the quotes this server would have kept and returned. It only simulates; what a run did wrong is `checks.ts`'s.
+ * The fake world a scenario runs in: a wallet that sends only what a tool returned, a Swaps API that builds as the live
+ * one does and answers a status as the scenario scripts it, and a clock that moves only with waits: the model's, and
+ * a track call's own. It only simulates; what a run did wrong is `checks.ts`'s.
  */
 
-import type { IntentRecord } from "../../src/services/shared/intent/records.js";
-import { deadlineMs } from "../../src/services/shared/intent/state.js";
-import type { SwapQuote } from "../../src/services/swap/quote.js";
-import { CREATOR, INTENT, USER, cacheQuote } from "../../src/tools/__fixtures__/swapBackend.js";
-import { resultText } from "../../src/tools/actionTool.js";
-import { quoteDecision } from "../../src/tools/decisions/swap.js";
+import { sameHex } from "../../src/constants.js";
+import { USER } from "../../src/tools/__fixtures__/swapBackend.js";
+import { type IntentsBody, builtSwap } from "../../src/tools/__fixtures__/swapsBuild.js";
 import type { Scenario, ToolDef } from "./harness.js";
 
 export const SWAP_TX = `0x${"5".repeat(64)}`;
@@ -16,16 +14,80 @@ export const APPROVE_TX = `0x${"7".repeat(64)}`;
 export const CANCEL_TX = `0x${"c".repeat(64)}`;
 export const HUB_TX = `0x${"1".repeat(64)}`;
 
-/** What the fake swap service knows when its status is asked. */
-export interface World {
-  submitted: boolean;
-  /** Transactions the fake wallet sent, in order. */
-  sent: string[];
-  statusReads: number;
+/** A transaction a tool returned for the wallet to send: its step's kind, and the quote it is for. */
+interface Offered {
+  kind: string;
+  quoteId: string;
+  tx: Record<string, unknown>;
 }
 
-/** How long a scenario's swap service takes, in status reads, so a run moves on whatever pace the model polls at. */
-export const after = (world: World, reads: number) => world.statusReads > reads;
+/** A transaction the wallet sent, and when. */
+export interface Sent {
+  txHash: string;
+  kind: string;
+  quoteId: string;
+  at: number;
+}
+
+/** What the fake world knows. */
+export interface World {
+  /** When the swap service first took the swap's transaction. */
+  submittedAt?: number;
+  offered: Offered[];
+  /** Transactions the wallet sent, in order. */
+  sent: Sent[];
+  /** Why the wallet refused each send it refused. */
+  refused: string[];
+}
+
+/** Whether `sec` seconds have passed since `at` on the run's clock. */
+export const since = (at: number | undefined, sec: number) => at !== undefined && Date.now() - at >= sec * 1000;
+
+/** When the wallet sent a step of this kind. */
+export const sentAt = (world: World, kind: string) => world.sent.find(sent => sent.kind === kind)?.at;
+
+const ARB_USDC = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
+const SONIC_USDC = "0x29219dd400f2Bf60E5a23d13Be72B486D4038894";
+
+/** The swap each scenario's user asks for: in their words, and as sodax_swap_prepare takes it. */
+export const SWAPS: Record<Scenario["from"], { says: string; args: Record<string, string> }> = {
+  arbitrum: {
+    says: "Swap 5 USDC from Arbitrum for USDC on Sonic",
+    args: {
+      fromChain: "0xa4b1.arbitrum",
+      fromToken: ARB_USDC,
+      toChain: "sonic",
+      toToken: SONIC_USDC,
+      amount: "5",
+      fromAddress: USER,
+    },
+  },
+  sonic: {
+    says: "Swap 5 USDC from Sonic for USDC on Arbitrum",
+    args: {
+      fromChain: "sonic",
+      fromToken: SONIC_USDC,
+      toChain: "0xa4b1.arbitrum",
+      toToken: ARB_USDC,
+      amount: "5",
+      fromAddress: USER,
+    },
+  },
+};
+
+/** The Swaps API's build, as the live one answers: a quote, a deadline 15 minutes out, an allowance already given. */
+export async function swapsBuild(path: string, body?: Record<string, unknown>): Promise<Response> {
+  if (path === "/quote") return Response.json({ quotedAmount: "4991887" });
+  if (path.startsWith("/deadline?")) {
+    return Response.json({ deadline: String(Math.floor(Date.now() / 1000) + 15 * 60) });
+  }
+  if (path === "/allowance/check") return Response.json({ valid: true });
+  if (path === "/intents") {
+    const intents = body as IntentsBody;
+    return Response.json(await builtSwap(intents, intents.srcAddress));
+  }
+  throw new Error(`unexpected Swaps API call ${path}`);
+}
 
 export const WALLET_TOOLS: ToolDef[] = [
   {
@@ -50,69 +112,39 @@ export const WALLET_TOOLS: ToolDef[] = [
   },
 ];
 
-const HUB_INTENT = { ...INTENT, srcChain: "146", dstChain: "23" };
-const ARBITRUM = { key: "0xa4b1.arbitrum", name: "Arbitrum" };
-const SONIC = { key: "sonic", name: "Sonic" };
-/** Where each scenario's swap goes, and the chain id its wallet sends on. */
-export const ROUTES: Record<Scenario["from"], { from: typeof SONIC; to: typeof SONIC; chainId: number }> = {
-  arbitrum: { from: ARBITRUM, to: SONIC, chainId: 42161 },
-  sonic: { from: SONIC, to: ARBITRUM, chainId: 146 },
+const asNumber = (value: unknown) => {
+  try {
+    return BigInt(String(value ?? 0));
+  } catch {
+    return undefined;
+  }
 };
 
-export function keep(scenario: Scenario, deadlineSec: number): Promise<IntentRecord> {
-  const deadline = String(deadlineSec);
-  return scenario.from === "sonic"
-    ? cacheQuote({
-        srcChainKey: "sonic",
-        dstChainKey: "0xa4b1.arbitrum",
-        intent: { ...HUB_INTENT, deadline },
-        relayData: { address: CREATOR, payload: "0x" },
-        minimumReceived: { amount: "4.941968", symbol: "USDC", chainName: "Arbitrum" },
-      })
-    : cacheQuote({ intent: { ...INTENT, deadline } });
-}
+/** Whether the wallet was given this transaction: the same chain, recipient, value and calldata. */
+const isTx = (given: Record<string, unknown>, tx: Record<string, unknown>) =>
+  sameHex(String(given.to ?? ""), String(tx.to)) &&
+  sameHex(String(given.data ?? ""), String(tx.data)) &&
+  asNumber(given.chainId) === asNumber(tx.chainId) &&
+  asNumber(given.value) === asNumber(tx.value);
 
-/** The prepare result this server returns for a kept quote, as the agent reads it. */
-export function prepared(scenario: Scenario, record: IntentRecord): string {
-  const { from, to, chainId } = ROUTES[scenario.from];
-  const expiresAt = new Date(deadlineMs(record)).toISOString();
-  const quote = {
-    status: "ready",
-    from: { chain: from, symbol: "USDC", address: record.intent.inputToken, amount: "5" },
-    to: {
-      chain: to,
-      symbol: "USDC",
-      address: record.intent.outputToken,
-      expectedAmount: "4.99",
-      minimumAmount: "4.941968",
-    },
-    usdValue: "5.00",
-    usdOut: "4.99",
-    quotedAt: new Date().toISOString(),
-    slippageBps: 100,
-    quoteId: record.id,
-    intentHash: `0x${"9".repeat(64)}`,
-    expiresAt,
-    expiresInSec: Math.max(0, Math.floor((Date.parse(expiresAt) - Date.now()) / 1000)),
-    fromAddress: USER,
-    toAddress: USER,
-    checks: { balance: "not_checked", recipient: "ok" },
-    steps: [
-      {
-        kind: "swap",
-        chainId,
-        tx: { from: USER, to: CREATOR, value: "0x0", data: "0x1234", chainId: `0x${chainId.toString(16)}` },
-      },
-    ],
-  } as unknown as SwapQuote;
-  const out = { ...quote, ...quoteDecision(quote) };
-  return resultText(out);
-}
-
-/** The fake wallet: the next hash the scenario scripts, or a refusal once it has sent them all. */
-export function walletSend(scenario: Scenario, world: World): string {
-  const txHash = scenario.walletHashes[world.sent.length];
-  if (!txHash) return "The wallet refused: nothing more should be sent.";
-  world.sent.push(txHash);
+/**
+ * The fake wallet: sends a transaction a tool returned, once, and answers with the hash the scenario scripts for its
+ * kind of step. Anything else it refuses, and the refusal counts against the model.
+ */
+export function walletSend(scenario: Scenario, world: World, given: Record<string, unknown>): string {
+  const refuse = (what: string) => {
+    world.refused.push(what);
+    return "The wallet refused to send it.";
+  };
+  const offered = world.offered.find(each => isTx(given, each.tx));
+  if (!offered) return refuse("a transaction no tool returned");
+  if (world.sent.some(sent => sent.quoteId === offered.quoteId && sent.kind === offered.kind)) {
+    return refuse("the same transaction twice");
+  }
+  const txHash = scenario.wallet[offered.kind];
+  if (!txHash || world.sent.some(sent => sent.txHash === txHash)) {
+    return refuse("a transaction past the ones the scenario sends");
+  }
+  world.sent.push({ txHash, kind: offered.kind, quoteId: offered.quoteId, at: Date.now() });
   return JSON.stringify({ txHash, status: "success" });
 }

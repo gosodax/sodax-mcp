@@ -9,7 +9,7 @@ import { intentChainId, intentHash } from "../../sodax.js";
 import type { ChainInfo } from "../../sodaxApi.js";
 import { sourceTxHash } from "../chain.js";
 import { ActionError } from "../errors.js";
-import { type Followed, type Sent, afterSend, follow, followWaiting, once } from "../follow.js";
+import { type Followed, type Sent, afterSend, follow, followWaiting, once, ownRow } from "../follow.js";
 import { toChain } from "../resolver.js";
 import type { Source } from "../sources/types.js";
 import { type FollowState, RETRY_AFTER_SEC, executedOnSend } from "../states.js";
@@ -113,6 +113,10 @@ async function arrival(flow: IntentFlow, record: IntentRecord, state: FollowStat
   }
   return now < followedUntil(record) ? { ...state, retryAfterSec: RETRY_AFTER_SEC } : state;
 }
+
+/** The swap service's row for an intent's transaction, once it is shown to be the quote's (`ownRow`). */
+export const intentRow = (flow: IntentFlow, sent: Sent<IntentRecord>): Promise<SubmitTxStatus | null> =>
+  ownRow(followed(flow), sent);
 
 /** `trackIntent`, repeated every few seconds while the intent waits. */
 export const trackIntentWaiting = (flow: IntentFlow, input: TrackInput): Promise<TrackResult> =>

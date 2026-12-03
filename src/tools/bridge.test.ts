@@ -95,7 +95,7 @@ type ToolResult = Record<string, unknown> & {
   nextAction: Record<string, unknown>;
   error: Record<string, unknown> & { code: string; message: string };
   bridgeId: string;
-  steps: { kind: string; approves?: { spender: string } }[];
+  steps: { kind: string; approves?: { spender: string }; tx: { data: string } }[];
 };
 
 describe("the bridge profile", () => {
@@ -216,6 +216,11 @@ describe("sodax_bridge_prepare", () => {
     expect(fromSonic.out.steps.map(step => step.kind)).toEqual(["approve", "bridge"]);
     expect(fromSonic.out.batch).toBeUndefined();
     expect(fromSonic.out.nextStep).not.toContain("the batch if the wallet batches");
+    // From Sonic the deposit's calldata is kept: nothing in its logs tells this build's transaction from another's.
+    expect(await bridgeRecords.get(fromSonic.out.bridgeId)).toMatchObject({
+      depositCalldata: fromSonic.out.steps[1].tx.data,
+    });
+    expect(await bridgeRecords.get(approved.out.bridgeId)).not.toHaveProperty("depositCalldata");
   });
 
   it("asks for the sender's wallet before building anything", async () => {

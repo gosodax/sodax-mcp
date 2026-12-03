@@ -30,6 +30,7 @@ const TX = `0x${"a".repeat(64)}`;
 const HUB_TX = `0x${"1".repeat(64)}`;
 const SENDER = `0x${"1".repeat(40)}`;
 const RELAY_DATA = { address: `0x${"4".repeat(40)}`, payload: "0x1234" };
+const DEPOSIT_CALLDATA = "0x5678";
 
 const asKey = <T>(apiKey: string, fn: () => T) => runWithRequestContext({ apiKey }, fn);
 const DST_TX = `0x${"2".repeat(64)}`;
@@ -38,7 +39,16 @@ const packet = (dst_chain_id: number, status = "executed") =>
   ({ success: true, data: [{ dst_chain_id, status, dst_tx_hash: DST_TX }] }) as never;
 const prepare = (srcChainKey = "0xa4b1.arbitrum", dstChainKey = "0x2105.base") =>
   asKey("sodax_a", () =>
-    bridgeRecords.put({ srcChainKey, dstChainKey, srcAddress: SENDER, relayData: RELAY_DATA }, NOW + BRIDGE_KEEP_MS),
+    bridgeRecords.put(
+      {
+        srcChainKey,
+        dstChainKey,
+        srcAddress: SENDER,
+        relayData: RELAY_DATA,
+        ...(srcChainKey === "sonic" && { depositCalldata: DEPOSIT_CALLDATA }),
+      },
+      NOW + BRIDGE_KEEP_MS,
+    ),
   );
 const track = (bridgeId: string, txHash = TX, apiKey = "sodax_a") =>
   asKey(apiKey, () => trackBridge({ txHash, bridgeId }));
@@ -73,6 +83,19 @@ describe("trackBridge", () => {
     });
   });
 
+  it("tells a bridge from Sonic by its build's calldata, before a submit and on the row alike", async () => {
+    const { id } = await prepare("sonic");
+    await track(id);
+    expect(checkSent).toHaveBeenCalledWith(expect.anything(), TX, "bridge", { calldata: DEPOSIT_CALLDATA });
+    // Another Sonic bridge's transaction: refused, whether the bridge service has its row yet or not.
+    const another = `0x${"b".repeat(64)}`;
+    vi.mocked(checkSent).mockResolvedValue("other");
+    await expect(track(id, another)).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { reason: "other" } });
+    vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "executed", result: { dstIntentTxHash: HUB_TX } });
+    await expect(track(id, another)).rejects.toMatchObject({ details: { reason: "other" } });
+    expect(submitBridgeTx).toHaveBeenCalledTimes(1);
+  });
+
   it("reports the bridge service's row, and doesn't call an executed bridge arrived by it", async () => {
     const { id } = await prepare();
     vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "executed", result: { dstIntentTxHash: HUB_TX } });
@@ -102,6 +125,11 @@ describe("trackBridge", () => {
         "a hash that isn't one",
         { success: true, data: [{ dst_chain_id: 30, status: "executed", dst_tx_hash: "a b" }] } as never,
       ],
+      [
+        "an executed packet without a hash",
+        { success: true, data: [{ dst_chain_id: 30, status: "executed" }] } as never,
+      ],
+      ["packets that aren't a list", { success: true, data: null } as never],
     ])("is asked again for three minutes on %s, then left to the user", async (_name, answer) => {
       const { id } = await prepare();
       vi.mocked(getRelayTransactionPackets).mockResolvedValue(answer);

@@ -1,6 +1,7 @@
 /**
  * The toolsets this server can serve, in the order they are listed, registered and described. Adding one here is the
- * start of adding a toolset: the compiler then asks for its entry in `COMPOSITION` (server.ts).
+ * start of adding a toolset: the compiler then asks for its entries in server.ts, `COMPOSITION` (its tools and
+ * instructions) and, for a keyed one, `STORES` (its record store).
  *
  * Pure data and helpers: nothing here imports a tool.
  */

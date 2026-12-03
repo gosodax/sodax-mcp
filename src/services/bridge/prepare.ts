@@ -222,6 +222,7 @@ export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee)
       dstChainKey: to.chain.key,
       srcAddress: fromAddress,
       relayData: built.relayData,
+      ...(source.kind === "hub" && "deposit" in built && { depositCalldata: built.deposit.data }),
     },
     prepared + BRIDGE_KEEP_MS,
   );

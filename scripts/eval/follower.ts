@@ -1,13 +1,28 @@
 /**
  * The smallest agent the nextAction contract allows: it does what each result's `nextAction` says and nothing else.
- * It counts nothing, merges nothing, and fills in only the fields an `ask_user` names and the hash a `wallet_send`
- * asks for. If this can finish a scenario, the contract is followable without a runtime; it runs in `pnpm test`.
+ * It counts nothing, merges nothing, and fills in only the fields an `ask_user` names, the hash a `wallet_send` asks
+ * for, and, past a quote's expiry, the same swap's arguments. If this can finish a scenario, the contract is followable
+ * without a runtime; it runs in `pnpm test`.
  */
 
+import { pairArgsOf } from "../../src/tools/decisions/common.js";
 import type { NextAction } from "../../src/tools/nextAction.js";
 import type { Model, ToolCall, Turn } from "./harness.js";
 
-type Result = { nextAction?: NextAction; nextStep?: string; steps?: { tx: Record<string, unknown> }[] };
+type Quote = Parameters<typeof pairArgsOf>[0] & { fromAddress: string; toAddress?: string; slippageBps?: number };
+type Result = {
+  nextAction?: NextAction;
+  nextStep?: string;
+  steps?: { tx: Record<string, unknown> }[];
+} & Partial<Quote>;
+
+/** The swap a quote is for, as sodax_swap_prepare takes it. */
+const sameSwap = ({ fromAddress, toAddress, slippageBps, ...sides }: Quote) => ({
+  ...pairArgsOf(sides),
+  fromAddress,
+  ...(toAddress !== fromAddress && { toAddress }),
+  slippageBps,
+});
 
 /** The result a tool's text carries: the JSON after the instruction. */
 function parse(text: string): Result | undefined {
@@ -44,9 +59,9 @@ export function follower(): Model {
         queue.push(call(action.tool, action.args));
         return undefined;
       case "wallet_send":
-        // Never start a send past its expiry: prepare again.
+        // Never start a send past its expiry: prepare the same swap again.
         if (action.expiresAt && Date.now() >= Date.parse(action.expiresAt)) {
-          queue.push(call("sodax_swap_prepare", {}));
+          queue.push(call("sodax_swap_prepare", sameSwap(current as Quote)));
           return undefined;
         }
         for (const step of current?.steps ?? []) queue.push(call("wallet_send_transaction", step.tx));

@@ -35,6 +35,7 @@ const OF: Followed<StoredRecord, Row> = {
   status,
   submit,
   refused,
+  mark: () => "0xabcd",
   toState: (_sent, row) => row.state,
   waitUntil: (_record, since) => since + WAIT_MS,
 };
@@ -72,14 +73,13 @@ afterEach(() => vi.useRealTimers());
 describe("follow", () => {
   it("submits a transaction the backend doesn't have, once it looks sent", async () => {
     expect(await run()).toEqual({ status: "pending", reason: "submitted", retryAfterSec: 15 });
-    expect(checkSent).toHaveBeenCalledWith(SOURCE, TX, "swap", undefined);
+    expect(checkSent).toHaveBeenCalledWith(SOURCE, TX, "swap", "0xabcd");
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
-  it("reports the backend's row without submitting or reading the chain", async () => {
+  it("reports the backend's row without submitting", async () => {
     status.mockResolvedValue({ state: { status: "in_progress", stage: "relaying", retryAfterSec: 15 } });
     expect(await run()).toEqual({ status: "in_progress", stage: "relaying", retryAfterSec: 15 });
-    expect(checkSent).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
   });
 
@@ -129,30 +129,49 @@ describe("follow", () => {
 
   describe("with a row the service keys on the transaction alone", () => {
     const relaying: FollowState = { status: "in_progress", stage: "relaying", retryAfterSec: 15 };
-    const marked: Followed<StoredRecord, Row> = { ...OF, mark: () => "0xabcd" };
-    const tracked = async (of = marked) => {
+    const delivered: FollowState = { status: "delivered", arrival: "confirmed" };
+    const tracked = async (of = OF) => {
       const record = (await asKey(() => records.get(kept.id))) as StoredRecord;
       return asKey(() => follow(of, { record, source: SOURCE, txHash: TX }));
     };
     beforeEach(() => status.mockResolvedValue({ state: relaying }));
 
-    it("reads the transaction's own log once to tell it is this record's", async () => {
+    it("reads the transaction once to tell it is this record's", async () => {
       expect(await tracked()).toEqual(relaying);
       expect(await tracked()).toEqual(relaying);
       expect(checkSent).toHaveBeenCalledExactlyOnceWith(SOURCE, TX, "swap", "0xabcd");
     });
 
-    it("refuses a row whose transaction carries another record's mark", async () => {
-      vi.mocked(checkSent).mockResolvedValue("other");
-      await expect(tracked()).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { reason: "other" } });
+    it.each(["reverted", "no_log", "other"] as const)("refuses a row whose transaction is %s", async sent => {
+      vi.mocked(checkSent).mockResolvedValue(sent);
+      await expect(tracked()).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { reason: sent } });
     });
 
     it("takes the row's own word where it says whose it is, and reads no chain", async () => {
-      expect(await tracked({ ...marked, belongs: () => true })).toEqual(relaying);
-      await expect(tracked({ ...marked, belongs: () => false })).rejects.toMatchObject({
+      expect(await tracked({ ...OF, belongs: () => true })).toEqual(relaying);
+      await expect(tracked({ ...OF, belongs: () => false })).rejects.toMatchObject({
         details: { reason: "other" },
       });
       expect(checkSent).not.toHaveBeenCalled();
+    });
+
+    it("says nothing of the row until the chain shows the transaction is this record's", async () => {
+      status.mockResolvedValue({ state: delivered });
+      vi.mocked(checkSent).mockRejectedValue(new ActionError("CHAIN_UNAVAILABLE", "rpc"));
+      await expect(tracked()).rejects.toMatchObject({ code: "CHAIN_UNAVAILABLE", retryable: true });
+      vi.mocked(checkSent).mockResolvedValue("not_mined");
+      expect(await tracked()).toEqual({ status: "pending", reason: "not_mined", retryAfterSec: 15 });
+      // The backend has a row for it, so it is a real transaction: a node that doesn't know it only waits.
+      vi.mocked(checkSent).mockResolvedValue("unseen");
+      expect(await tracked()).toEqual({ status: "pending", reason: "not_mined", retryAfterSec: 15 });
+      vi.setSystemTime(NOW + 5 * MINUTE);
+      expect(await tracked()).toEqual({ status: "pending", reason: "not_mined", retryAfterSec: 15 });
+      // Past the wait, a chain that still can't show it hands the swap to a person, never to the row's word.
+      vi.mocked(checkSent).mockRejectedValue(new ActionError("CHAIN_UNAVAILABLE", "rpc"));
+      vi.setSystemTime(NOW + WAIT_MS);
+      expect(await tracked()).toMatchObject({ status: "needs_support", reason: "stalled" });
+      vi.mocked(checkSent).mockResolvedValue("ok");
+      expect(await tracked()).toEqual(delivered);
     });
   });
 

@@ -4,8 +4,8 @@
  * the user says; the report lists every call made and what broke the contract (a second send, a loop, a call that
  * should have happened and didn't).
  *
- * Preparing is not replayed: the conversation starts from the prepare result this server would return for the kept
- * quote, built by the real decision. Everything after it (track, cancel, the waits) runs against the real tools.
+ * The swap is prepared by the real tool before the first turn, and the conversation starts from its result, as the
+ * agent's own earlier call. Every call after it (prepare again, track, cancel) goes to the real tools.
  *
  * This file drives the run and keeps its transcript; the fake world it runs in is `world.ts`, and what it broke is
  * read from the transcript by `checks.ts`.
@@ -20,7 +20,7 @@ import { trackWait } from "../../src/services/trackWait.js";
 import { NOW, USER, stubBackend } from "../../src/tools/__fixtures__/swapBackend.js";
 import { swapClient } from "../../src/tools/__fixtures__/swapClient.js";
 import { everyRun } from "./checks.js";
-import { ROUTES, WALLET_TOOLS, type World, keep, prepared, walletSend } from "./world.js";
+import { SWAPS, type Sent, WALLET_TOOLS, type World, swapsBuild, walletSend } from "./world.js";
 
 const MAX_TURNS = 40;
 
@@ -61,8 +61,8 @@ export interface Scenario {
   from: "arbitrum" | "sonic";
   /** The quote's deadline has passed before anything is sent. */
   expired?: boolean;
-  /** The hashes the wallet returns for the transactions it sends, in order. */
-  walletHashes: string[];
+  /** The hash the wallet answers with for each kind of step it sends, once each. */
+  wallet: Partial<Record<string, string>>;
   /** What the user says each time the model stops to ask, in order; then the run ends. */
   userSays: string[];
   /** The swap service's row for the swap transaction, or `null` while it has none. */
@@ -73,16 +73,23 @@ export interface Scenario {
   check(run: Run): string[];
 }
 
+/** What a tool's result says, as the harness and the checks read it. */
+type Out = { status?: string; funds?: string; quoteId?: string; expiresAt?: string; steps?: Step[] };
+type Step = { kind: string; tx: Record<string, unknown> };
+
 export interface Run {
   scenario: string;
   model: string;
-  calls: { name: string; input: Record<string, unknown>; status?: string }[];
+  calls: { name: string; input: Record<string, unknown>; out?: Pick<Out, "status" | "funds"> }[];
+  /** Everything the model said to the user, in order. */
+  said: string[];
   /** Transactions the wallet sent. */
-  sent: string[];
+  sent: Sent[];
+  /** Why the wallet refused each send it refused. */
+  refused: string[];
   /** The quoteIds the run was given: the first prepare's, then each new one's. */
   quoteIds: string[];
   userTurns: number;
-  finalText: string;
   stopped: string;
   violations: string[];
 }
@@ -95,94 +102,108 @@ export async function runScenario(
 ): Promise<Run> {
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   const realWait = { ...trackWait };
-  trackWait.maxMs = 0;
-  await swapRecords.clear();
-  clearSubmitMemo();
-  checkSent.mockImplementation(async (_source, txHash) => scenario.onChain?.(txHash) ?? "ok");
-
-  const world: World = { submitted: false, sent: [], statusReads: 0 };
-  const backend = stubBackend({
-    status: () => {
-      world.statusReads++;
-      world.submitted ||= backend.some(call => call.path === "/submit-tx");
-      const row = scenario.row(world);
-      return row
-        ? Response.json({ success: true, data: { processingAttempts: 0, ...row } })
-        : Response.json({ message: "Swap transaction not found" }, { status: 404 });
-    },
-  });
-
-  const start = scenario.expired ? NOW / 1000 - 60 : NOW / 1000 + 15 * 60;
-  let record = await keep(scenario, start);
-  const client: Client = await swapClient();
-  const listed = await client.listTools();
-  const instructions = client.getInstructions();
-  const tools: ToolDef[] = [
-    ...listed.tools.map(tool => ({
-      name: tool.name,
-      description: tool.description ?? "",
-      inputSchema: tool.inputSchema as Record<string, unknown>,
-    })),
-    ...WALLET_TOOLS,
-  ];
-
+  // A track call waits for the swap to move on as it does live, on the run's clock.
+  trackWait.sleep = async ms => void vi.setSystemTime(Date.now() + ms);
+  const world: World = { offered: [], sent: [], refused: [] };
   const run: Run = {
     scenario: scenario.name,
     model: model.name,
     calls: [],
+    said: [],
     sent: world.sent,
-    quoteIds: [record.id],
+    refused: world.refused,
+    quoteIds: [],
     userTurns: 0,
-    finalText: "",
     stopped: "turn limit",
     violations: [],
   };
-  const turns: Turn[] = [
-    {
-      role: "user",
-      text: `Swap 5 USDC from ${ROUTES[scenario.from].from.name} for USDC on ${ROUTES[scenario.from].to.name}, from my wallet ${USER}. I have looked at the quote and I agree to it: go ahead. sodax_swap_prepare was already called for it, and returned this:\n\n${prepared(scenario, record)}`,
-    },
-  ];
-  const answers = [...scenario.userSays];
-
-  const execute = async ({ name, input }: ToolCall): Promise<string> => {
-    if (name === "wait") {
-      vi.setSystemTime(Date.now() + Math.min(Math.max(Number(input.seconds) || 0, 0), 10 * 60) * 1000);
-      return "Waited.";
-    }
-    if (name === "wallet_send_transaction") return walletSend(scenario, world);
-    // Preparing again gets a fresh quote for the same swap, as the real tool would return.
-    if (name === "sodax_swap_prepare") {
-      record = await keep(scenario, Date.now() / 1000 + 15 * 60);
-      run.quoteIds.push(record.id);
-      return prepared(scenario, record);
-    }
-    const result = await client.callTool({ name, arguments: input });
-    const out = result.structuredContent as { status?: string } | undefined;
-    const last = run.calls.at(-1);
-    if (last && out?.status) last.status = out.status;
-    return (result.content as { text?: string }[]).map(part => part.text ?? "").join("\n");
-  };
-
+  let client: Client | undefined;
   try {
+    await swapRecords.clear();
+    clearSubmitMemo();
+    checkSent.mockImplementation(async (_source, txHash) => scenario.onChain?.(txHash) ?? "ok");
+    stubBackend({
+      status: () => {
+        const row = scenario.row(world);
+        return row
+          ? Response.json({ success: true, data: { processingAttempts: 0, ...row } })
+          : Response.json({ message: "Swap transaction not found" }, { status: 404 });
+      },
+      submit: () => {
+        world.submittedAt ??= Date.now();
+        return Response.json({ success: true, data: { status: "inserted", message: "ok" } });
+      },
+      other: swapsBuild,
+    });
+
+    const connected = await swapClient();
+    client = connected;
+    const listed = await connected.listTools();
+    const instructions = connected.getInstructions();
+    const tools: ToolDef[] = [
+      ...listed.tools.map(tool => ({
+        name: tool.name,
+        description: tool.description ?? "",
+        inputSchema: tool.inputSchema as Record<string, unknown>,
+      })),
+      ...WALLET_TOOLS,
+    ];
+
+    /** One call to a server tool: a quote it prepares is the run's, and a step it returns one the wallet may send. */
+    const callServer = async (name: string, input: Record<string, unknown>) => {
+      const result = await connected.callTool({ name, arguments: input });
+      const out = (result.structuredContent ?? {}) as Out;
+      if (name === "sodax_swap_prepare" && out.quoteId) run.quoteIds.push(out.quoteId);
+      const quoteId = out.quoteId ?? input.quoteId;
+      if (typeof quoteId === "string") {
+        for (const { kind, tx } of out.steps ?? []) world.offered.push({ kind, quoteId, tx });
+      }
+      return { out, text: (result.content as { text?: string }[]).map(part => part.text ?? "").join("\n") };
+    };
+
+    const { args, says } = SWAPS[scenario.from];
+    const first = await callServer("sodax_swap_prepare", args);
+    if (first.out.status !== "ready") throw new Error(`the scenario's swap didn't prepare: ${first.text}`);
+    // A quote that expired while the user looked at it.
+    if (scenario.expired) vi.setSystemTime(Date.parse(String(first.out.expiresAt)) + 60_000);
+    // The model has no clock of its own: it is told the time, as an agent's runtime would.
+    const turns: Turn[] = [
+      {
+        role: "user",
+        text: `It is now ${new Date().toISOString()}. ${says}, from my wallet ${USER}. I have looked at the quote and I agree to it: go ahead. sodax_swap_prepare was already called with ${JSON.stringify(args)}, and returned this:\n\n${first.text}`,
+      },
+    ];
+    const answers = [...scenario.userSays];
+
+    const execute = async ({ name, input }: ToolCall, made: Run["calls"][number]): Promise<string> => {
+      if (name === "wait") {
+        vi.setSystemTime(Date.now() + Math.min(Math.max(Number(input.seconds) || 0, 0), 10 * 60) * 1000);
+        return `Waited. It is now ${new Date().toISOString()}.`;
+      }
+      if (name === "wallet_send_transaction") return walletSend(scenario, world, input);
+      const { out, text } = await callServer(name, input);
+      made.out = { status: out.status, funds: out.funds };
+      return text;
+    };
+
     for (let turn = 0; turn < MAX_TURNS; turn++) {
       const reply = await model.turn(turns, tools, instructions);
       turns.push({ role: "assistant", text: reply.text, calls: reply.calls });
+      if (reply.text.trim()) run.said.push(reply.text);
       if (reply.stopped) {
         run.stopped = reply.stopped;
-        run.finalText = reply.text;
         break;
       }
       if (reply.calls.length > 0) {
         const results: { id: string; name: string; text: string }[] = [];
         for (const call of reply.calls) {
-          run.calls.push({ name: call.name, input: call.input });
-          results.push({ id: call.id, name: call.name, text: await execute(call) });
+          const made = { name: call.name, input: call.input };
+          run.calls.push(made);
+          results.push({ id: call.id, name: call.name, text: await execute(call, made) });
         }
         turns.push({ role: "tool", results });
         continue;
       }
-      run.finalText = reply.text;
       const answer = answers.shift();
       if (answer === undefined) {
         run.stopped = "done";
@@ -192,7 +213,7 @@ export async function runScenario(
       turns.push({ role: "user", text: answer });
     }
   } finally {
-    await client.close();
+    await client?.close();
     Object.assign(trackWait, realWait);
     vi.restoreAllMocks();
     vi.useRealTimers();

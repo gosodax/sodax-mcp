@@ -49,8 +49,9 @@ const BRIDGE: Followed<BridgeRecord, BridgeTxStatus> = {
       "Submitted a bridge deposit",
     );
   },
-  // From a spoke the deposit's message carries the build's relay payload; from Sonic nothing names the build.
-  mark: ({ record, source }) => (source.kind === "spoke" ? record.relayData.payload : undefined),
+  // From a spoke the deposit's message carries the build's relay payload; from Sonic its calldata is the build's own.
+  mark: ({ record, source }) =>
+    source.kind === "spoke" ? record.relayData.payload : { calldata: record.depositCalldata ?? "" },
   toState: ({ record }, row, now) => arrival(record, bridgeState(record, row), now),
   waitUntil: (_record, trackedSince) => trackedSince + BRIDGE_WAIT_MS,
 };
@@ -79,10 +80,11 @@ async function arrival(record: BridgeRecord, state: FollowState, now: number): P
   const packets = await bounded({ label: "relay packets", timeoutMs: PACKET_READ_MS }, () =>
     getRelayTransactionPackets(params),
   ).catch(() => undefined);
-  const delivered = packets?.success
-    ? packets.data.find(packet => String(packet.dst_chain_id) === dstChainId && packet.status === "executed")
-    : undefined;
-  if (delivered && TX_HASH.test(delivered.dst_tx_hash)) {
+  const delivered =
+    packets?.success && Array.isArray(packets.data)
+      ? packets.data.find(packet => String(packet.dst_chain_id) === dstChainId && packet.status === "executed")
+      : undefined;
+  if (typeof delivered?.dst_tx_hash === "string" && TX_HASH.test(delivered.dst_tx_hash)) {
     return { ...state, arrival: "confirmed", dstTxHash: delivered.dst_tx_hash };
   }
   const since = hubRanSince.get<number>(record.id) ?? now;

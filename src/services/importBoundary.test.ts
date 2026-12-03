@@ -43,4 +43,17 @@ describe("module boundaries", () => {
   it("shared code imports no product module", () => {
     expect(sources("shared").flatMap(file => PRODUCTS.flatMap(product => reaches(file, product)))).toEqual([]);
   });
+
+  // A row is keyed on its transaction alone: what it says is a record's only once `ownRow` (follow.ts) shows the
+  // transaction is that record's. So the backend's status reads are made in a product's `Followed` and nowhere else.
+  it("reads a sent transaction's row only through follow.ts", () => {
+    const readers = /\b(getSubmitTxStatus|getBridgeTxStatus)\b/;
+    const users = sources("..").filter(file => readers.test(readFileSync(join(SERVICES, file), "utf8")));
+    expect(users.sort()).toEqual([
+      "../services/bridge/bridgeApi.ts",
+      "../services/bridge/track.ts",
+      "../services/shared/intent/api.ts",
+      "../services/shared/intent/track.ts",
+    ]);
+  });
 });

@@ -65,6 +65,8 @@ export interface Backend {
   submit?: () => Response;
   relay?: () => Response | Promise<Response>;
   cancelTx?: Record<string, unknown>;
+  /** Answers any other Swaps API route: without it, one is an error. */
+  other?: (path: string, body?: Record<string, unknown>) => Response | Promise<Response>;
 }
 
 /** Serves the catalog and the Swaps API routes track and cancel use; records each Swaps API call. */
@@ -92,6 +94,7 @@ export function stubBackend(backend: Backend = {}) {
     if (path === "/intents/submit")
       return backend.relay?.() ?? Response.json({ result: { success: true, message: "" } });
     if (path === "/intents/cancel") return Response.json({ tx: backend.cancelTx });
+    if (backend.other) return backend.other(path, body);
     throw new Error(`unexpected Swaps API call ${path}`);
   });
   return calls;

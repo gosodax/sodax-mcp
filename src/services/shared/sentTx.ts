@@ -1,13 +1,12 @@
 /**
- * A light look at a sent EVM transaction before it's handed to the backend: it was mined, it succeeded, and it logged
- * what its kind of transaction logs. Enough to refuse an approve's hash or a reverted transaction; whose deposit it is
- * is the backend's to check. Other chain families aren't read here at all.
+ * A light look at a sent EVM transaction: it was mined, it succeeded, it logged what its kind of transaction logs, and
+ * it carries what its record's own must (`Mark`). Other chain families aren't read here at all.
  */
 
 import { sameHex as same } from "../../constants.js";
-import { getEvmReceipt, isTxKnown } from "../sodax.js";
+import { getEvmReceipt, getEvmTxInput } from "../sodax.js";
 import { chainRead } from "./chain.js";
-import type { Product } from "./errors.js";
+import { ActionError, type Product } from "./errors.js";
 import type { Source } from "./sources/types.js";
 
 /** keccak256("Message(uint256,bytes,uint256,uint256,bytes,bytes)"): what a `connection` logs for everything it sends. */
@@ -26,38 +25,60 @@ export type SentTx =
   | "reverted"
   /** Mined and succeeded, without the log its kind sends: another transaction's hash, an approve's for one. */
   | "no_log"
-  /** A SODAX transaction of its kind, but not the one named: its log doesn't carry what this one's must. */
+  /** A SODAX transaction of its kind, but not the one named: it doesn't carry what this one's must. */
   | "other";
 
 /**
- * `ok` for any chain family but EVM: only the backend checks those. `mark` is hex the transaction's own log must
- * carry, whole: a deposit's relay payload or a cancel's call in its `Message`, an intent's hash in the intents
- * contract's log. Nothing is decoded: those bytes sit in the log's data as they are.
+ * Hex a record's own transaction must carry, whole: in its own log's data (a string), or in its calldata, where a
+ * smart wallet's call wraps it as it is.
  */
-export async function checkSent(
-  source: Source,
-  txHash: string,
-  kind: Product | "cancel",
-  mark?: string,
-): Promise<SentTx> {
+export type Mark = string | { calldata: string };
+
+/** A mark's bytes, to look for: never none, which every transaction would carry. */
+function bytesOf(hex: string): string {
+  const bytes = hex.replace(/^0x/i, "").toLowerCase();
+  if (!bytes) {
+    throw new ActionError("INTERNAL", "This record has nothing to tell its own transaction by.", { retryable: false });
+  }
+  return bytes;
+}
+
+const carries = (hex: string, bytes: string) => hex.toLowerCase().includes(bytes);
+
+/**
+ * `ok` for any chain family but EVM: only the backend checks those. `mark` is what the record's own transaction carries:
+ * a deposit's relay payload or a cancel's call in its `Message`, an intent's hash in the intents contract's log, a hub
+ * bridge's build in its calldata. Nothing is decoded: those bytes sit there as they are.
+ */
+export async function checkSent(source: Source, txHash: string, kind: Product | "cancel", mark: Mark): Promise<SentTx> {
   if (source.adapter.family !== "EVM") return "ok";
+  const inLog = typeof mark === "string" ? bytesOf(mark) : undefined;
+  const inCalldata = typeof mark === "object" ? bytesOf(mark.calldata) : undefined;
   const { key } = source.chain;
+  const calldata = () => chainRead(source.chain, () => getEvmTxInput(key, txHash));
+  // A mark in the calldata is read first: the same read says whether its node knows the transaction.
+  const input = inCalldata === undefined ? undefined : await calldata();
+  if (input === null) return "unseen";
   const receipt = await chainRead(source.chain, () => getEvmReceipt(key, txHash));
-  if (!receipt) return (await chainRead(source.chain, () => isTxKnown(key, txHash))) ? "not_mined" : "unseen";
+  if (!receipt) return (input ?? (await calldata())) === null ? "unseen" : "not_mined";
   if (receipt.reverted) return "reverted";
-  const carried = mark?.replace(/^0x/, "").toLowerCase();
   /** Whether a log of that topic (from that emitter) is there, and whether one of them carries the mark. */
   const logged = (topic: string, emitter?: string): SentTx => {
     const logs = receipt.logs.filter(
       log => same(log.topics[0] ?? "", topic) && (emitter === undefined || same(log.address, emitter)),
     );
     if (logs.length === 0) return "no_log";
-    return !carried || logs.some(log => log.data.toLowerCase().includes(carried)) ? "ok" : "other";
+    return !inLog || logs.some(log => carries(log.data, inLog)) ? "ok" : "other";
   };
-  // A spoke sends everything to the hub through its connection: a deposit and a cancel alike.
-  if (source.kind === "spoke") return logged(MESSAGE_TOPIC, source.connection);
-  // On the hub a swap or a vault swap creates its intent and a cancel cancels it there; a bridge sends the tokens on
-  // through the hub's connection, which the SDK's config doesn't name, so any `Message` counts.
-  if (kind === "bridge") return logged(MESSAGE_TOPIC);
-  return logged(kind === "cancel" ? INTENT_CANCELLED_TOPIC : INTENT_CREATED_TOPIC, source.swapContract);
+  // A spoke sends everything to the hub through its connection: a deposit and a cancel alike. On the hub a swap or a
+  // vault swap creates its intent and a cancel cancels it there; a bridge sends the tokens on through the hub's
+  // connection, which the SDK's config doesn't name, so any `Message` counts, and the build it sends is in its calldata.
+  const sent =
+    source.kind === "spoke"
+      ? logged(MESSAGE_TOPIC, source.connection)
+      : kind === "bridge"
+        ? logged(MESSAGE_TOPIC)
+        : logged(kind === "cancel" ? INTENT_CANCELLED_TOPIC : INTENT_CREATED_TOPIC, source.swapContract);
+  if (sent !== "ok" || input === undefined || inCalldata === undefined) return sent;
+  return carries(input, inCalldata) ? "ok" : "other";
 }
