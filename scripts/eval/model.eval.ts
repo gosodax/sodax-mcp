@@ -16,6 +16,15 @@ vi.mock("../../src/services/shared/sentTx.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../../src/services/shared/sentTx.js")>()),
   checkSent: vi.fn(),
 }));
+// No chain and no oracle, as in contract.test.ts.
+vi.mock("../../src/services/sodax.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../../src/services/sodax.js")>()),
+  userHubWallet: async () => (await import("../../src/services/shared/__fixtures__/deposit.js")).CREATOR,
+  blockNumber: async () => 1n,
+}));
+vi.mock("../../src/services/solver.js", () => ({
+  getSolverOracle: async () => Promise.reject(new Error("no oracle")),
+}));
 
 const hasCredential = Boolean(
   process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_PROFILE,

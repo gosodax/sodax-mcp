@@ -1,4 +1,3 @@
-import { EvmSolverService, Sodax } from "@sodax/sdk";
 import { solverConfig, spokeChainConfig } from "@sodax/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SODAX_SWAPS_BASE_URL } from "../constants.js";
@@ -27,6 +26,7 @@ import { clearSwapCatalogCache } from "../services/swap/catalog.js";
 import { swapRecords } from "../services/swap/records.js";
 import { cacheQuote, cachedQuote } from "./__fixtures__/swapBackend.js";
 import { type QuoteOut, callTool, callQuote as quote, swapClient } from "./__fixtures__/swapClient.js";
+import { type BuildChanges, HUB_WALLET, builtSwap, sdkIntent } from "./__fixtures__/swapsBuild.js";
 
 // Unit tests don't reach an RPC: the user's hub wallet is the stub's, the source chain answers, and
 // recipient checks are scripted.
@@ -62,8 +62,6 @@ const DEADLINE = "1793001289";
 const NOW = (Number(DEADLINE) - 900) * 1000;
 const ASSET_MANAGER = "0x348BE44F63A458be9C1b13D6fD8e99048F297Bc3";
 const ZERO = `0x${"0".repeat(40)}`;
-// The user's hub wallet (the intent's creator), as the mocked lookup returns it.
-const HUB_WALLET = `0x${"c".repeat(40)}` as const;
 /** A 32-byte ABI word: a number, or a hex value left-padded. */
 const word = (value: bigint | string) =>
   (typeof value === "bigint" ? value.toString(16) : value.replace(/^0x/, "")).toLowerCase().padStart(64, "0");
@@ -109,7 +107,7 @@ const SUI_RAW_TX = {
   data: JSON.stringify(SUI_PTB),
 };
 
-interface SwapsStub {
+interface SwapsStub extends BuildChanges {
   /** Replace the recorded token list and chain config. */
   tokens?: string;
   configs?: string;
@@ -121,42 +119,8 @@ interface SwapsStub {
   buildSec?: number;
   valid?: boolean;
   resetTx?: boolean;
-  /** Overrides on what the stub builds, to play an upstream that builds the wrong thing: */
-  /** the intent JSON (also signed), */
-  intent?: Partial<IntentJson>;
-  /** only the intent inside the signed bytes, */
-  signedIntent?: Partial<IntentJson>;
-  /** the relay data, */
-  relayAddress?: string;
-  relayPayload?: string;
-  /** only the intent inside the relay payload, */
-  payloadIntent?: Partial<IntentJson>;
-  /** and the tx itself. */
-  swapTo?: string;
-  swapValue?: string;
-  swapData?: string;
   approveData?: string;
   resetData?: string;
-}
-
-// The SDK's own intent builders, which the live API runs; they read no chain.
-const builder = new Sodax();
-
-/** The intent the SDK builds for an `/intents` body, with its numbers as the API's strings. */
-async function sdkIntent(
-  body: Record<string, string> & { partnerFee?: { address: `0x${string}`; percentage: number } },
-) {
-  const params = {
-    ...body,
-    inputAmount: BigInt(body.inputAmount),
-    minOutputAmount: BigInt(body.minOutputAmount),
-    deadline: BigInt(body.deadline),
-    allowPartialFill: false,
-  } as unknown as Parameters<typeof EvmSolverService.constructCreateIntentData>[0];
-  // Swaps start from EVM spokes only: the quote refuses Sonic before building.
-  const [, intent] = EvmSolverService.constructCreateIntentData(params, HUB_WALLET, builder.config, body.partnerFee);
-  const json = Object.entries(intent).map(([key, value]) => [key, typeof value === "bigint" ? String(value) : value]);
-  return Object.fromEntries(json) as IntentJson;
 }
 
 /** Serves the catalog plus the Swaps API routes; records each Swaps API call by path. */
@@ -181,36 +145,16 @@ function stubSwaps(stub: SwapsStub = {}) {
     }
     if (path === "/intents") {
       if (stub.intents) return stub.intents();
-      // Like the live API, the SDK builds both: the intent for the body, and the tx for the intent (the
-      // live builds match it byte for byte, see sodax.test.ts).
       if (stub.buildSec) vi.setSystemTime(Date.now() + stub.buildSec * 1000);
-      const intent: IntentJson = { ...(await sdkIntent(body)), ...stub.intent };
       if (body.srcChainKey === "sui") {
         // A non-EVM tx the server builds its own of: only the Sui package it calls is compared.
+        const intent: IntentJson = { ...(await sdkIntent(body)), ...stub.intent };
         const payload = stub.relayPayload ?? sdk.createIntentPayload({ ...intent, ...stub.payloadIntent });
         const to = stub.swapTo ?? SUI_RAW_TX.to;
         const tx = { from: body.srcAddress, to, value: body.inputAmount, data: "{}" };
         return Response.json({ tx, intent, relayData: { address: stub.relayAddress ?? HUB_WALLET, payload } });
       }
-      const signed = await sdk.rebuildSwapTx({
-        srcChainKey: body.srcChainKey,
-        srcAddress: body.srcAddress,
-        token: body.inputToken,
-        amount: BigInt(body.inputAmount),
-        intent: { ...intent, ...stub.signedIntent },
-      });
-      if (!signed) throw new Error("the stub's intent didn't encode");
-      const tx = {
-        from: USER,
-        to: stub.swapTo ?? signed.to,
-        value: stub.swapValue ?? String(signed.value),
-        data: stub.swapData ?? signed.data,
-      };
-      // The relay payload the SDK builds for the intent JSON, so a signed intent that differs fails at tx.data.
-      const payloadIntent = { ...intent, ...stub.payloadIntent };
-      const payload = stub.relayPayload ?? sdk.createIntentPayload(payloadIntent, body.srcChainKey === "sonic");
-      const relayData = { address: stub.relayAddress ?? HUB_WALLET, payload };
-      return Response.json({ tx, intent, relayData });
+      return Response.json(await builtSwap(body, USER, stub));
     }
     throw new Error(`unexpected Swaps API call ${path}`);
   });
