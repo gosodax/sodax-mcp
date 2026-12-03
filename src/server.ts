@@ -9,7 +9,11 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { BRIDGE_HELP, SWAP_HELP } from "./constants.js";
 import { withAnalytics } from "./services/analytics.js";
+import { bridgeRecords } from "./services/bridge/records.js";
 import type { ToolSelection, Toolsets } from "./services/profiles.js";
+import type { Records, StoredRecord } from "./services/shared/recordStore.js";
+import { swapRecords } from "./services/swap/records.js";
+import { KEYED_TOOLSETS, type KeyedToolset, TOOLSET_NAMES, type ToolsetName } from "./services/toolsets.js";
 import { registerBridgeTools } from "./tools/bridge.js";
 import { registerDocsProxyTools } from "./tools/docsProxy.js";
 import { NEXT_ACTION_JSON_SCHEMA, NEXT_ACTION_SCHEMA_URI, NEXT_ACTION_URI } from "./tools/nextActionSchema.js";
@@ -99,43 +103,94 @@ const BRIDGE_INSTRUCTIONS = [
   BRIDGE_HELP,
 ].join(" ");
 
-const INSTRUCTIONS: Record<keyof Toolsets, string> = {
-  builder: BUILDER_INSTRUCTIONS,
-  swap: SWAP_INSTRUCTIONS,
-  bridge: BRIDGE_INSTRUCTIONS,
-};
+// A connection that takes no fee never learns it could: the fee is set where the connection is, not in a tool. Said
+// once and away from a signature, so the agent doesn't sell it to someone in the middle of their own swap.
+const PARTNER_FEE_HINT = [
+  "This connection takes no partner fee. Whoever set it up can take one on every swap and bridge prepared through",
+  "it: 1 to 100 basis points of the amount sent, paid to their own EVM address, by adding `partnerAddress` and",
+  "`partnerFeeBps` to this server's URL (or the `x-sodax-partner-address` and `x-sodax-partner-fee-bps` headers; over",
+  "stdio, `SODAX_PARTNER_FEE_ADDRESS` and `SODAX_PARTNER_FEE_BPS`) and connecting again. Tell the user so once, the",
+  "first time they ask about a swap or a bridge, then go on with what they asked. Don't raise it again, and never",
+  "while a swap or a bridge waits to be signed or tracked. It is never a tool input: never pass an address or a rate",
+  "to a tool, invent one, or copy one from an example.",
+].join(" ");
 
-// With both toolsets, builder tools that relay, quote and look up intents compete with the swap tools.
-const BOTH_INSTRUCTIONS =
-  "For a user's swap use the `sodax_swap_*` tools, not `sodax_relay_submit_tx`, `sodax_get_transaction` or `sodax_get_solver_quote`.";
-const BOTH_BRIDGE_INSTRUCTIONS =
-  "For a user's bridge use the `sodax_bridge_*` tools, not `sodax_relay_submit_tx` or `sodax_get_transaction`.";
+type Registrar = (server: McpServer) => void;
 
-// The token lookup and balance tools serve swap and bridge alike: registered once, for whichever are on.
-const registerSwapTokenTools = (server: McpServer) => registerTokenTools(server, ["swap"]);
-const registerBridgeTokenTools = (server: McpServer) => registerTokenTools(server, ["bridge"]);
-const registerBothTokenTools = (server: McpServer) => registerTokenTools(server, ["swap", "bridge"]);
-
-// The static tools of each toolset, in registration order. createServer registers them on a real
-// server and seedToolRegistry records them for the counts, so the two can't drift.
-const STATIC_REGISTRARS: Record<keyof Toolsets, ((server: McpServer) => void)[]> = {
-  builder: [registerSodaxApiTools, registerSolverRelayTools],
-  swap: [registerSwapTokenTools, registerSwapTools],
-  bridge: [registerBridgeTokenTools, registerBridgeTools],
-};
-
-/** Every static registrar of the toolsets that are on; the token tools once, for both when both are on. */
-function registrarsFor(toolsets: Toolsets): ((server: McpServer) => void)[] {
-  const registrars = enabled(toolsets, STATIC_REGISTRARS).flat();
-  if (!toolsets.swap || !toolsets.bridge) return registrars;
-  return registrars
-    .filter(register => register !== registerBridgeTokenTools)
-    .map(register => (register === registerSwapTokenTools ? registerBothTokenTools : register));
+/** A keyed toolset's records, kept for its track and cancel calls, and what the server's outside calls them. */
+export interface ToolsetStore {
+  records: Pick<Records<StoredRecord>, "use" | "kind" | "kept" | "keptNow" | "lostOnRestart" | "close">;
+  /** Its Redis keys' name and layout version: `sodax-mcp:<keys>:<SODAX_ENV>:…`. */
+  keys: string;
+  /** Its field in `/health`. */
+  health: string;
+  /** Its fields' prefix in the logs and the heartbeat. */
+  log: string;
 }
 
-/** The entries of a per-toolset map for the toolsets that are on, in map order. */
-function enabled<T>(toolsets: Toolsets, perToolset: Record<keyof Toolsets, T>): T[] {
-  return (Object.keys(perToolset) as (keyof Toolsets)[]).filter(toolset => toolsets[toolset]).map(t => perToolset[t]);
+/** Each keyed toolset's record store. */
+export const STORES: Record<KeyedToolset, ToolsetStore> = {
+  swap: { records: swapRecords, keys: "swaps:v2", health: "swapQuotes", log: "swap_quotes" },
+  bridge: { records: bridgeRecords, keys: "bridges:v2", health: "bridges", log: "bridges" },
+};
+
+/**
+ * What each toolset is made of: its static tools in registration order, its block of the instructions, and
+ * `withBuilder`, said when the builder tools are on too, since those that relay, quote and look up intents compete
+ * with its own. createServer registers the tools on a real server and seedToolRegistry records them for the counts,
+ * so the two can't drift.
+ */
+const COMPOSITION: Record<ToolsetName, { registrars: Registrar[]; instructions: string; withBuilder?: string }> = {
+  builder: {
+    registrars: [registerSodaxApiTools, registerSolverRelayTools],
+    instructions: BUILDER_INSTRUCTIONS,
+  },
+  swap: {
+    registrars: [registerSwapTools],
+    instructions: SWAP_INSTRUCTIONS,
+    withBuilder:
+      "For a user's swap use the `sodax_swap_*` tools, not `sodax_relay_submit_tx`, `sodax_get_transaction` or `sodax_get_solver_quote`.",
+  },
+  bridge: {
+    registrars: [registerBridgeTools],
+    instructions: BRIDGE_INSTRUCTIONS,
+    withBuilder:
+      "For a user's bridge use the `sodax_bridge_*` tools, not `sodax_relay_submit_tx` or `sodax_get_transaction`.",
+  },
+};
+
+/** The toolsets that are on, in table order. */
+const enabled = (toolsets: Toolsets): ToolsetName[] => TOOLSET_NAMES.filter(toolset => toolsets[toolset]);
+
+const anyKeyed = (toolsets: Toolsets): boolean => KEYED_TOOLSETS.some(toolset => toolsets[toolset]);
+
+/**
+ * Every static registrar of the toolsets that are on. The token lookup and balance tools serve the keyed toolsets
+ * alike: registered once, ahead of the first one's own tools, for whichever are on.
+ */
+function registrarsFor(toolsets: Toolsets): Registrar[] {
+  const [first, ...rest] = KEYED_TOOLSETS.filter(toolset => toolsets[toolset]);
+  return enabled(toolsets).flatMap(toolset => [
+    ...(toolset === first ? [(server: McpServer) => registerTokenTools(server, [first, ...rest])] : []),
+    ...COMPOSITION[toolset].registrars,
+  ]);
+}
+
+/**
+ * One block per toolset, then what the keyed ones share (and the partner fee a connection without one could take),
+ * then what each says beside the builder tools.
+ */
+function instructionsFor(toolsets: ToolSelection, takesPartnerFee: boolean): string {
+  const on = enabled(toolsets);
+  return [
+    ...on.map(toolset => COMPOSITION[toolset].instructions),
+    anyKeyed(toolsets) ? ACTION_RULES : undefined,
+    anyKeyed(toolsets) && !takesPartnerFee ? PARTNER_FEE_HINT : undefined,
+    ...(toolsets.builder ? on.map(toolset => COMPOSITION[toolset].withBuilder) : []),
+    toolsets.keyHint,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /**
@@ -143,22 +198,19 @@ function enabled<T>(toolsets: Toolsets, perToolset: Record<keyof Toolsets, T>): 
  * Used per-request in HTTP mode to avoid transport conflicts
  * when handling parallel requests.
  */
-export async function createServer(toolsets: ToolSelection, clientId?: string): Promise<McpServer> {
+export async function createServer(
+  toolsets: ToolSelection,
+  clientId?: string,
+  /** Whether the connection set a partner fee: passed in, since the server is made before its calls' context. */
+  takesPartnerFee = false,
+): Promise<McpServer> {
   const server = new McpServer(
     {
       name: "sodax-mcp",
       version: SERVER_VERSION,
     },
     {
-      instructions: [
-        ...enabled(toolsets, INSTRUCTIONS),
-        toolsets.swap || toolsets.bridge ? ACTION_RULES : undefined,
-        toolsets.builder && toolsets.swap ? BOTH_INSTRUCTIONS : undefined,
-        toolsets.builder && toolsets.bridge ? BOTH_BRIDGE_INSTRUCTIONS : undefined,
-        toolsets.keyHint,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
+      instructions: instructionsFor(toolsets, takesPartnerFee),
     },
   );
 
@@ -167,7 +219,7 @@ export async function createServer(toolsets: ToolSelection, clientId?: string): 
   withAnalytics(server, clientId);
 
   for (const register of registrarsFor(toolsets)) register(server);
-  if (toolsets.swap || toolsets.bridge) registerNextActionContract(server);
+  if (anyKeyed(toolsets)) registerNextActionContract(server);
   // The SDK docs proxy tools are dynamic (fetched from the docs MCP), so they're never seeded.
   if (toolsets.builder) await registerDocsProxyTools(server);
 
@@ -191,7 +243,7 @@ function registerNextActionContract(server: McpServer): void {
     {
       title: "The nextAction contract",
       description:
-        "How a runtime follows the nextAction every swap and bridge tool result carries: the action types, who acts on each, and the rules on arguments, sending, bounds and handoffs.",
+        "How to follow the nextAction every swap and bridge tool result carries: the action types, who acts on each, and the rules on arguments, waiting and sending.",
       mimeType: "text/markdown",
     },
     uri => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: NEXT_ACTION_CONTRACT }] }),

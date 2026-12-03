@@ -7,7 +7,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { ErrorReply, createClient } from "@redis/client";
 import { logger } from "./logger.js";
-import { ActionError } from "./swap/errors.js";
+import { ActionError } from "./shared/errors.js";
 
 // A store call that takes longer fails as unreachable: track and cancel are retried, a quote or a build is refused.
 const CALL_TIMEOUT_MS = 2_000;
@@ -158,4 +158,15 @@ export function connectRedisStore<T extends RedisStore>(url: string, make: (clie
   // Settles only once connected, or when closed: until then each failure comes through the listener above.
   client.connect().catch(() => {});
   return store;
+}
+/** `REDIS_URL`: a `redis://` or `rediss://` URL, or unset. Anything else stops the server; never echoed, as it may hold a password. */
+export function parseRedisUrl(value: string | undefined): string | undefined {
+  const text = value?.trim();
+  if (!text) return undefined;
+  let protocol: string | undefined;
+  try {
+    protocol = new URL(text).protocol;
+  } catch {}
+  if (protocol !== "redis:" && protocol !== "rediss:") throw new Error("REDIS_URL must be a redis:// or rediss:// URL");
+  return text;
 }

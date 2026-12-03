@@ -1,16 +1,17 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { SWAP_HELP } from "../constants.js";
 import { withAnalytics } from "../services/analytics.js";
 import { logger } from "../services/logger.js";
 import { runWithRequestContext } from "../services/requestContext.js";
-import { clearAlerts } from "../services/swap/alerts.js";
-import { ActionError } from "../services/swap/errors.js";
-import { registerActionTool } from "./actionTool.js";
-import { type Decision, NONE, final } from "./nextAction.js";
+import { clearAlerts } from "../services/shared/alerts.js";
+import { ActionError } from "../services/shared/errors.js";
+import { ask } from "../services/shared/recovery.js";
+import { clearFailingSince, registerActionTool } from "./actionTool.js";
+import { type Decision, done } from "./nextAction.js";
 
 /**
  * A tool that takes one string, `value`, and runs `run` with it, wrapped as every served tool is; without
@@ -18,7 +19,7 @@ import { type Decision, NONE, final } from "./nextAction.js";
  */
 async function callTool(
   value: string,
-  run: () => Promise<never | ({ status: string } & Decision)>,
+  run: () => Promise<never | (Record<string, unknown> & { status: string } & Decision)>,
   { analytics = true } = {},
 ) {
   const server = new McpServer({ name: "test", version: "0.0.0" });
@@ -47,12 +48,13 @@ const callFailingTool = (error: unknown) =>
   });
 
 /** A result that keeps the contract. */
-const DONE = { status: "ok", ...final("Done.", NONE) };
+const DONE = { status: "ok", ...done("Done.") };
 
-let errors: ReturnType<typeof vi.spyOn>;
+let errors: MockInstance<(fields: Record<string, unknown>, msg?: string) => void>;
 
 beforeEach(() => {
   clearAlerts();
+  clearFailingSince();
   errors = vi.spyOn(logger, "error").mockImplementation(() => undefined);
 });
 
@@ -69,21 +71,21 @@ afterEach(() => {
 
 describe("registerActionTool", () => {
   it("returns an ActionError with its code, details and next step", async () => {
-    const error = new ActionError("UNSUPPORTED_CHAIN", "No.", { nextStep: "Ask the user.", details: { hint: 1 } });
+    const error = new ActionError("UNSUPPORTED_CHAIN", "No.", { explain: "It isn't one.", details: { hint: 1 } });
     const result = await callFailingTool(error);
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toEqual({
       status: "error",
       error: { code: "UNSUPPORTED_CHAIN", message: "No.", hint: 1 },
-      nextStep: "Ask the user.",
-      // It names no field to ask for again: a person takes it from here.
-      nextAction: { type: "external", reason: "service_unavailable" },
-      terminal: false,
+      nextStep: `No. It isn't one. Calling again won't help: tell the user. ${SWAP_HELP}`,
+      // It names no field to ask for again: the calls end here.
+      nextAction: { type: "done" },
+      terminal: true,
       requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
     });
   });
 
-  it("carries the request's id on a result and a failure, with the text the same output as compact JSON", async () => {
+  it("carries the request's id on a result and a failure, with the text the instruction, then the same output as JSON", async () => {
     const results = await runWithRequestContext({ requestId: "req-1" }, () =>
       Promise.all([callTool("x", async () => DONE), callFailingTool(new ActionError("UPSTREAM_UNAVAILABLE", "Down."))]),
     );
@@ -91,14 +93,20 @@ describe("registerActionTool", () => {
     expect(ok.structuredContent).toEqual({
       status: "ok",
       nextStep: "Done.",
-      nextAction: { type: "none" },
+      nextAction: { type: "done" },
       terminal: true,
       requestId: "req-1",
     });
     expect(failed.structuredContent).toMatchObject({ status: "error", requestId: "req-1" });
     for (const result of results) {
-      expect(result.content).toEqual([{ type: "text", text: JSON.stringify(result.structuredContent) }]);
+      const [{ text }, ...rest] = result.content as { type: string; text: string }[];
+      expect(rest).toEqual([]);
+      const { nextStep } = result.structuredContent as { nextStep: string };
+      // The instruction first, for a model that reads only the text; then the whole result, after a blank line.
+      expect(text.startsWith(`Next: ${nextStep}\n\n`)).toBe(true);
+      expect(JSON.parse(text.slice(`Next: ${nextStep}\n\n`.length))).toEqual(result.structuredContent);
     }
+    expect((ok.content as { text: string }[])[0].text).toBe(`Next: Done.\n\n${JSON.stringify(ok.structuredContent)}`);
   });
 
   it("carries no requestId when the call has none", async () => {
@@ -106,21 +114,21 @@ describe("registerActionTool", () => {
     expect(result.structuredContent).toEqual({
       status: "ok",
       nextStep: "Done.",
-      nextAction: { type: "none" },
+      nextAction: { type: "done" },
       terminal: true,
     });
   });
 
   // The SDK checks every result against the declared contract and replaces one that breaks it.
   // Caught before the SDK would swap it for text: a bug, logged and alerted as one, never retried.
-  it("returns an output that breaks the contract as an INTERNAL failure a runtime hands off", async () => {
+  it("returns an output that breaks the contract as an INTERNAL failure that ends the calls", async () => {
     const result = await callTool("x", async () => ({ status: "ok", nextStep: "Done." }) as never);
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({
       status: "error",
       error: { code: "INTERNAL", reason: "output_contract" },
-      nextAction: { type: "external", reason: "service_unavailable" },
-      terminal: false,
+      nextAction: { type: "done" },
+      terminal: true,
     });
     expect(alertFields()).toEqual([expect.objectContaining({ "error.type": "INTERNAL" })]);
     // Its "Tool call" record is the bug: error level, with its class and stack.
@@ -138,7 +146,7 @@ describe("registerActionTool", () => {
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({
       error: { code: "INTERNAL", reason: "output_contract" },
-      nextAction: { type: "external", reason: "service_unavailable" },
+      nextAction: { type: "done" },
     });
   });
 
@@ -158,7 +166,7 @@ describe("registerActionTool", () => {
   it("points the user to the SODAX team on Discord on an INTERNAL failure only", async () => {
     for (const error of [new Error("bug"), new ActionError("INTERNAL", "Built something unrecognized.")]) {
       const { nextStep } = (await callFailingTool(error)).structuredContent as { nextStep: string };
-      expect(nextStep).toMatch(/^Call sodax_swap_price again in 30 seconds/);
+      expect(nextStep).toContain("Call sodax_swap_price again in about 30 seconds");
       expect(nextStep.endsWith(SWAP_HELP)).toBe(true);
       expect(nextStep).toContain("https://www.sodax.com/discord");
     }
@@ -172,17 +180,58 @@ describe("registerActionTool", () => {
     expect(result.structuredContent).toMatchObject({ error: { code: "UNSUPPORTED_CHAIN", message: "No." } });
   });
 
-  it("gives each code a default next step, and a retry its bound", async () => {
-    // Named as its throw sites name it: with no field to ask for, a failure is handed off.
-    const amount = await callFailingTool(new ActionError("INVALID_AMOUNT", "No.", { details: { field: "amount" } }));
-    expect(amount.structuredContent).toMatchObject({
-      nextStep: expect.stringContaining("Ask the user for the amount"),
+  it("gives each code a default next step, and a retry the same call with its arguments", async () => {
+    // As its throw site declares it: the argument is asked for again, one the tool takes.
+    const value = await callFailingTool(new ActionError("INVALID_AMOUNT", "No.", { recovery: ask("value") }));
+    expect(value.structuredContent).toMatchObject({
+      nextStep: expect.stringContaining("Ask the user for value"),
+      nextAction: { type: "ask_user", answer: { fields: [{ name: "value" }] } },
     });
+    // One it doesn't take ends the calls: the agent is never asked for what the tool would refuse.
+    const amount = await callFailingTool(new ActionError("INVALID_AMOUNT", "No.", { recovery: ask("amount") }));
+    expect(amount.structuredContent).toMatchObject({ nextAction: { type: "done" }, terminal: true });
     const down = await callFailingTool(new ActionError("UPSTREAM_UNAVAILABLE", "Down."));
     expect(down.structuredContent).toMatchObject({
       nextStep:
-        "Call sodax_swap_price again in 30 seconds with the same arguments, at most 10 times in a row. If it still fails, stop: tell the user the SODAX swap service is unavailable right now.",
+        "Down. Call sodax_swap_price again in about 30 seconds with the same arguments; this server says when to stop.",
+      nextAction: { type: "call_tool", tool: "sodax_swap_price", args: { value: "x" }, afterSec: 30 },
+      terminal: false,
     });
+  });
+
+  it("ends a call that keeps failing past its bound, by this server's clock, and starts over after a success", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const down = () => callFailingTool(new ActionError("UPSTREAM_UNAVAILABLE", "Down."));
+      expect((await down()).structuredContent).toMatchObject({ terminal: false, nextAction: { type: "call_tool" } });
+      vi.setSystemTime(Date.now() + 3 * 60_000);
+      const over = (await down()).structuredContent as Decision;
+      expect(over).toMatchObject({ terminal: true, nextAction: { type: "done" } });
+      expect(over.nextStep).toBe(
+        "Down. This call has kept failing for 3 minutes, so stop calling: tell the user the SODAX swap service is unavailable right now and to try again later.",
+      );
+      await callTool("x", async () => DONE);
+      expect((await down()).structuredContent).toMatchObject({ terminal: false, nextAction: { type: "call_tool" } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps one clock for a call whose failure changes code, so no code starts the wait over", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const fail = (code: "UPSTREAM_UNAVAILABLE" | "RATE_LIMITED") => callFailingTool(new ActionError(code, "No."));
+      expect((await fail("UPSTREAM_UNAVAILABLE")).structuredContent).toMatchObject({ terminal: false });
+      vi.setSystemTime(Date.now() + 2 * 60_000);
+      expect((await fail("RATE_LIMITED")).structuredContent).toMatchObject({ terminal: false });
+      vi.setSystemTime(Date.now() + 60_000);
+      expect((await fail("UPSTREAM_UNAVAILABLE")).structuredContent).toMatchObject({
+        terminal: true,
+        nextAction: { type: "done" },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("turns anything else into INTERNAL without leaking its message", async () => {

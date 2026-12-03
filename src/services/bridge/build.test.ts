@@ -1,12 +1,12 @@
 import { EvmHubProvider, sonicWalletFactoryAbi, spokeAssetManagerAbi } from "@sodax/sdk";
 import { spokeChainConfig } from "@sodax/types";
 import { decodeFunctionData, encodeFunctionData } from "viem";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { type MockInstance, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ActionError } from "../shared/errors.js";
+import { toChain } from "../shared/resolver.js";
+import { pinnedSourceOf } from "../shared/sources/index.js";
+import { findToken } from "../shared/tokens.js";
 import { SdkRefusal, approveCalldata, bridgeableTokensTo, initSodax, sdkBridge, swapContractFor } from "../sodax.js";
-import { ActionError } from "../swap/errors.js";
-import { toChain } from "../swap/resolver.js";
-import { pinnedSourceOf } from "../swap/sources/index.js";
-import { findToken } from "../swap/tokens.js";
 import type { BridgeRequest } from "./bridgeApi.js";
 import { buildEvmBridge } from "./build.js";
 import { getBridgeCatalog } from "./catalog.js";
@@ -14,7 +14,7 @@ import { getBridgeCatalog } from "./catalog.js";
 const USER = "0x1234567890123456789012345678901234567890";
 const RECIPIENT = `0x${"4".repeat(40)}`;
 // The user's hub wallet, as the stubbed hub read returns it.
-const HUB_WALLET = `0x${"c".repeat(40)}`;
+const HUB_WALLET = `0x${"c".repeat(40)}` as const;
 const ZERO = `0x${"0".repeat(40)}`;
 
 const ARB_TO_BASE_USDC: BridgeRequest = {
@@ -60,7 +60,7 @@ function build(request: BridgeRequest) {
   return buildEvmBridge(request, { ...source, chain: toChain(request.srcChainKey) }, token);
 }
 
-let fetchSpy: ReturnType<typeof vi.spyOn<typeof globalThis, "fetch">>;
+let fetchSpy: MockInstance<typeof fetch>;
 
 beforeEach(() => {
   vi.spyOn(EvmHubProvider.prototype, "getUserHubWalletAddress").mockResolvedValue(HUB_WALLET);

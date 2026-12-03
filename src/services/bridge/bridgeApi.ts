@@ -17,13 +17,13 @@ import type {
   CreateBridgeIntentResponseV2,
 } from "@sodax/types";
 import { z } from "zod";
-import { EVM_ADDRESS_PATTERN, EVM_TX_HASH_PATTERN, SODAX_BRIDGE_BASE_URL } from "../../constants.js";
+import { EVM_ADDRESS_PATTERN, SODAX_BRIDGE_BASE_URL } from "../../constants.js";
 import { HttpError, fetchJson, fetchJsonOrNull, routeOf } from "../http.js";
 import { logger, redact } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
+import { ActionError } from "../shared/errors.js";
+import { type EvmTx, asEvmTx, withoutIds } from "../shared/evmTx.js";
 import { type SdkBridgeRequest, bridgeWireParams } from "../sodax.js";
-import { ActionError } from "../swap/errors.js";
-import { type EvmTx, asEvmTx, withoutIds } from "../swap/swapsApi.js";
 
 // Above bridge-api's own 15 s deadline on a build's chain reads, so its 504 arrives before our timeout.
 const TIMEOUT_MS = 20_000;
@@ -54,6 +54,9 @@ const submitSchema = accepting<BridgeSubmitTxResponseV2>()(
   z.object({ success: z.boolean(), data: z.object({ status: z.enum(["inserted", "duplicate"]) }).optional() }),
 );
 
+// A transaction hash as any chain spells it: never free text.
+const DELIVERY_TX_HASH = /^[A-Za-z0-9:_-]{1,128}$/;
+
 // Only what tracking acts on: `userMessage` and `failureReason` are upstream text and stay out. A hash that doesn't
 // look like one is dropped, not passed on.
 const statusSchema = accepting<BridgeSubmitTxStatusResponseV2>()(
@@ -63,10 +66,9 @@ const statusSchema = accepting<BridgeSubmitTxStatusResponseV2>()(
       status: z.string().max(64),
       failedAtStep: z.string().max(64).optional(),
       abandonedAt: z.string().max(64).optional(),
-      // The hub tx from a spoke, read only then (from Sonic the user's own tx is the hub tx).
-      result: z
-        .object({ dstIntentTxHash: z.string().regex(EVM_TX_HASH_PATTERN).optional().catch(undefined) })
-        .optional(),
+      // Where the relay delivered the transaction: the hub tx from a spoke, the destination chain's own from Sonic,
+      // in that chain's spelling (base58 on Solana, a txid without 0x on Bitcoin).
+      result: z.object({ dstIntentTxHash: z.string().regex(DELIVERY_TX_HASH).optional().catch(undefined) }).optional(),
     }),
   }),
 );
@@ -129,8 +131,13 @@ async function buildCall<T>(schema: Schema<T>, path: string, request: BridgeRequ
       token: request.srcToken,
       for: "bridge" as const,
     };
-    const { code, message, nextStep, details } = error;
-    throw new ActionError(code, message, { nextStep, details, hint: { balance } });
+    const { code, message, explain, details, retryable } = error;
+    throw new ActionError(code, message, {
+      explain,
+      details,
+      retryable,
+      recovery: { kind: "call", target: { tool: "balance", args: balance } },
+    });
   }
 }
 
@@ -164,8 +171,8 @@ function unexpectedResponse(path: string): ActionError {
 // The route as the "Upstream call" record names it, so one query finds both; the query string is left out.
 const urlTemplate = (path: string) => routeOf(new URL(`${SODAX_BRIDGE_BASE_URL}${path}`).pathname);
 
-const rejected = (message: string, reason: string, nextStep?: string) =>
-  new ActionError("BRIDGE_REJECTED", message, { nextStep, details: { reason } });
+const rejected = (message: string, reason: string, explain?: string) =>
+  new ActionError("BRIDGE_REJECTED", message, { explain, details: { reason } });
 
 function toActionError(error: unknown, route: string): ActionError {
   if (!(error instanceof HttpError)) {
@@ -190,9 +197,14 @@ function toActionError(error: unknown, route: string): ActionError {
   // swap scopes. A new key from the portal carries both.
   if (status === 403 && apiMessage && /\bscope\b/i.test(apiMessage)) {
     return new ActionError("API_KEY_REQUIRED", "This SODAX API key isn't allowed to use the bridge service.", {
-      nextStep:
-        "Tell the user their SODAX API key was made before bridging was added and needs a new key: an organisation's Owner or Admin creates one in the partner portal, https://portal.sodax.com (API keys, then Create key).",
+      explain:
+        "That key was made before bridging was added: a new one carries it. An organisation's Owner or Admin creates one in the partner portal, https://portal.sodax.com (API keys, then Create key).",
       details: { reason: "missing_bridge_scope" },
+      recovery: {
+        kind: "user_acts",
+        question: "Can you connect with a new SODAX API key that allows bridging, then tell me?",
+        after: "resume",
+      },
     });
   }
   if (status === 401 || status === 403) {
@@ -213,7 +225,7 @@ function toActionError(error: unknown, route: string): ActionError {
     return rejected(
       "The bridge service couldn't build this bridge from that wallet.",
       "wallet_cannot_build",
-      "Check with sodax_get_balance that the wallet holds the amount plus fees on the source chain. If it doesn't, tell the user what's missing; if it does, tell the user the bridge couldn't be built right now and to try again later.",
+      "The wallet must hold the amount plus fees on the source chain.",
     );
   }
   // submit-tx never answers 404 itself, and reads no chain: one there is the route missing, the service's problem.

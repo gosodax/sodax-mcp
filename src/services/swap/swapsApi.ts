@@ -4,25 +4,20 @@
  * Responses are checked with zod; failures become errors the agent can act on.
  */
 
+import { HUB_CHAIN_KEY } from "@sodax/types";
 import { z } from "zod";
 import { EVM_ADDRESS_PATTERN, EVM_TX_HASH_PATTERN, SODAX_SWAPS_BASE_URL } from "../../constants.js";
 import { HttpError, fetchJson, fetchJsonOrNull, routeOf } from "../http.js";
 import { logger, redact } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
-import { ActionError, type ActionErrorCode } from "./errors.js";
+import { ActionError, type ActionErrorCode } from "../shared/errors.js";
+import { type EvmTx, asEvmTx, evmTxSchema, withoutIds } from "../shared/evmTx.js";
+import { type Recovery, ask } from "../shared/recovery.js";
 
 const TIMEOUT_MS = 15_000;
 const UINT = /^\d+$/;
 const HEX_DATA = /^0x[0-9a-fA-F]*$/;
 const evmAddress = z.string().regex(EVM_ADDRESS_PATTERN);
-
-const evmTxSchema = z.object({
-  from: evmAddress,
-  to: evmAddress,
-  value: z.string().regex(UINT),
-  data: z.string().regex(HEX_DATA),
-});
-export type EvmTx = z.infer<typeof evmTxSchema>;
 
 // The 14 intent fields `createIntent` takes, and nothing else: track submits the intent back, and
 // the backend refuses unknown keys.
@@ -44,7 +39,7 @@ const intentSchema = z.object({
   data: z.string().regex(HEX_DATA),
 });
 
-// The swap tx's shape is the source family's: an EVM one is parsed where it's used (`parseEvmTx`).
+// The swap tx's shape is the source family's: an EVM one is parsed where it's used (`evmTx.ts`'s `parseEvmTx`).
 const builtIntentSchema = z.object({
   tx: z.unknown(),
   intent: intentSchema,
@@ -52,18 +47,6 @@ const builtIntentSchema = z.object({
 });
 export type BuiltIntent = z.infer<typeof builtIntentSchema>;
 
-/** The Swaps API's swap tx, if it's an EVM one. */
-export function asEvmTx(tx: unknown): EvmTx | undefined {
-  const parsed = evmTxSchema.safeParse(tx);
-  return parsed.success ? parsed.data : undefined;
-}
-
-/** The Swaps API's swap tx from an EVM source; any other shape is a swap it built wrong. */
-export function parseEvmTx(tx: unknown): EvmTx {
-  const evmTx = asEvmTx(tx);
-  if (!evmTx) throw new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX swap service returned an unexpected response.");
-  return evmTx;
-}
 export type Intent = BuiltIntent["intent"];
 
 // Non-EVM destinations have their own fill hash formats.
@@ -82,6 +65,8 @@ const submitTxStatusSchema = z.object({
       .object({
         dstIntentTxHash: z.string().regex(EVM_TX_HASH_PATTERN).optional().catch(undefined),
         fillTxHash: z.string().regex(FILL_TX_HASH).optional().catch(undefined),
+        // The intent the service followed for this transaction, once it knows it.
+        intent_hash: z.string().regex(EVM_TX_HASH_PATTERN).optional().catch(undefined),
       })
       .optional(),
   }),
@@ -118,12 +103,16 @@ export interface IntentRequest {
 export async function getQuote(request: QuoteRequest): Promise<{ amount: bigint; quotedAt: string }> {
   const { amount, partnerFee, ...rest } = request;
   const body = { ...rest, amount: amount.toString(), quoteType: "exact_input", ...wirePartnerFee(partnerFee) };
-  const { quotedAmount } = await call(z.object({ quotedAmount: z.string().regex(UINT) }), "/quote", body);
+  const { quotedAmount } = await call(z.object({ quotedAmount: z.string().regex(UINT) }), "/quote", body).catch(
+    error => {
+      throw askingAgain(error);
+    },
+  );
   return { amount: BigInt(quotedAmount), quotedAt: new Date().toISOString() };
 }
 
 // The hub clock may run a little off ours; anything further off is not a deadline we asked for.
-export const MAX_CLOCK_SKEW_SEC = 300;
+const MAX_CLOCK_SKEW_SEC = 300;
 // However the clocks differ, the user needs at least this long to sign and send.
 const MIN_TIME_TO_SEND_SEC = 120;
 
@@ -148,15 +137,36 @@ export function leavesTimeToSend(deadline: string): boolean {
   return Number(deadline) - Math.floor(Date.now() / 1000) >= MIN_TIME_TO_SEND_SEC;
 }
 
+// Refusals another amount or token may get past, where a swap is about to be prepared: never after a send.
+const ASK_AGAIN: Partial<Record<string, Recovery>> = {
+  no_route: ask("amount", { name: "toToken", optional: true }),
+  no_liquidity: ask("amount", { name: "toToken", optional: true }),
+  amount_too_large: ask("amount", { name: "toToken", optional: true }),
+};
+
+/** A quote's or a build's refusal, with what to ask the user for where another amount or token may pass. */
+function askingAgain(error: unknown): unknown {
+  if (!(error instanceof ActionError) || error.recovery) return error;
+  const recovery = error.code === "AMOUNT_TOO_LOW" ? ask("amount") : ASK_AGAIN[String(error.details?.reason)];
+  if (!recovery) return error;
+  const { code, message, explain, details, retryable } = error;
+  return new ActionError(code, message, { explain, details, retryable, recovery });
+}
+
 /** An /intents-family call. One that can't build from this wallet points at the read of its balance. */
 async function intentCall<T>(schema: z.ZodType<T>, path: string, request: IntentRequest): Promise<T> {
   try {
     return await call(schema, path, intentBody(request));
   } catch (error) {
-    if (!(error instanceof ActionError) || error.details?.reason !== "wallet_cannot_build") throw error;
+    if (!(error instanceof ActionError) || error.details?.reason !== "wallet_cannot_build") throw askingAgain(error);
     const balance = { chain: request.srcChainKey, address: request.srcAddress, token: request.inputToken };
-    const { code, message, nextStep, details } = error;
-    throw new ActionError(code, message, { nextStep, details, hint: { balance } });
+    const { code, message, explain, details, retryable } = error;
+    throw new ActionError(code, message, {
+      explain,
+      details,
+      retryable,
+      recovery: { kind: "call", target: { tool: "balance", args: balance } },
+    });
   }
 }
 
@@ -212,9 +222,21 @@ export async function submitTx(body: {
   return data.status;
 }
 
-/** The intent a hub transaction created. */
-export async function getHubIntent(hubTxHash: string): Promise<Intent> {
-  return call(intentSchema, `/intents/${hubTxHash}`);
+const packetSchema = z.object({
+  status: z.literal("executed"),
+  dstChainId: z.union([z.number(), z.string()]),
+  dstTxHash: z.string().regex(FILL_TX_HASH),
+});
+// Under this server's own timeout: the route waits on the relay for as long as it's told.
+const PACKET_WAIT_MS = 8_000;
+
+/**
+ * The relay packet that carries a filled swap from the hub to its destination, once the relay delivered it; anything
+ * else fails (a wait that ran out is a 504). `fillTxHash` is the solver's fill on the hub, so the packet is asked for
+ * under the hub's chain key.
+ */
+export function getSolvedPacket(fillTxHash: string): Promise<z.infer<typeof packetSchema>> {
+  return call(packetSchema, "/intents/packet", { chainId: HUB_CHAIN_KEY, fillTxHash, timeout: PACKET_WAIT_MS });
 }
 
 /** The unsigned cancel tx for an intent, from its source chain. */
@@ -287,24 +309,20 @@ function parse<T>(schema: Schema<T>, path: string, raw: unknown): T {
 interface Refusal {
   code: ActionErrorCode;
   message: string;
-  nextStep?: string;
-  /** Which of SWAP_REJECTED's refusals: each has its own way forward. */
+  explain?: string;
+  /** Which of SWAP_REJECTED's refusals, for the agent and the logs. */
   reason?: "no_route" | "no_liquidity" | "amount_too_large" | "wallet_cannot_build";
 }
 
 /** A refusal a smaller amount or another token may get past. */
-const tryOther = (message: string, said: string, reason: NonNullable<Refusal["reason"]>): Refusal => ({
+const tryOther = (message: string, reason: NonNullable<Refusal["reason"]>): Refusal => ({
   code: "SWAP_REJECTED",
   message,
-  nextStep: `Tell the user ${said}; ask whether to try a smaller amount or another token.`,
+  explain: "A smaller amount or another token may get past it.",
   reason,
 });
-const NO_ROUTE = tryOther("No route was found for this pair at this amount.", "no route was found", "no_route");
-const NO_LIQUIDITY = tryOther(
-  "There isn't enough liquidity for this pair at this amount.",
-  "there isn't enough liquidity",
-  "no_liquidity",
-);
+const NO_ROUTE = tryOther("No route was found for this pair at this amount.", "no_route");
+const NO_LIQUIDITY = tryOther("There isn't enough liquidity for this pair at this amount.", "no_liquidity");
 
 // Upstream codes with a reason the agent can act on: the solver's (the SDK's SolverIntentErrorCode), -23, and the
 // SDK's string codes the backend passes on (its swaps error-mapper).
@@ -315,10 +333,7 @@ const REFUSALS = new Map<number | string, Refusal>([
   [-5, NO_LIQUIDITY],
   // Also the SDK's QUOTE_NOT_FOUND, but only the solver's execute returns that, and nothing here calls it.
   [-8, NO_LIQUIDITY],
-  [
-    -14,
-    tryOther("The amount is too large for the swap service to quote.", "the amount is too large", "amount_too_large"),
-  ],
+  [-14, tryOther("The amount is too large for the swap service to quote.", "amount_too_large")],
   [-23, { code: "AMOUNT_TOO_LOW", message: "The amount is too small for the swap service to quote." }],
   // `/intents` couldn't build the source tx for this wallet: on Sui too little of the coin, on Stellar or Injective no
   // account yet (live answers, 2026-11-19). sodax_get_balance says which.
@@ -328,14 +343,10 @@ const REFUSALS = new Map<number | string, Refusal>([
       code: "SWAP_REJECTED",
       message: "The swap service couldn't build this swap from that wallet.",
       reason: "wallet_cannot_build",
-      nextStep:
-        "Check with sodax_get_balance that the wallet holds the amount plus fees on the source chain. If it doesn't, tell the user what's missing; if it does, tell the user the swap couldn't be built right now and to try again later.",
+      explain: "The wallet must hold the amount plus fees on the source chain.",
     },
   ],
 ]);
-
-/** Hex values, and long runs of letters and digits (base58, bech32, NEAR implicit), as in a masked `url.template`. */
-export const withoutIds = (text: string) => text.replace(/0x[0-9a-f]{6,}|\b[a-z0-9]{24,}\b/gi, "*");
 
 // The route as the "Upstream call" record names it, so one query finds both.
 const urlTemplate = (path: string) => routeOf(new URL(`${SODAX_SWAPS_BASE_URL}${path}`).pathname);
@@ -368,12 +379,22 @@ function toActionError(error: unknown, route: string): ActionError {
       details: { retryAfterSec: error.retryAfterSec ?? 60 },
     });
   }
+  // The service holds this transaction with another intent or relay payload: the first submission stands.
+  if (status === 409) {
+    return new ActionError(
+      "SWAP_REJECTED",
+      "This transaction was already submitted to the swap service with other swap data.",
+      {
+        details: { reason: "submitted_differently" },
+      },
+    );
+  }
   // Only these two say something about the swap itself; a 404 or 408 is the service's problem.
   if (status === 400 || status === 422) {
     const refusal = code === undefined ? undefined : REFUSALS.get(code);
     if (refusal) {
-      const { code: refused, message, nextStep, reason } = refusal;
-      return new ActionError(refused, message, { nextStep, ...(reason && { details: { reason } }) });
+      const { code: refused, message, explain, reason } = refusal;
+      return new ActionError(refused, message, { explain, ...(reason && { details: { reason } }) });
     }
     return new ActionError("SWAP_REJECTED", "The swap service refused this swap.", { details: { reason: "rejected" } });
   }

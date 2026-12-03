@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../services/logger.js";
+import { catalogFetch, fixtureText } from "../services/shared/__fixtures__/catalog.js";
+import { clearBalanceCache } from "../services/shared/balance.js";
 import { recipientReady, walletBalance } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
-import { catalogFetch, fixtureText } from "../services/swap/__fixtures__/catalog.js";
-import { clearBalanceCache } from "../services/swap/balance.js";
-import { clearSwapCatalogCache, getSwapCatalog } from "../services/swap/tokens.js";
-import { callTool } from "./__fixtures__/swapClient.js";
+import { clearSwapCatalogCache, getSwapCatalog } from "../services/swap/catalog.js";
+import { type ToolOut, callTool } from "./__fixtures__/swapClient.js";
 
 // Unit tests don't reach a chain: balances are scripted per test, by token address.
 vi.mock("../services/sodax.js", async importOriginal => {
@@ -22,7 +22,8 @@ const STELLAR_USER = "GDYUTHY75A7WUZJQDPOP66FB32BOYGZRXHWTWO4Q6LQTANT5X3V5HNFA";
 const NEAR_USDC = "17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1";
 // An implicit account: it exists on chain only once NEAR is sent to it.
 const NEAR_USER = "ab".repeat(32);
-const balance = (args: Record<string, unknown>) => callTool("sodax_get_balance", args);
+const balance = (args: Record<string, unknown>) =>
+  callTool<ToolOut & { native: { baseUnits: string } }>("sodax_get_balance", args);
 const holding = (balances: Record<string, bigint | null>) =>
   vi
     .mocked(walletBalance)
@@ -200,7 +201,7 @@ describe("sodax_get_balance", () => {
     expect(out.error).toEqual({ code: "CHAIN_UNAVAILABLE", message: "Couldn't read Arbitrum right now." });
     // One chain's node is down, not the swap service.
     expect(out.nextStep).toBe(
-      "Call sodax_get_balance again in 30 seconds with the same arguments, at most 10 times in a row. If it still fails, stop: tell the user that chain can't be read right now (error.message names it) and to try again later.",
+      "Couldn't read Arbitrum right now. Call sodax_get_balance again in about 30 seconds with the same arguments; this server says when to stop.",
     );
     expect(recipientReady).not.toHaveBeenCalled();
   });

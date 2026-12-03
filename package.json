@@ -10,7 +10,7 @@
     "build": "pnpm exec tsc && cp -r src/public dist/",
     "check:drift": "tsx --env-file-if-exists=.env src/scripts/checkDrift.ts",
     "check:docs": "tsx --env-file-if-exists=.env src/scripts/checkDocs.ts",
-    "checkTs": "tsc --noEmit && tsc -p tsconfig.contract.json && tsc --noEmit -p scripts",
+    "checkTs": "tsc --noEmit && tsc -p tsconfig.contract.json && tsc -p tsconfig.test.json && tsc --noEmit -p scripts",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
@@ -18,6 +18,7 @@
     "test:contract": "vitest run --config vitest.contract.config.ts",
     "e2e:canary": "tsx scripts/e2e/swapCanary.ts",
     "e2e:bridge": "tsx scripts/e2e/bridgeCanary.ts",
+    "eval": "vitest run --config vitest.eval.config.ts",
     "prepare": "husky",
     "clean": "rm -rf dist"
   },
@@ -44,6 +45,7 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "1.13.0",
     "@biomejs/biome": "1.9.4",
     "@commitlint/cli": "^19.8.0",
     "@commitlint/config-conventional": "^19.8.0",

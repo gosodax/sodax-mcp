@@ -1,13 +1,13 @@
 import { spokeChainConfig } from "@sodax/types";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { type MockInstance, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { base58Bytes } from "../../constants.js";
-import { SdkRefusal, initSodax, sdkBridge } from "../sodax.js";
 // The SDK's own deposit builds, recorded live: the program a bridge deposit calls is a swap deposit's.
-import builds from "../swap/__fixtures__/non-evm-builds.json" with { type: "json" };
-import type { ActionError } from "../swap/errors.js";
-import { toChain } from "../swap/resolver.js";
-import { pinnedSourceOf } from "../swap/sources/index.js";
-import type { SwapSource } from "../swap/sources/types.js";
+import builds from "../shared/__fixtures__/non-evm-builds.json" with { type: "json" };
+import type { ActionError } from "../shared/errors.js";
+import { toChain } from "../shared/resolver.js";
+import { pinnedSourceOf } from "../shared/sources/index.js";
+import type { Source } from "../shared/sources/types.js";
+import { SdkRefusal, initSodax, sdkBridge } from "../sodax.js";
 import type { BridgeRequest } from "./bridgeApi.js";
 import { buildNonEvmBridge } from "./build.js";
 
@@ -19,7 +19,7 @@ vi.mock("../sodax.js", async importOriginal => ({
 
 beforeAll(() => initSodax());
 
-const sourceOf = (chainKey: string): SwapSource => ({
+const sourceOf = (chainKey: string): Source => ({
   ...(pinnedSourceOf(chainKey) as NonNullable<ReturnType<typeof pinnedSourceOf>>),
   chain: toChain(chainKey),
 });
@@ -34,7 +34,7 @@ const requestFrom = (srcChainKey: string): BridgeRequest => ({
 });
 const RELAY = { address: `0x${"c".repeat(40)}`, payload: "0x0102" };
 
-let fetchSpy: ReturnType<typeof vi.spyOn<typeof globalThis, "fetch">>;
+let fetchSpy: MockInstance<typeof fetch>;
 
 beforeEach(() => {
   fetchSpy = vi.spyOn(globalThis, "fetch");
@@ -56,7 +56,8 @@ function bridgeApi(intents: { tx: unknown; relayData: unknown }, allowance = tru
 }
 
 async function refusal(chainKey: string): Promise<ActionError> {
-  return buildNonEvmBridge(requestFrom(chainKey), sourceOf(chainKey), "TKN").catch((error: ActionError) => error);
+  const built = buildNonEvmBridge(requestFrom(chainKey), sourceOf(chainKey), "TKN");
+  return built.catch((error: ActionError) => error) as Promise<ActionError>;
 }
 
 describe("buildNonEvmBridge", () => {
@@ -124,10 +125,9 @@ describe("buildNonEvmBridge", () => {
     bridgeApi({ tx: {}, relayData: RELAY });
     const error = await refusal("sui");
     expect(error.code).toBe("CHAIN_UNAVAILABLE");
-    // Bounded as the swap's: a minute apart, then the user is told, never another prepare.
-    expect(error.nextStep).toContain("If it still fails, stop: tell the user");
-    expect(error.nextStep).not.toContain("sodax_bridge_prepare");
-    expect(error.details).toMatchObject({ retryAfterSec: 60 });
+    // Retried a minute apart, and this server says when to stop: its code's way on, nothing of its own.
+    expect(error).toMatchObject({ retryable: true, recovery: undefined, details: { retryAfterSec: 60 } });
+    expect(error.explain).toContain("amount plus fees");
   });
 
   it.each([

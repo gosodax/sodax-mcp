@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ActionError } from "../shared/errors.js";
+import { resolveExactly } from "../shared/resolver.js";
+import { resolveSide } from "../shared/sides.js";
 import { bridgeAmounts, bridgeLimit } from "../sodax.js";
-import { ActionError } from "../swap/errors.js";
-import { resolveSide } from "../swap/quote.js";
-import { resolveExactly } from "../swap/resolver.js";
 import { getBridgeCatalog } from "./catalog.js";
 import { type BridgeSide, checkBridgeLimit, checkBridgePair } from "./pair.js";
 
@@ -49,10 +49,15 @@ describe("checkBridgePair", () => {
     const error = failure(() => checkBridgePair(catalog, ARB_USDC, side("base", "native", "to")));
     expect(error.code).toBe("BRIDGE_REJECTED");
     expect(error.details).toEqual({ reason: "not_bridgeable", field: "toToken" });
-    expect(error.hint?.options).toEqual([
-      { label: "USDC on Base", args: { toChain: "0x2105.base", toToken: BASE_USDC.token.address } },
-    ]);
-    expect(error.nextStep).toContain("bridges only to USDC on Base");
+    // The token and its chain change together.
+    expect(error.recovery).toEqual({
+      kind: "pick",
+      field: "toToken",
+      choices: [
+        { label: "USDC on Base", change: { set: { toChain: "0x2105.base", toToken: BASE_USDC.token.address } } },
+      ],
+    });
+    expect(error.explain).toContain("bridges only to USDC on Base");
   });
 
   it("refuses both sides on one chain", () => {

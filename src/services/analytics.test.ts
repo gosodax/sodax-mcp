@@ -1,5 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ToolModule } from "./toolRegistry.js";
 
 const capture = vi.fn();
 const constructed = vi.fn();
@@ -33,7 +34,16 @@ async function wrapTool(
     server: { setRequestHandler: () => {} },
   };
   withAnalytics(server as never);
-  registerAppTool(server as never, module, "test_tool", "A tool.", {}, {}, handler as never, outputSchema as never);
+  registerAppTool(
+    server as never,
+    module as ToolModule,
+    "test_tool",
+    "A tool.",
+    {},
+    {},
+    handler as never,
+    outputSchema as never,
+  );
   const info = vi.spyOn(logger, "info");
   const warn = vi.spyOn(logger, "warn");
   const error = vi.spyOn(logger, "error");

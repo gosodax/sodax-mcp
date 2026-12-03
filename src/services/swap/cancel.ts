@@ -1,377 +1,192 @@
 /**
- * `sodax_swap_cancel`, in two calls: the first returns the unsigned cancel for the user's wallet,
- * the second (with `cancelTxHash`) checks it on chain and relays it to the hub, because the cancel
- * endpoint only builds the tx. The intent comes from the hub, never from the agent.
+ * `sodax_swap_cancel`, in two calls. The first returns the unsigned cancel for the user's wallet, built from the
+ * quote's own intent and checked before anyone signs it (the source adapter's `cancelStep`). The second, with the
+ * sent cancel's hash, keeps it on the quote, hands it to the relay where the source needs one, then reports what the
+ * swap service says of the swap. One cancel per quote: once one is kept, no other is offered.
  */
 
-import { SODAX_HELP_DESK, sameHex as same } from "../../constants.js";
-import { logger } from "../logger.js";
-import {
-  cancelPayload,
-  createIntentPayload,
-  decodeAddress,
-  intentChainId,
-  intentHash,
-  userHubWallet,
-} from "../sodax.js";
-import { ActionError } from "./errors.js";
-import { type CachedQuote, claimDeposit, deadlineMs, markHubOutcome } from "./quoteCache.js";
-import {
-  type NotCancellable,
-  RETRY_AFTER_SEC,
-  type SwapRef,
-  committedPayload,
-  intentClosed,
-  isHubSource,
-  readSourceTx,
-  resolveSource,
-  sourceTxHash,
-  swapsIn,
-  whyNotCancellable,
-} from "./source.js";
-import { holdsCancel } from "./sourceTx.js";
-import type { CancelStep, SourceTx, SwapSource } from "./sources/types.js";
-import { type Intent, getHubIntent, getSubmitTxStatus, relaySpokeTx } from "./swapsApi.js";
-import { checkQuoteDeposit, refundExpired, untilRefundSec } from "./track.js";
+import { sourceTxHash } from "../shared/chain.js";
+import { ActionError } from "../shared/errors.js";
+import { afterSend } from "../shared/follow.js";
+import { ask, callAgain } from "../shared/recovery.js";
+import { type SentTx, checkSent } from "../shared/sentTx.js";
+import type { CancelStep, Source } from "../shared/sources/types.js";
+import { RETRY_AFTER_SEC } from "../shared/states.js";
+import { cancelPayload, intentHash } from "../sodax.js";
+import type { ChainInfo } from "../sodaxApi.js";
+import { type SwapRecord, sourceOf, swapRecord, swapRecords } from "./records.js";
+import { type NotCancellable, cancelWaited, followedUntil, whyNotCancellable } from "./status.js";
+import { type SubmitTxStatus, buildCancel, relaySpokeTx } from "./swapsApi.js";
+import { swapRow } from "./track.js";
 
 export type CancelState =
-  | {
-      status: "not_cancellable";
-      /**
-       * `closed`: the hub no longer holds the intent. `not_this_swap`: the tx didn't create the quote's intent.
-       * `unverified`: without its quote, the tx's events can't all be read to tie the hub's intent to it.
-       */
-      reason: NotCancellable | "not_sent" | "closed" | "not_this_swap" | "unverified";
-    }
-  /** The quote's deposit is on chain, never submitted: from its deadline on, a cancel call refunds it. */
-  | { status: "deposit_unsubmitted"; retryAfterSec: number }
-  /** That refund's relay failed; the next call tries again. */
-  | { status: "expired_unsubmitted"; alerted: boolean; retryAfterSec: number }
+  /** No quote for that id here: it expired, or this server restarted. */
+  | { status: "not_found" }
+  | { status: "not_cancellable"; reason: NotCancellable }
   | { status: "ready"; steps: [CancelStep] }
-  /** `cancelTxHash`: the sent cancel, as its chain spells it. */
-  | { status: "cancel_awaiting_confirmation"; retryAfterSec: number; cancelTxHash: string }
-  | { status: "cancel_failed" }
-  | { status: "not_a_cancel_tx" }
-  /** `unverified`: its events couldn't be read, so only the relay checked that it's this swap's cancel. */
-  | { status: "cancel_relayed"; cancelTxHash: string; unverified?: true }
-  /** A swap from the hub: the cancel ran there, so nothing is relayed. */
-  | { status: "cancel_confirmed" };
+  /** The sent cancel is with the relay or the hub; the swap service doesn't show the swap cancelled yet. */
+  | { status: "cancelling"; cancelTxHash: string; retryAfterSec: number }
+  | { status: "cancelled"; cancelTxHash?: string }
+  /** Sent long enough ago to have shown: a person looks. No other cancel is built. */
+  | { status: "cancel_unconfirmed"; cancelTxHash: string };
 
-/** `cancelTxHash`: the cancel the call named, checked, on any result that came before it was read. */
-export type CancelResult = SwapRef & { cancelTxHash?: string } & CancelState;
+export type CancelResult = { txHash: string; quoteId: string; chain?: ChainInfo; intentHash?: string } & CancelState;
 
-export async function cancelSwap(input: {
-  txHash: string;
-  quoteId?: string;
-  chain?: string;
-  cancelTxHash?: string;
-}): Promise<CancelResult> {
-  const source = await resolveSource(input);
-  const txHash = sourceTxHash(source, input.txHash, "swap");
-  const { quote } = source;
-  const base: SwapRef = {
-    txHash,
-    chain: source.chain,
-    ...(input.quoteId && { quoteId: input.quoteId }),
-    ...(quote && { intentHash: intentHash(quote.intent) }),
-  };
-  // The caller mixed up two swaps: this quote's deposit is another tx, which the user can pick.
-  if (quote?.depositTxHash !== undefined && quote.depositTxHash !== txHash) throw usedByAnotherTx(quote.depositTxHash);
-  // Its cancel was confirmed here already. One found closed is read again: it may be the user's own cancel.
-  if (quote?.handedOver === "cancelled") return { ...base, status: "not_cancellable", reason: "cancelled" };
+export type CancelInput = { txHash: string; quoteId: string; cancelTxHash?: string };
 
-  const cancelTxHash = input.cancelTxHash && sourceTxHash(source, input.cancelTxHash, "swap", "cancelTxHash");
+/** A sent cancel that isn't one the relay or the hub would act on: the right hash is asked for. */
+function wrongCancel(chain: string, reason: "reverted" | "no_log" | "swap_tx"): ActionError {
+  const message = {
+    reverted: `That cancel failed on ${chain}.`,
+    no_log: `That transaction on ${chain} isn't this swap's cancel.`,
+    swap_tx: "That is the swap's own transaction, not its cancel.",
+  }[reason];
+  // A cancel that reverted cancelled nothing and was dropped (`takeCancel`): the same call without it builds another,
+  // for the user to confirm. Any other is asked for again.
+  return reason === "reverted"
+    ? new ActionError("INVALID_TX_HASH", message, {
+        explain: "Nothing was cancelled, only gas was spent.",
+        details: { field: "cancelTxHash", reason },
+        recovery: callAgain({ omit: ["cancelTxHash"] }),
+      })
+    : new ActionError("INVALID_TX_HASH", message, {
+        explain: "It is the hash of the cancel transaction the wallet sent.",
+        details: { field: "cancelTxHash", reason },
+        recovery: ask("cancelTxHash"),
+      });
+}
 
-  // The swap first: a sent cancel is only worth waiting for if there's something to cancel.
-  const row = await getSubmitTxStatus(txHash, source.chain.key);
-  // A deposit this server relayed for refund has no backend row; its quote is the record.
-  if (!row && quote?.handedOver === "relayed_for_refund" && quote.depositTxHash === txHash) {
-    return { ...base, status: "not_cancellable", reason: "refunding" };
-  }
+/** The swap's own end, whatever cancel was sent: filled, cancelled, or being refunded. */
+function ended(row: SubmitTxStatus | null): CancelState | undefined {
   const reason = whyNotCancellable(row);
-  const ended = reason === "solved" || reason === "cancelled" || reason === "refunding";
-  // A swap from the hub is an intent there once mined: its quote's intent is cancelled, whatever the backend has.
-  if (quote && isHubSource(source) && !ended) {
-    const fromQuote = await hubCancel(base, source, quote, cancelTxHash);
-    if (fromQuote) return fromQuote;
-  } else if (!row && quote && !quote.handedOver) {
-    const unsubmitted = await unsubmittedDeposit(base, source, quote, cancelTxHash);
-    if (unsubmitted) return unsubmitted;
-  }
-  const hubTxHash = row?.result?.dstIntentTxHash;
-  if (reason || !hubTxHash) {
-    return {
-      ...base,
-      ...(cancelTxHash && { cancelTxHash }),
-      status: "not_cancellable",
-      reason: reason ?? "not_on_hub_yet",
-    };
-  }
-  // Only a deposit track checked is the quote's: any other tx's intent says nothing about it.
-  if (quote && quote.depositTxHash !== txHash) {
-    throw new ActionError("QUOTE_MISMATCH", "That quote has no checked deposit in this transaction.", {
-      nextStep: `Ask the user for the quoteId this transaction was made from, and call again with it. If they don't have it, tell them to give the swap's transaction hash to ${SODAX_HELP_DESK}.`,
-      details: { field: "quoteId" },
-    });
-  }
+  if (reason === "cancelled") return { status: "cancelled" };
+  if (reason === "solved" || reason === "refunding") return { status: "not_cancellable", reason };
+  return undefined;
+}
 
-  const receipt = cancelTxHash ? await sentCancel(base, source, cancelTxHash, quote?.srcAddress) : undefined;
-  if (receipt && "status" in receipt) return receipt;
+/** A sent cancel still on its way, waited for from when it was first named: past that a person looks. */
+const waitedFor = (record: SwapRecord, cancelTxHash: string, now: number): CancelState =>
+  cancelWaited(record, now)
+    ? { status: "cancelling", cancelTxHash, retryAfterSec: RETRY_AFTER_SEC }
+    : { status: "cancel_unconfirmed", cancelTxHash };
 
-  const intent = await getHubIntent(hubTxHash);
-  const differs = quote ? differingFields(quote.intent, intent) : [];
-  if (differs.length > 0) {
-    logger.error(
-      { "chain.key": source.chain.key, "quote.id": quote?.quoteId, fields: differs },
-      "The hub intent isn't the quoted one",
-    );
-    throw new ActionError("SWAP_MISMATCH", "The swap service returned a different intent than the one quoted.", {
-      details: { chainKey: source.chain.key },
-    });
-  }
-  const deposits = quote ? "match" : await depositsIntent(source, txHash, intent);
-  if (deposits === "unverified") return { ...base, status: "not_cancellable", reason: "unverified" };
-  if (deposits === "mismatch") {
-    logger.error({ "chain.key": source.chain.key }, "The hub intent isn't the tracked deposit's");
-    throw new ActionError("SWAP_MISMATCH", "The swap service returned an intent that isn't this deposit's.", {
-      details: { chainKey: source.chain.key },
-    });
-  }
-  if (!receipt || !cancelTxHash) return readyCancel(base, source, intent, hubTxHash, quote);
-  if (receipt.kind === "hub") return hubCancelled(base, source, intent, hubTxHash, receipt, cancelTxHash, quote);
-  // The payload the sent cancel must carry, built here: a Swaps API outage can't hold up a mined cancel.
-  const payload = cancelPayload(intent);
+const provedWrong = (sent: SentTx): sent is "reverted" | "no_log" | "other" =>
+  sent === "reverted" || sent === "no_log" || sent === "other";
+
+/**
+ * Takes the cancel kept on the record: once it ran and, from a spoke, the relay has it, it is only waited for. Until
+ * then each call looks again, mined or not and seen by its node or not: a node that doesn't know it yet doesn't prove
+ * it won't land. Only a transaction moves it: its own, showing it isn't this swap's cancel (reverted, or another
+ * transaction), which drops it; or another the user names (`named`), showing it is, which takes its place. With no
+ * other named, a dropped one has the right hash asked for, or, reverted, another cancel built for the user to confirm.
+ */
+async function takeCancel(record: SwapRecord, source: Source, named: string | undefined): Promise<SwapRecord> {
+  const payload = cancelPayload(record.intent);
   if (!payload)
     throw new ActionError("INTERNAL", "Couldn't work out the cancel this swap needs.", { retryable: false });
-  // The user's own message to their hub wallet, as the relay will read it: only that cancels the intent.
-  const cancel = {
-    srcAddress: intent.srcAddress,
-    srcChain: intent.srcChain,
-    creator: intent.creator,
-    payload: committedPayload(source, payload),
-  };
-  // Events this server can't read aren't proof either way: the relay checks the message itself.
-  if (!receipt.unreadable && !holdsCancel(receipt.messages, cancel)) return { ...base, status: "not_a_cancel_tx" };
-  const data = source.adapter.commitsHash ? { address: intent.creator, payload } : undefined;
-  if (!(await relaySpokeTx(intent.srcChain, cancelTxHash, data))) {
-    throw new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX relay didn't take the cancel.");
+  // This intent's cancel: its call in the spoke's message, its hash in the hub's log.
+  const check = (hash: string) =>
+    checkSent(source, hash, "cancel", source.kind === "spoke" ? payload : intentHash(record.intent));
+  let kept = record;
+  let hash = record.cancelTxHash as string;
+  let sent = await check(hash);
+  const other = named !== undefined && named !== hash ? named : undefined;
+  if (provedWrong(sent)) {
+    kept = await swapRecords.cancelDropped(kept, hash);
+    if (!other) throw wrongCancel(source.chain.name, sent === "other" ? "no_log" : sent);
+    // The one kept wasn't this swap's cancel: the one named now is kept in its place, and looked at.
+    kept = await swapRecords.cancelSent(kept, other);
+    if (kept.cancelTxHash !== other) return kept;
+    hash = other;
+    sent = await check(hash);
+    if (provedWrong(sent)) {
+      await swapRecords.cancelDropped(kept, hash);
+      throw wrongCancel(source.chain.name, sent === "other" ? "no_log" : sent);
+    }
+  } else if (sent !== "ok" && other && (await check(other)) === "ok") {
+    // The one named now ran, and is this swap's cancel: it takes the place of one not seen to land.
+    kept = await swapRecords.cancelReplaced(kept, hash, other);
+    if (kept.cancelTxHash !== other) return kept;
+    hash = other;
+    sent = "ok";
   }
-  return {
-    ...base,
-    status: "cancel_relayed",
-    cancelTxHash,
-    ...(receipt.unreadable && { unverified: true as const }),
-  };
-}
-
-/**
- * A quote's tx with no backend row: nothing reached the hub to cancel. Its deposit stays on chain unswapped;
- * only track would submit it, and from its deadline on it's refunded as track does. `undefined`
- * for a mined tx that isn't this quote's deposit, which track reports on.
- */
-async function unsubmittedDeposit(
-  base: SwapRef,
-  source: SwapSource,
-  quote: CachedQuote,
-  cancelTxHash?: string,
-): Promise<CancelResult | undefined> {
-  // A checked deposit isn't read again: a node that has dropped it can't hold up its refund.
-  const claimed = quote.depositTxHash === base.txHash;
-  if (!claimed) {
-    const swap = await checkSwapTx(base, source, quote, cancelTxHash);
-    if (swap !== "match") return swap;
-  }
-  if (Date.now() < deadlineMs(quote)) {
-    return { ...base, status: "deposit_unsubmitted", retryAfterSec: untilRefundSec(quote) };
-  }
-  if (!claimed && (await claimDeposit(quote, base.txHash)) !== "claimed") return undefined;
-  const refund = await refundExpired(base, quote, source);
-  return refund.status === "expired_unsubmitted" ? refund : { ...base, status: "not_cancellable", reason: "refunding" };
-}
-
-/**
- * A quoted swap from the hub: cancelled straight from the quote's intent once its tx logged that intent, before or
- * after its deadline, with or without a backend row, and confirmed by the intents contract's log of the cancel.
- * Claimed first, so this tx stays the quote's. `undefined` for a tx that created more than this intent, which track
- * reports on.
- */
-async function hubCancel(
-  base: SwapRef,
-  source: SwapSource,
-  quote: CachedQuote,
-  cancelTxHash?: string,
-): Promise<CancelResult | undefined> {
-  // As for a spoke's deposit: one already checked isn't read again.
-  if (quote.depositTxHash !== base.txHash) {
-    const swap = await checkSwapTx(base, source, quote, cancelTxHash);
-    if (swap !== "match") return swap;
-    if ((await claimDeposit(quote, base.txHash)) === "taken") {
-      throw usedByAnotherTx();
+  // Not mined, or not seen by its node yet: the next call looks again.
+  if (sent !== "ok") return kept;
+  // On the hub the cancel ran where the intent is; from a spoke the relay carries it there.
+  if (source.kind === "spoke") {
+    const data = source.adapter.commitsHash ? { address: record.intent.creator, payload } : undefined;
+    const relayed = await relaySpokeTx(record.intent.srcChain, hash, data).catch(error => {
+      throw afterSend(error, "swap");
+    });
+    if (!relayed) {
+      throw new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX relay didn't take the cancel.");
     }
   }
-  // A swap from the hub created its intent itself.
-  if (!cancelTxHash) return readyCancel(base, source, quote.intent, base.txHash, quote);
-  const receipt = await sentCancel(base, source, cancelTxHash, quote.srcAddress);
-  return "status" in receipt
-    ? receipt
-    : hubCancelled(base, source, quote.intent, base.txHash, receipt, cancelTxHash, quote);
+  return swapRecords.cancelTaken(kept);
 }
 
-/**
- * Whether the tx is the quote's swap, on chain: `match`; the answer for one never sent or holding no swap (an
- * approval, say); or `undefined` for one track reports on. Only an absence its node can vouch for, or a failed tx
- * with no deposit kept, is a swap never sent: no node drops a tx before its quote's deadline, and until then track
- * would submit it once it lands.
- */
-async function checkSwapTx(
-  base: SwapRef,
-  source: SwapSource,
-  quote: CachedQuote,
-  cancelTxHash?: string,
-): Promise<"match" | CancelResult | undefined> {
-  const receipt = await readSourceTx(source, base.txHash, quote.srcAddress);
-  // A cancel the call named is kept: the call with the right swap reads it instead of building another.
-  const notCancellable = (reason: "not_sent" | "not_this_swap"): CancelResult => ({
-    ...base,
-    ...(cancelTxHash && { cancelTxHash }),
-    status: "not_cancellable",
-    reason,
-  });
-  if (!receipt) {
-    return source.adapter.prunes && Date.now() >= deadlineMs(quote) ? undefined : notCancellable("not_sent");
-  }
-  if (receipt.failed) return swapsIn(source, receipt) > 0 ? undefined : notCancellable("not_sent");
-  if (receipt.kind === "spoke" && receipt.unreadable) return undefined;
-  const check = checkQuoteDeposit(source, receipt, quote);
-  if (check === "not_a_deposit") return notCancellable("not_this_swap");
-  return check === "match" ? "match" : undefined;
+/** Past the swap's send, a failure that would be retried is retried only while its wait lasts: then a person looks. */
+function bounded(record: SwapRecord, now: number): CancelState | undefined {
+  if (record.cancelTxHash) return cancelWaited(record, now) ? undefined : waitedFor(record, record.cancelTxHash, now);
+  return now >= followedUntil(record) ? { status: "not_cancellable", reason: "too_late" } : undefined;
 }
 
-/**
- * The cancel for the user's wallet, while the hub holds the intent: once it's filled or cancelled, one fails. From
- * the hub (the wallet router runs the call) and from a non-EVM spoke the SDK builds it, as its own clients do; from
- * an EVM spoke the backend does, and the build is checked before anyone signs it.
- */
-async function readyCancel(
-  base: SwapRef,
-  source: SwapSource,
-  intent: Intent,
-  createdIn: string,
-  quote?: CachedQuote,
-): Promise<CancelResult> {
-  const hash = intentHash(intent);
-  if (await intentClosed(hash, createdIn)) {
-    // Track then reports a quoted hub swap closed, not waiting for a refund.
-    if (quote && isHubSource(source)) await markHubOutcome(quote, "closed");
-    return { ...base, intentHash: hash, status: "not_cancellable", reason: "closed" };
+export async function cancelSwap(input: CancelInput): Promise<CancelResult> {
+  const { quoteId } = input;
+  const found = await swapRecord(quoteId);
+  if (!found) return { txHash: input.txHash.trim(), quoteId, status: "not_found" };
+  const source = sourceOf(found);
+  const txHash = sourceTxHash(source, input.txHash, "swap");
+  const named = input.cancelTxHash && sourceTxHash(source, input.cancelTxHash, "swap", "cancelTxHash");
+  // The swap's own transaction passes every check a cancel gets on a spoke: it too sent a message to the hub.
+  if (named === txHash) throw wrongCancel(source.chain.name, "swap_tx");
+  const base = { txHash, quoteId, chain: source.chain, intentHash: intentHash(found.intent) };
+  // Kept before anything is read that can fail: the wallet sent it, and a call without its hash must find it. The
+  // first one kept stands, unless a transaction moves it (`takeCancel`).
+  const record = named ? await swapRecords.cancelSent(found, named) : found;
+  const keptNow = named !== undefined && found.cancelTxHash === undefined && record.cancelTxHash === named;
+  try {
+    return { ...base, ...(await cancelState(record, source, txHash, named, keptNow)) };
+  } catch (error) {
+    const late = error instanceof ActionError && error.retryable ? bounded(record, Date.now()) : undefined;
+    if (late) return { ...base, ...late };
+    throw error;
   }
-  return { ...base, status: "ready", steps: [await source.adapter.cancelStep(source, intent)] };
 }
 
-/** A sent cancel as its chain proves it, or the answer while it hasn't run or if it failed. */
-async function sentCancel(
-  base: SwapRef,
-  source: SwapSource,
-  cancelTxHash: string,
-  sender?: string,
-): Promise<SourceTx | CancelResult> {
-  const receipt = await readSourceTx(source, cancelTxHash, sender);
-  if (receipt === null) {
-    return { ...base, status: "cancel_awaiting_confirmation", retryAfterSec: RETRY_AFTER_SEC, cancelTxHash };
-  }
-  // A failed cancel is a new one to send, whether or not its events could be read.
-  if (receipt.failed || (receipt.kind === "spoke" && receipt.unreadable?.failed)) {
-    return { ...base, status: "cancel_failed" };
-  }
-  return receipt;
-}
-
-/**
- * A cancel on the hub is confirmed by the intents contract's log of it, mined after `createdIn` (the hub tx that
- * created the intent); the quote remembers, as no row may.
- */
-async function hubCancelled(
-  base: SwapRef,
-  source: SwapSource,
-  intent: Intent,
-  createdIn: string,
-  receipt: SourceTx,
-  cancelTxHash: string,
-  quote?: CachedQuote,
-): Promise<CancelResult> {
-  const hash = intentHash(intent);
-  if (receipt.kind !== "hub" || !receipt.cancelled.some(logged => same(logged, hash))) {
-    return { ...base, status: "not_a_cancel_tx" };
-  }
-  // The hub deletes a cancelled intent, so the same one may be created again: an earlier cancel isn't this one's.
-  const created = await readSourceTx(source, createdIn);
-  if (!created) {
-    return { ...base, status: "cancel_awaiting_confirmation", retryAfterSec: RETRY_AFTER_SEC, cancelTxHash };
-  }
-  if (created.kind !== "hub" || !minedAfter(receipt, created)) return { ...base, status: "not_a_cancel_tx" };
-  if (quote) await markHubOutcome(quote, "cancelled");
-  return { ...base, status: "cancel_confirmed" };
-}
-
-type Mined = { blockNumber: bigint; txIndex: number };
-const minedAfter = (later: Mined, earlier: Mined) =>
-  later.blockNumber > earlier.blockNumber ||
-  (later.blockNumber === earlier.blockNumber && later.txIndex > earlier.txIndex);
-
-/** The caller mixed up two swaps: the quote's swap is another tx, offered when known (not after a race to claim it). */
-const usedByAnotherTx = (depositTxHash?: string) =>
-  depositTxHash
-    ? new ActionError("QUOTE_MISMATCH", "That quote was used by another transaction.", {
-        nextStep: `That quote's swap is another transaction (error.depositTxHash): ask the user whether it's the swap to cancel, and if so call again with it as txHash. If it isn't, ask for the quoteId of the swap they want cancelled and call again with it; if they don't have it, tell them to give the swap's transaction hash to ${SODAX_HELP_DESK}.`,
-        details: { field: "txHash", depositTxHash },
-        hint: { options: [{ label: "The swap this quote was used for", args: { txHash: depositTxHash } }] },
-      })
-    : new ActionError("QUOTE_MISMATCH", "That quote was used by another transaction.", {
-        nextStep:
-          "That quote's swap is another transaction: ask the user for its hash, and call again with it as txHash.",
-        details: { field: "txHash" },
-      });
-
-/**
- * Without a quote, the hub intent must be the tracked swap's: from this chain, and alone in that tx, either a
- * deposit by the intent's source address to its creator with the calls that create this very intent, or on the
- * hub the intents contract's log of it. The creator must be that address's hub wallet, so its cancel reaches it.
- * `unverified` for a tx whose events can't all be read.
- */
-async function depositsIntent(
-  source: SwapSource,
+async function cancelState(
+  found: SwapRecord,
+  source: Source,
   txHash: string,
-  intent: Intent,
-): Promise<"match" | "mismatch" | "unverified"> {
-  if (intent.srcChain !== intentChainId(source.chain.key)) return "mismatch";
-  // A deposit must carry the calls that create this intent; a hub swap is matched by the intent's hash alone.
-  const payload = isHubSource(source) ? "" : createIntentPayload(intent);
-  // The SDK takes the sender as its chain spells it; the intent holds it encoded.
-  const sender = decodeAddress(source.chain.key, intent.srcAddress);
-  if (payload === undefined || sender === undefined) return "mismatch";
-  const receipt = await readSourceTx(source, txHash, sender);
-  if (!receipt) {
-    const { name } = source.chain;
-    // The deposit reached the hub, so it's mined: an EVM node without its receipt is behind, while a public non-EVM
-    // node drops older txs for good, and calling again won't help.
-    if (!source.adapter.prunes) throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't read ${name} right now.`);
-    throw new ActionError("QUOTE_NOT_FOUND", `Without its quote, this server can't check this swap on ${name}.`, {
-      nextStep: `${name}'s node no longer has the swap's transaction. Call sodax_swap_cancel again with its quoteId if the user has it; if not, tell the user this server can't cancel it, that it is safe on the SODAX hub, and to give its transaction hash to ${SODAX_HELP_DESK}.`,
-      details: { field: "quoteId" },
-    });
-  }
-  // Events it can't read prove nothing either way: not an upstream mismatch.
-  if (receipt.kind === "spoke" && receipt.unreadable) return "unverified";
-  // As track checks a quote's: alone in its tx.
-  const swap = { intent, relayData: { address: intent.creator, payload } };
-  if (checkQuoteDeposit(source, receipt, swap) !== "match") return "mismatch";
-  const hubWallet = await userHubWallet(source.chain.key, sender).catch(() => {
-    throw new ActionError("UPSTREAM_UNAVAILABLE", "Couldn't look up the user's SODAX hub wallet.");
+  named: string | undefined,
+  keptNow: boolean,
+): Promise<CancelState> {
+  // Only a row shown to be this quote's swap says anything of it.
+  const row = await swapRow({ record: found, source, txHash }).catch(async error => {
+    // The hash names another swap, or none: a cancel kept with it in this call isn't this quote's either.
+    // The refusal says more than a drop that failed would, and a cancel kept that isn't this swap's is dropped once
+    // looked at (`takeCancel`).
+    const wrong = error instanceof ActionError && error.code === "INVALID_TX_HASH";
+    if (wrong && keptNow && named) await swapRecords.cancelDropped(found, named).catch(() => undefined);
+    throw error;
   });
-  return same(hubWallet, intent.creator) ? "match" : "mismatch";
-}
-
-/** The intent fields that differ; hex in any case is the same value. */
-function differingFields(quoted: Intent, hub: Intent): (keyof Intent)[] {
-  return (Object.keys(quoted) as (keyof Intent)[]).filter(field => !same(String(quoted[field]), String(hub[field])));
+  const now = Date.now();
+  // A cancel the wallet sent; the swap's own end comes first.
+  const sent = found.cancelTxHash;
+  if (sent) {
+    const end = ended(row);
+    if (end) return end.status === "cancelled" ? { ...end, cancelTxHash: sent } : end;
+    const record = found.cancelTakenAt === undefined ? await takeCancel(found, source, named) : found;
+    return waitedFor(record, record.cancelTxHash ?? sent, now);
+  }
+  // The swap's own end first. Past the time a swap is followed, a cancel taken now would outlive the quote it is kept
+  // on, whatever its row still waits for (not on the hub yet, say).
+  const why = whyNotCancellable(row);
+  const over = why === "solved" || why === "cancelled" || why === "refunding";
+  const reason = over ? why : now >= followedUntil(found) ? "too_late" : why;
+  if (reason) return { status: "not_cancellable", reason };
+  const step = await source.adapter.cancelStep(source, found.intent, buildCancel).catch(error => {
+    throw afterSend(error, "swap");
+  });
+  return { status: "ready", steps: [step] };
 }

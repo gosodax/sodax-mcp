@@ -37,7 +37,7 @@ const stellar = createRequire(createRequire(import.meta.url).resolve("@sodax/sdk
 
 /** A live `POST /v1/swaps/intents` response (2026-10-26, nothing signed). */
 function recorded(name: "built-intent-usdc-fee.json" | "built-intent-eth.json" | "built-intent-sonic.json") {
-  return JSON.parse(readFileSync(new URL(`./swap/__fixtures__/${name}`, import.meta.url), "utf8"));
+  return JSON.parse(readFileSync(new URL(`./shared/__fixtures__/${name}`, import.meta.url), "utf8"));
 }
 
 beforeAll(() => initSodax());

@@ -9,7 +9,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { chainDisplayName } from "../constants.js";
-import { parseSwapToolsEnabled } from "../services/profiles.js";
+import { isSource } from "../services/shared/resolver.js";
 import {
   clearCache,
   getAllChainsConfigs,
@@ -45,10 +45,10 @@ import {
   toChainKey,
 } from "../services/sodaxApi.js";
 import { clearSolverCache, getSolverCacheStats } from "../services/solver.js";
-import { isSwapSource } from "../services/swap/resolver.js";
-import { expireSwapCatalog, getSwapCatalog } from "../services/swap/tokens.js";
+import { expireSwapCatalog, getSwapCatalog } from "../services/swap/catalog.js";
 import { failedResult } from "../services/toolFailure.js";
 import { registerAppTool } from "../services/toolRegistry.js";
+import { readSwitch } from "../services/toolsets.js";
 import { ResponseFormat } from "../types.js";
 import { formatNotFound, formatResponse } from "./formatters.js";
 
@@ -65,10 +65,10 @@ const READ_ONLY: ToolAnnotations = {
 /** Whether this server's swap tools can start a swap from the chain: the quote's own check, live catalog included. */
 export async function swapSourceSupport(chainKey: string): Promise<string> {
   // The kill switch was read at boot, so a value it refused never reaches here.
-  if (!parseSwapToolsEnabled(process.env.SODAX_SWAP_TOOLS_ENABLED)) return "This server's swap tools are turned off.";
+  if (!readSwitch("swap", process.env)) return "This server's swap tools are turned off.";
   const catalog = await getSwapCatalog().catch(() => undefined);
   if (!catalog) return "This server couldn't check right now whether its swap tools can start a swap from it.";
-  return isSwapSource(catalog, chainKey)
+  return isSource(catalog, chainKey)
     ? "This server's swap tools (with a SODAX API key) can start a swap from it."
     : "This server's swap tools can't start a swap from it.";
 }

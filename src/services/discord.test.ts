@@ -12,7 +12,9 @@ const WEBHOOK = "https://discord.test/webhook";
 const originalWebhook = process.env.DISCORD_WEBHOOK_URL;
 
 function stubFetch(impl?: () => unknown) {
-  const spy = vi.fn(impl ?? (() => Promise.resolve({ ok: true, status: 204 })));
+  const spy = vi.fn<(url: string, init: RequestInit) => unknown>(
+    impl ?? (() => Promise.resolve({ ok: true, status: 204 })),
+  );
   vi.stubGlobal("fetch", spy);
   return spy;
 }

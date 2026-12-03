@@ -6,19 +6,20 @@
 
 import { HUB_CHAIN_KEY } from "@sodax/types";
 import { sameHex as same } from "../../constants.js";
+import { chainRead, sourceChainFor } from "../shared/chain.js";
+import { ActionError } from "../shared/errors.js";
+import { ask, pickOr } from "../shared/recovery.js";
+import { resolveChain, toChain, tokenLabel } from "../shared/resolver.js";
+import { type CatalogToken, type TokenCatalog, canUseAs, findToken } from "../shared/tokens.js";
+import { formatUnits } from "../shared/units.js";
 import { type ChainToken, bridgeLimit, bridgeableTokensTo } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
-import { ActionError } from "../swap/errors.js";
-import { resolveSwapChain, toChain, tokenLabel } from "../swap/resolver.js";
-import { chainRead, sourceChainFor } from "../swap/source.js";
-import { type SwapCatalog, type SwapsApiToken, canUseAs, findToken } from "../swap/tokens.js";
-import { formatUnits } from "../swap/units.js";
 import { getBridgeCatalog } from "./catalog.js";
 
 /** One side of a bridge, as the resolver returns it. */
 export interface BridgeSide {
   chain: ChainInfo;
-  token: SwapsApiToken;
+  token: CatalogToken;
 }
 
 export const chainToken = ({ chain, token }: BridgeSide): ChainToken => ({
@@ -27,16 +28,16 @@ export const chainToken = ({ chain, token }: BridgeSide): ChainToken => ({
 });
 
 /** What a token bridges to on another chain (the SDK's: those sharing its hub vault), as the catalog lists them. */
-function bridgeTargets(catalog: SwapCatalog, from: ChainToken, toChainKey: string): SwapsApiToken[] {
+function bridgeTargets(catalog: TokenCatalog, from: ChainToken, toChainKey: string): CatalogToken[] {
   return bridgeableTokensTo(from, toChainKey)
     .map(address => findToken(catalog, toChainKey, address))
-    .filter((token): token is SwapsApiToken => token !== undefined && canUseAs(token, "to"));
+    .filter((token): token is CatalogToken => token !== undefined && canUseAs(token, "to"));
 }
 
 function sameChain(chain: ChainInfo): ActionError {
   return new ActionError("BRIDGE_REJECTED", `A bridge moves a token to another chain, and both are ${chain.name}.`, {
-    nextStep: "Ask the user which other chain to bridge to.",
     details: { reason: "same_chain", field: "toChain" },
+    recovery: ask("toChain"),
   });
 }
 
@@ -44,24 +45,26 @@ function sameChain(chain: ChainInfo): ActionError {
  * Refuses a pair that can't be bridged, offering the tokens the source does bridge to on that chain. Each side is
  * already usable on its side (`resolveSide`).
  */
-export function checkBridgePair(catalog: SwapCatalog, from: BridgeSide, to: BridgeSide): void {
+export function checkBridgePair(catalog: TokenCatalog, from: BridgeSide, to: BridgeSide): void {
   if (from.chain.key === to.chain.key) throw sameChain(from.chain);
   const targets = bridgeTargets(catalog, chainToken(from), to.chain.key);
   if (targets.some(token => same(token.address, to.token.address))) return;
   const named = `${from.token.symbol} on ${from.chain.name}`;
   const labels = targets.map(token => tokenLabel(token, targets));
   throw new ActionError("BRIDGE_REJECTED", `${named} can't be bridged to ${to.token.symbol} on ${to.chain.name}.`, {
-    nextStep:
-      targets.length > 0
-        ? `${named} bridges only to ${labels.join(", ")} on ${to.chain.name}: ask the user which, or which other chain to bridge to.`
-        : `${named} can't be bridged to ${to.chain.name}: ask the user which other chain or token to bridge.`,
+    ...(targets.length > 0 && { explain: `${named} bridges only to ${labels.join(", ")} on ${to.chain.name}.` }),
     details: { reason: "not_bridgeable", field: "toToken" },
-    hint: {
-      options: targets.map((token, i) => ({
-        label: `${labels[i]} on ${to.chain.name}`,
-        args: { toChain: to.chain.key, toToken: token.address },
-      })),
-    },
+    // With nothing it bridges to there, another chain or token is the user's to name.
+    recovery:
+      targets.length > 0
+        ? pickOr(
+            "toToken",
+            targets.map((token, i) => ({
+              label: `${labels[i]} on ${to.chain.name}`,
+              args: { toChain: to.chain.key, toToken: token.address },
+            })),
+          )
+        : ask("toChain", "toToken"),
   });
 }
 
@@ -78,14 +81,15 @@ export async function checkBridgeLimit(amount: bigint, from: BridgeSide, to: Bri
   // A cap lowered below what's deposited leaves less than nothing: no room either.
   if (most <= 0n) {
     throw new ActionError("BRIDGE_REJECTED", `${symbol} can't be bridged ${route} right now.`, {
-      nextStep: `Tell the user ${symbol} can't be bridged ${route} right now; ask whether to try later, or another token or chain.`,
+      explain: "A later try, or another token or chain, may bridge.",
       details: { reason: "no_capacity" },
     });
   }
   const maxAmount = formatUnits(most, decimals);
   throw new ActionError("BRIDGE_REJECTED", `At most ${maxAmount} ${symbol} can be bridged ${route} right now.`, {
-    nextStep: `Ask the user whether to bridge ${maxAmount} ${symbol} or less instead.`,
+    explain: `${maxAmount} ${symbol} or less can.`,
     details: { reason: "above_limit", field: "amount", maxAmount },
+    recovery: ask("amount"),
   });
 }
 
@@ -113,7 +117,7 @@ export interface BridgeDestinations {
 export function listBridgePairs(fromChain: string, toChain: string): BridgePairs {
   const catalog = getBridgeCatalog();
   const from = sourceChain(catalog, fromChain);
-  const to = resolveSwapChain(catalog, toChain, false, "toChain");
+  const to = resolveChain(catalog, toChain, false, "toChain");
   if (from.key === to.key) throw sameChain(from);
   return { status: "ok", from, to, pairs: pairsBetween(catalog, from.key, to.key) };
 }
@@ -139,13 +143,13 @@ export function listBridgeDestinations(fromChain: string): BridgeDestinations {
   return { status: "ok", from, destinations };
 }
 
-function sourceChain(catalog: SwapCatalog, query: string): ChainInfo {
-  const chain = resolveSwapChain(catalog, query, true, "fromChain");
+function sourceChain(catalog: TokenCatalog, query: string): ChainInfo {
+  const chain = resolveChain(catalog, query, true, "fromChain");
   sourceChainFor(catalog, chain);
   return chain;
 }
 
-function pairsBetween(catalog: SwapCatalog, fromKey: string, toKey: string): BridgePair[] {
+function pairsBetween(catalog: TokenCatalog, fromKey: string, toKey: string): BridgePair[] {
   return (catalog.tokens[fromKey] ?? [])
     .filter(token => canUseAs(token, "from"))
     .flatMap(sent =>

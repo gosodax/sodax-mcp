@@ -1,7 +1,7 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { type MockInstance, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SODAX_BRIDGE_BASE_URL } from "../../constants.js";
+import { ActionError } from "../shared/errors.js";
 import { initSodax } from "../sodax.js";
-import { ActionError } from "../swap/errors.js";
 import {
   type BridgeRequest,
   buildBridge,
@@ -33,7 +33,7 @@ const request: BridgeRequest = {
 const evmTx = (data: string) => ({ from: USER, to: USDC_ARB, value: "0", data });
 const relayData = { address: HUB_WALLET, payload: "0xdeadbeef" };
 
-let fetchSpy: ReturnType<typeof vi.spyOn<typeof globalThis, "fetch">>;
+let fetchSpy: MockInstance<typeof fetch>;
 
 /** Answers the next call with `body` as JSON. */
 function answer(body: unknown, init: ResponseInit = { status: 200 }): void {
@@ -195,7 +195,9 @@ describe("failures", () => {
     const error = await failure(buildBridge(request));
     expect(error.code).toBe("API_KEY_REQUIRED");
     expect(error.details).toEqual({ reason: "missing_bridge_scope" });
-    expect(error.nextStep).toContain("https://portal.sodax.com");
+    expect(error.explain).toContain("https://portal.sodax.com");
+    // The user reconnects with a new key; it is never asked for as a tool input.
+    expect(error.recovery).toMatchObject({ kind: "user_acts", after: "resume" });
   });
 
   it("waits out Retry-After on a 429", async () => {
@@ -210,9 +212,12 @@ describe("failures", () => {
     const error = await failure(buildBridge(request));
     expect(error.code).toBe("BRIDGE_REJECTED");
     expect(error.details).toEqual({ reason: "wallet_cannot_build" });
-    expect(error.hint).toEqual({
-      balance: { chain: "0xa4b1.arbitrum", address: USER, token: USDC_ARB, for: "bridge" },
+    expect(error.recovery).toEqual({
+      kind: "call",
+      target: { tool: "balance", args: { chain: "0xa4b1.arbitrum", address: USER, token: USDC_ARB, for: "bridge" } },
     });
+    // The wrapper keeps the refusal as it was: only the way on is the balance read.
+    expect(error.retryable).toBe(false);
   });
 
   it("is unavailable when the service can't be reached", async () => {
@@ -223,7 +228,7 @@ describe("failures", () => {
   it("never passes upstream text to the agent", async () => {
     answer({ message: "secret upstream detail", code: "VALIDATION_FAILED" }, { status: 400 });
     const error = await failure(buildBridge(request));
-    expect(JSON.stringify({ message: error.message, nextStep: error.nextStep, details: error.details })).not.toContain(
+    expect(JSON.stringify({ message: error.message, explain: error.explain, details: error.details })).not.toContain(
       "secret upstream detail",
     );
   });

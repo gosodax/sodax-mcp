@@ -1,6 +1,7 @@
 import { EvmHubProvider } from "@sodax/sdk";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getBridge } from "../services/bridge/store.js";
+import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bridgeRecords } from "../services/bridge/records.js";
+import { clearBalanceCache } from "../services/shared/balance.js";
 import {
   approveCalldata,
   bridgeLimit,
@@ -9,7 +10,6 @@ import {
   swapContractFor,
   walletBalance,
 } from "../services/sodax.js";
-import { clearBalanceCache } from "../services/swap/balance.js";
 import { bridgeClient, mcpClient } from "./__fixtures__/swapClient.js";
 
 // The hub reads are scripted; the builds, rebuilds and checks run on the real SDK.
@@ -28,12 +28,12 @@ await initSodax();
 
 const USER = "0x1234567890123456789012345678901234567890";
 const ICON_USER = `hx${"1".repeat(40)}`;
-const HUB_WALLET = `0x${"c".repeat(40)}`;
+const HUB_WALLET = `0x${"c".repeat(40)}` as const;
 const ARB_USDC = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
 const BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const ARB_TO_BASE = { fromChain: "arbitrum", fromToken: "USDC", toChain: "base", toToken: "USDC", amount: "5" };
 
-let fetchSpy: ReturnType<typeof vi.spyOn<typeof globalThis, "fetch">>;
+let fetchSpy: MockInstance<typeof fetch>;
 
 beforeEach(() => {
   clearBalanceCache();
@@ -95,7 +95,7 @@ type ToolResult = Record<string, unknown> & {
   nextAction: Record<string, unknown>;
   error: Record<string, unknown> & { code: string; message: string };
   bridgeId: string;
-  steps: { kind: string; approves?: { spender: string } }[];
+  steps: { kind: string; approves?: { spender: string }; tx: { data: string } }[];
 };
 
 describe("the bridge profile", () => {
@@ -140,8 +140,8 @@ describe("sodax_bridge_prepare", () => {
       (swapContractFor("0xa4b1.arbitrum") as string).toLowerCase(),
     );
     expect(out.nextAction).toMatchObject({
-      type: "confirm",
-      summary: {
+      type: "wallet_send",
+      confirm: {
         kind: "bridge",
         bridgeId: out.bridgeId,
         send: { amount: "5", symbol: "USDC", chain: "0xa4b1.arbitrum" },
@@ -149,20 +149,10 @@ describe("sodax_bridge_prepare", () => {
         recipient: USER,
         approve: { amount: "5", symbol: "USDC" },
       },
-      next: {
-        type: "execute",
-        chain: "0xa4b1.arbitrum",
-        stepsAt: "steps",
-        batchAt: "batch",
-        waitFor: "receipt_success",
-        afterSend: {
-          type: "call_tool",
-          tool: "sodax_bridge_submit_and_track",
-          args: { bridgeId: out.bridgeId, chain: "0xa4b1.arbitrum" },
-          on: "broadcast",
-          needs: ["txHash"],
-        },
-      },
+      chain: "0xa4b1.arbitrum",
+      stepsAt: "steps",
+      batchAt: "batch",
+      afterSend: { tool: "sodax_bridge_submit_and_track", args: { bridgeId: out.bridgeId }, needs: "txHash" },
     });
     // A wallet that batches sends the approve and the bridge as one atomic wallet_sendCalls.
     expect(out.batch).toEqual({
@@ -170,13 +160,19 @@ describe("sodax_bridge_prepare", () => {
       method: "wallet_sendCalls",
       params: [{ version: "2.0.0", chainId: "0xa4b1", from: USER, atomicRequired: true }],
     });
-    expect(out.nextStep).toContain("wallet_sendCalls with the batch's params");
-    // Kept for track: the relay data checked, and what the recipient gets.
-    expect(await getBridge(out.bridgeId)).toMatchObject({ delivered: 5_000_000n, relayData: { address: HUB_WALLET } });
+    expect(out.nextStep).toContain("or the batch if the wallet batches (sodax://next-action says how)");
+    expect(out.nextStep.length).toBeLessThan(900);
+    // Kept for track: the chains, the sender and the relay data checked.
+    expect(await bridgeRecords.get(out.bridgeId)).toMatchObject({
+      srcChainKey: "0xa4b1.arbitrum",
+      dstChainKey: "0x2105.base",
+      srcAddress: USER,
+      relayData: { address: HUB_WALLET },
+    });
     // No partner fee is a fee of 0, said as such; the bridge step names the hub wallet it goes through.
     expect(out).toMatchObject({
       partnerFee: { amount: "0", symbol: "USDC" },
-      nextAction: { summary: { partnerFee: { amount: "0", symbol: "USDC" } } },
+      nextAction: { confirm: { partnerFee: { amount: "0", symbol: "USDC" } } },
       steps: [{ kind: "approve" }, { kind: "bridge", bridges: { hubWallet: HUB_WALLET, checkedAgainst: "sdk" } }],
     });
   });
@@ -190,7 +186,8 @@ describe("sodax_bridge_prepare", () => {
     expect(out).toMatchObject({ status: "ready", balance: { token: "1.5", native: "0" } });
     expect(out).toMatchObject({
       warnings: ["balance_short", "no_gas"],
-      nextAction: { summary: { warnings: ["balance_short", "no_gas"] } },
+      // The recipient defaults to the sender's own address on Base.
+      nextAction: { confirm: { warnings: ["balance_short", "no_gas", "own_address_other_chain"] } },
     });
     expect(out.nextStep).toContain("less than the 5 to send, so the bridge would fail");
     expect(out.nextStep).toContain("no ETH on Arbitrum for gas");
@@ -207,25 +204,34 @@ describe("sodax_bridge_prepare", () => {
     expect(out.nextStep).toContain("couldn't be read");
   });
 
-  it("offers no batch without an approve, nor from Sonic, where track checks the deposit as the tx itself", async () => {
+  it("offers no batch without an approve, nor from Sonic", async () => {
     bridgeApi();
     const approved = await call("sodax_bridge_prepare", { ...ARB_TO_BASE, fromAddress: USER });
     expect(approved.out.steps.map(step => step.kind)).toEqual(["bridge"]);
     expect(approved.out.batch).toBeUndefined();
-    expect(approved.out.nextAction).not.toHaveProperty("next.batchAt");
+    expect(approved.out.nextAction).not.toHaveProperty("batchAt");
     bridgeApi({ allowance: false });
     const fromSonic = await call("sodax_bridge_prepare", { ...ARB_TO_BASE, fromChain: "sonic", fromAddress: USER });
     expect(fromSonic.isError).toBeFalsy();
     expect(fromSonic.out.steps.map(step => step.kind)).toEqual(["approve", "bridge"]);
     expect(fromSonic.out.batch).toBeUndefined();
-    expect(fromSonic.out.nextStep).not.toContain("wallet_sendCalls");
+    expect(fromSonic.out.nextStep).not.toContain("the batch if the wallet batches");
+    // From Sonic the deposit's calldata is kept: nothing in its logs tells this build's transaction from another's.
+    expect(await bridgeRecords.get(fromSonic.out.bridgeId)).toMatchObject({
+      depositCalldata: fromSonic.out.steps[1].tx.data,
+    });
+    expect(await bridgeRecords.get(approved.out.bridgeId)).not.toHaveProperty("depositCalldata");
   });
 
   it("asks for the sender's wallet before building anything", async () => {
     const { isError, out } = await call("sodax_bridge_prepare", { ...ARB_TO_BASE, toToken: "USDC" });
     expect(isError).toBe(true);
     expect(out.error).toMatchObject({ code: "INVALID_ADDRESS", missing: ["fromAddress"] });
-    expect(out.nextAction).toMatchObject({ type: "provide", fields: [{ name: "fromAddress" }] });
+    // The same prepare, with the caller's own arguments, once the user gives the address.
+    expect(out.nextAction).toMatchObject({
+      type: "ask_user",
+      answer: { fields: [{ name: "fromAddress" }], call: { tool: "sodax_bridge_prepare", args: ARB_TO_BASE } },
+    });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -233,9 +239,17 @@ describe("sodax_bridge_prepare", () => {
     const { out } = await call("sodax_bridge_prepare", { ...ARB_TO_BASE, toToken: "native", fromAddress: USER });
     expect(out.error).toMatchObject({ code: "BRIDGE_REJECTED", reason: "not_bridgeable" });
     expect(out.nextAction).toMatchObject({
-      type: "choose",
-      field: "toToken",
-      options: [{ label: "USDC on Base", args: { toChain: "0x2105.base", toToken: BASE_USDC } }],
+      type: "ask_user",
+      options: [
+        {
+          label: "USDC on Base",
+          // The same prepare with the option's token: every argument, none to carry over.
+          call: {
+            tool: "sodax_bridge_prepare",
+            args: { ...ARB_TO_BASE, fromAddress: USER, toChain: "0x2105.base", toToken: BASE_USDC },
+          },
+        },
+      ],
     });
   });
 
@@ -243,7 +257,15 @@ describe("sodax_bridge_prepare", () => {
     vi.mocked(bridgeLimit).mockResolvedValue({ amount: 4_000_000n, decimals: 6, type: "WITHDRAWAL_LIMIT" });
     const { out } = await call("sodax_bridge_prepare", { ...ARB_TO_BASE, fromAddress: USER });
     expect(out.error).toMatchObject({ code: "BRIDGE_REJECTED", reason: "above_limit", maxAmount: "4" });
-    expect(out.nextAction).toMatchObject({ type: "provide", fields: [{ name: "amount" }] });
+    const { amount: _asked, ...rest } = ARB_TO_BASE;
+    expect(out.nextAction).toMatchObject({
+      type: "ask_user",
+      answer: {
+        fields: [{ name: "amount" }],
+        call: { tool: "sodax_bridge_prepare", args: { ...rest, fromAddress: USER } },
+      },
+    });
+    expect(out.nextAction).not.toHaveProperty("answer.call.args.amount");
   });
 
   it("names the chains a bridge can start from, worded for a bridge", async () => {
@@ -281,32 +303,28 @@ describe("sodax_bridge_prepare", () => {
 });
 
 describe("sodax_bridge_tokens", () => {
-  it("lists each token that bridges, with the token it arrives as, once, reading nothing", async () => {
+  it("lists each token that bridges, with the token it arrives as, reading nothing", async () => {
     const { out } = await call("sodax_bridge_tokens", { fromChain: "arbitrum", toChain: "base" });
     expect(out.status).toBe("ok");
-    // The pairs go out once, as the options.
-    expect(out).not.toHaveProperty("pairs");
-    const labels = (out.nextAction.options as { label: string }[]).map(option => option.label);
+    const pairs = out.pairs as { from: { symbol: string; address: string }; to: { symbol: string; address: string } }[];
     // tBTC is withdraw-only on Arbitrum: it arrives there, it doesn't leave.
-    expect(labels.filter(label => label.startsWith("tBTC "))).toEqual([]);
+    expect(pairs.filter(pair => pair.from.symbol === "tBTC")).toEqual([]);
+    expect(pairs).toContainEqual({
+      from: { symbol: "USDC", address: ARB_USDC },
+      to: { symbol: "USDC", address: BASE_USDC },
+    });
     expect(out).toMatchObject({
       terminal: false,
+      // Several pairs bridge: the user names one of them and the amount, for a preview on these chains.
       nextAction: {
-        type: "choose",
-        field: "pair",
-        options: expect.arrayContaining([
-          {
-            label: "USDC to USDC",
-            args: { fromChain: "0xa4b1.arbitrum", fromToken: ARB_USDC, toChain: "0x2105.base", toToken: BASE_USDC },
-          },
-        ]),
-        next: {
-          type: "provide",
-          fields: [{ name: "amount" }],
-          next: { type: "call_tool", tool: "sodax_bridge_preview", sameArgs: true },
+        type: "ask_user",
+        answer: {
+          fields: [{ name: "fromToken" }, { name: "toToken" }, { name: "amount" }],
+          call: { tool: "sodax_bridge_preview", args: { fromChain: "0xa4b1.arbitrum", toChain: "0x2105.base" } },
         },
       },
     });
+    expect(out.nextStep).toContain("USDC to USDC");
     expect(out.nextStep).toContain("sodax_bridge_preview");
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(bridgeLimit).not.toHaveBeenCalled();
@@ -323,12 +341,13 @@ describe("sodax_bridge_tokens", () => {
     expect(out).toMatchObject({
       terminal: false,
       nextAction: {
-        type: "choose",
-        field: "toChain",
+        type: "ask_user",
         options: expect.arrayContaining([
-          { label: "Base", args: { fromChain: "0xa4b1.arbitrum", toChain: "0x2105.base" } },
+          {
+            label: "Base",
+            call: { tool: "sodax_bridge_tokens", args: { fromChain: "0xa4b1.arbitrum", toChain: "0x2105.base" } },
+          },
         ]),
-        next: { type: "call_tool", tool: "sodax_bridge_tokens", sameArgs: true },
       },
     });
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -355,14 +374,28 @@ describe("sodax_bridge_preview", () => {
       partnerFee: { amount: "0", symbol: "USDC" },
       terminal: false,
       nextAction: {
-        type: "provide",
-        fields: [{ name: "fromAddress" }],
-        next: { type: "call_tool", tool: "sodax_bridge_prepare", sameArgs: true },
+        type: "ask_user",
+        answer: {
+          fields: [{ name: "fromAddress" }],
+          // The catalog's own keys and addresses, never the caller's spelling.
+          call: {
+            tool: "sodax_bridge_prepare",
+            args: {
+              fromChain: "0xa4b1.arbitrum",
+              fromToken: ARB_USDC,
+              toChain: "0x2105.base",
+              toToken: BASE_USDC,
+              amount: "5",
+            },
+          },
+        },
       },
     });
     expect(out.nextStep).toContain("The bridge charges no fee of its own; the wallet pays the gas on Arbitrum in ETH");
     // What preparing needs, said before anything is prepared: this server can't see the client's wallet tools.
     expect(out.nextStep).toContain("Preparing needs a wallet tool that can send transactions on Arbitrum");
+    // A connection that takes no partner fee learns here that it could.
+    expect(out.nextStep).toContain("This connection takes no partner fee");
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 

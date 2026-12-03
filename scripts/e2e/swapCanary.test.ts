@@ -5,7 +5,7 @@ import { spokeChainConfig } from "@sodax/types";
 import { type Hex, encodeFunctionData, erc20Abi } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EvmStep } from "../../src/services/swap/sources/types.js";
+import type { EvmStep } from "../../src/services/shared/sources/types.js";
 import { minimumTooLow, sendSteps, stepMismatch, track, wallets } from "./swapCanary.js";
 
 // A throwaway key: every RPC call below goes to the fake in `fakeRpc`, nothing leaves the process.
@@ -288,8 +288,8 @@ describe("track", () => {
       .fn()
       .mockRejectedValueOnce(new McpError(ErrorCode.RequestTimeout, "Request timed out https://rpc.example/key"))
       .mockRejectedValueOnce(new StreamableHTTPError(429, "Too many requests from 10.0.0.1"))
-      .mockResolvedValueOnce(reply({ status: "queued", retryAfterSec: 5 }))
-      .mockResolvedValueOnce(reply({ status: "solved" }));
+      .mockResolvedValueOnce(reply({ status: "pending", reason: "queued", retryAfterSec: 5 }))
+      .mockResolvedValueOnce(reply({ status: "delivered", arrival: "final_hop" }));
     const tracked = track(ENV, quote(60_000), "0xabc", call);
     await settle(tracked);
     await expect(tracked).resolves.toBeUndefined();
@@ -311,7 +311,7 @@ describe("track", () => {
     // The deadline is 5 minutes past the expiry: 20 s from now.
     const tracked = track(ENV, quote(20_000 - 5 * 60_000), "0xabc", call);
     const elapsed = await settle(tracked);
-    await expect(tracked).rejects.toThrow("not solved by 5 minutes past the quote's expiry");
+    await expect(tracked).rejects.toThrow("not delivered by 5 minutes past the quote's expiry");
     expect(elapsed).toBeLessThanOrEqual(21_000);
     expect(call).toHaveBeenCalledTimes(1);
   });

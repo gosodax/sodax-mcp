@@ -1,25 +1,19 @@
 /**
- * Shared setup for the track and cancel tests: a cached quote for the recorded Arbitrum deposit,
- * receipts built around it, and a stubbed Swaps API that records its calls. Not built.
+ * Shared setup for the swap tool tests: a kept quote for the recorded Arbitrum deposit, and a stubbed Swaps API that
+ * records its calls. Not built.
  */
 
 import { vi } from "vitest";
 import { SODAX_SWAPS_BASE_URL } from "../../constants.js";
-import { callerKeyHash } from "../../services/requestContext.js";
-import type { EvmReceipt } from "../../services/sodax.js";
-import { catalogFetch } from "../../services/swap/__fixtures__/catalog.js";
-import {
-  CREATOR,
-  DEPOSIT_RELAY_DATA,
-  DEPOSIT_TX,
-  USER,
-  messageReceipt,
-} from "../../services/swap/__fixtures__/deposit.js";
-import { type CachedQuote, claimDeposit, getCachedQuote, putQuote } from "../../services/swap/quoteCache.js";
+import { catalogFetch } from "../../services/shared/__fixtures__/catalog.js";
+import { CREATOR, DEPOSIT_TX, USER } from "../../services/shared/__fixtures__/deposit.js";
+import type { StoredRecord } from "../../services/shared/recordStore.js";
+import { type SwapRecord, swapRecords } from "../../services/swap/records.js";
+import { SWAP_KEEP_MS, deadlineMs } from "../../services/swap/status.js";
 
 export const NOW = Date.parse("2026-10-26T12:00:00Z");
 export const DEADLINE = String(NOW / 1000 + 15 * 60);
-export { CONNECTION, CREATOR, DEPOSIT_RECEIPT, USER } from "../../services/swap/__fixtures__/deposit.js";
+export { CREATOR, USER } from "../../services/shared/__fixtures__/deposit.js";
 export const ARBITRUM = "0xa4b1.arbitrum";
 export const TX = DEPOSIT_TX;
 
@@ -40,51 +34,25 @@ export const INTENT = {
   data: "0x",
 };
 
-/** A quote for the recorded deposit, made by the current caller unless `keyHash` says otherwise. */
-export function cacheQuote(overrides: Partial<CachedQuote> = {}): Promise<CachedQuote> {
-  // A quote's intent names its sender and deadline, as quote checks it does.
-  const sender = !overrides.intent &&
-    (overrides.srcAddress || overrides.deadline) && {
-      intent: {
-        ...INTENT,
-        ...(overrides.srcAddress && { srcAddress: overrides.srcAddress }),
-        ...(overrides.deadline && { deadline: overrides.deadline }),
-      },
-    };
-  return putQuote({
+/** A quote kept for the current caller, for as long as prepare keeps one. */
+export function cacheQuote(overrides: Partial<Omit<SwapRecord, keyof StoredRecord>> = {}): Promise<SwapRecord> {
+  const entry = {
     srcChainKey: ARBITRUM,
     dstChainKey: "sonic",
     srcAddress: USER,
-    dstAddress: USER,
-    inputToken: "0x0000000000000000000000000000000000000000",
-    outputToken: "0x29219dd400f2Bf60E5a23d13Be72B486D4038894",
-    inputAmount: 5000000n,
-    minOutputAmount: 4941968n,
-    deadline: DEADLINE,
     intent: INTENT,
-    relayData: DEPOSIT_RELAY_DATA,
-    keyHash: callerKeyHash(),
+    relayData: { address: CREATOR, payload: "0x" },
     minimumReceived: { amount: "4.941968", symbol: "USDC", chainName: "Sonic" },
     ...overrides,
-    ...sender,
-  });
+  };
+  return swapRecords.put(entry, deadlineMs(entry) + SWAP_KEEP_MS);
 }
 
 /** The current caller's quote, as track and cancel read it. */
-export async function cachedQuote(quoteId: string): Promise<CachedQuote> {
-  const quote = await getCachedQuote(quoteId, callerKeyHash());
+export async function cachedQuote(quoteId: string): Promise<SwapRecord> {
+  const quote = await swapRecords.get(quoteId);
   if (!quote || quote === "key_mismatch") throw new Error(`no quote ${quoteId} for this caller`);
   return quote;
-}
-
-/** Claims a quote for `txHash`, as track does once it checked the deposit. */
-export async function claimQuote(quoteId: string, txHash: string) {
-  return claimDeposit(await cachedQuote(quoteId), txHash);
-}
-
-/** A receipt with one `connection` Message from the user to their hub wallet (a cancel). */
-export function cancelReceipt(payload: string, from = USER): EvmReceipt {
-  return messageReceipt({ srcAddress: from, dstAddress: CREATOR, payload });
 }
 
 export interface Backend {
@@ -95,8 +63,9 @@ export interface Backend {
   status?: () => Response;
   submit?: () => Response;
   relay?: () => Response | Promise<Response>;
-  hubIntent?: Record<string, unknown>;
   cancelTx?: Record<string, unknown>;
+  /** Answers any other Swaps API route: without it, one is an error. */
+  other?: (path: string, body?: Record<string, unknown>) => Response | Promise<Response>;
 }
 
 /** Serves the catalog and the Swaps API routes track and cancel use; records each Swaps API call. */
@@ -124,7 +93,7 @@ export function stubBackend(backend: Backend = {}) {
     if (path === "/intents/submit")
       return backend.relay?.() ?? Response.json({ result: { success: true, message: "" } });
     if (path === "/intents/cancel") return Response.json({ tx: backend.cancelTx });
-    if (path.startsWith("/intents/0x")) return Response.json(backend.hubIntent ?? INTENT);
+    if (backend.other) return backend.other(path, body);
     throw new Error(`unexpected Swaps API call ${path}`);
   });
   return calls;
