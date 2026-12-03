@@ -125,6 +125,11 @@ describe("trackBridge", () => {
         "a hash that isn't one",
         { success: true, data: [{ dst_chain_id: 30, status: "executed", dst_tx_hash: "a b" }] } as never,
       ],
+      [
+        "an executed packet without a hash",
+        { success: true, data: [{ dst_chain_id: 30, status: "executed" }] } as never,
+      ],
+      ["packets that aren't a list", { success: true, data: null } as never],
     ])("is asked again for three minutes on %s, then left to the user", async (_name, answer) => {
       const { id } = await prepare();
       vi.mocked(getRelayTransactionPackets).mockResolvedValue(answer);

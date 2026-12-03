@@ -80,10 +80,11 @@ async function arrival(record: BridgeRecord, state: FollowState, now: number): P
   const packets = await bounded({ label: "relay packets", timeoutMs: PACKET_READ_MS }, () =>
     getRelayTransactionPackets(params),
   ).catch(() => undefined);
-  const delivered = packets?.success
-    ? packets.data.find(packet => String(packet.dst_chain_id) === dstChainId && packet.status === "executed")
-    : undefined;
-  if (delivered && TX_HASH.test(delivered.dst_tx_hash)) {
+  const delivered =
+    packets?.success && Array.isArray(packets.data)
+      ? packets.data.find(packet => String(packet.dst_chain_id) === dstChainId && packet.status === "executed")
+      : undefined;
+  if (typeof delivered?.dst_tx_hash === "string" && TX_HASH.test(delivered.dst_tx_hash)) {
     return { ...state, arrival: "confirmed", dstTxHash: delivered.dst_tx_hash };
   }
   const since = hubRanSince.get<number>(record.id) ?? now;
