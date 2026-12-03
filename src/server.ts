@@ -9,8 +9,11 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { BRIDGE_HELP, SWAP_HELP } from "./constants.js";
 import { withAnalytics } from "./services/analytics.js";
+import { bridgeRecords } from "./services/bridge/records.js";
 import type { ToolSelection, Toolsets } from "./services/profiles.js";
-import { KEYED_TOOLSETS, TOOLSET_NAMES, type ToolsetName } from "./services/toolsets.js";
+import type { Records, StoredRecord } from "./services/shared/recordStore.js";
+import { swapRecords } from "./services/swap/records.js";
+import { KEYED_TOOLSETS, type KeyedToolset, TOOLSET_NAMES, type ToolsetName } from "./services/toolsets.js";
 import { registerBridgeTools } from "./tools/bridge.js";
 import { registerDocsProxyTools } from "./tools/docsProxy.js";
 import { NEXT_ACTION_JSON_SCHEMA, NEXT_ACTION_SCHEMA_URI, NEXT_ACTION_URI } from "./tools/nextActionSchema.js";
@@ -113,6 +116,23 @@ const PARTNER_FEE_HINT = [
 ].join(" ");
 
 type Registrar = (server: McpServer) => void;
+
+/** A keyed toolset's records, kept for its track and cancel calls, and what the server's outside calls them. */
+export interface ToolsetStore {
+  records: Pick<Records<StoredRecord>, "use" | "kind" | "kept" | "keptNow" | "lostOnRestart" | "close">;
+  /** Its Redis keys' name and layout version: `sodax-mcp:<keys>:<SODAX_ENV>:…`. */
+  keys: string;
+  /** Its field in `/health`. */
+  health: string;
+  /** Its fields' prefix in the logs and the heartbeat. */
+  log: string;
+}
+
+/** Each keyed toolset's record store. */
+export const STORES: Record<KeyedToolset, ToolsetStore> = {
+  swap: { records: swapRecords, keys: "swaps:v2", health: "swapQuotes", log: "swap_quotes" },
+  bridge: { records: bridgeRecords, keys: "bridges:v2", health: "bridges", log: "bridges" },
+};
 
 /**
  * What each toolset is made of: its static tools in registration order, its block of the instructions, and
