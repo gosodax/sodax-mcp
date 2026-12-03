@@ -240,14 +240,16 @@ describe("trackSwap", () => {
     expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
   });
 
-  it("follows the row when the chain can't be read to tie the transaction to the quote", async () => {
+  it("says nothing of a row that doesn't name its intent until the chain ties the transaction to the quote", async () => {
     const { id } = await prepare();
     vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "solved", result: { dstIntentTxHash: HUB_TX } });
     vi.mocked(checkSent).mockRejectedValue(new ActionError("CHAIN_UNAVAILABLE", "rpc"));
-    expect(await track(id)).toMatchObject({ status: "delivered" });
-    // A transaction shown to be another's still refuses it.
+    await expect(track(id)).rejects.toMatchObject({ code: "CHAIN_UNAVAILABLE", retryable: true });
+    // A transaction shown to be another's refuses it.
     vi.mocked(checkSent).mockResolvedValue("other");
     await expect(track(id)).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { reason: "other" } });
+    vi.mocked(checkSent).mockResolvedValue("ok");
+    expect(await track(id)).toMatchObject({ status: "delivered" });
   });
 
   it("hands a swap still waiting half an hour past its deadline to a person", async () => {

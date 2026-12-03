@@ -439,15 +439,14 @@ export function blockNumber(chainKey: string): Promise<bigint> {
   });
 }
 
-/** Whether an EVM spoke's node knows the tx at all, mined or pending. */
-export function isTxKnown(chainKey: string, txHash: string): Promise<boolean> {
-  return bounded({ label: "tx known", chainKey, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+/** A tx's calldata on an EVM chain, mined or pending, or `null` when its node doesn't know it. Fails as a bare error. */
+export function getEvmTxInput(chainKey: string, txHash: string): Promise<string | null> {
+  return bounded({ label: "tx", chainKey, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
     const client = sdk().sodax.spoke.evm.getPublicClient(chainKey as EvmSpokeOnlyChainKey);
     try {
-      await client.getTransaction({ hash: txHash as `0x${string}` });
-      return true;
+      return (await client.getTransaction({ hash: txHash as `0x${string}` })).input;
     } catch (error) {
-      if (isNotFound(error)) return false;
+      if (isNotFound(error)) return null;
       throw error;
     }
   });

@@ -7,7 +7,7 @@
 import { logger } from "../logger.js";
 import { sourceTxHash } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
-import { type Followed, type Sent, afterSend, follow, followWaiting, once } from "../shared/follow.js";
+import { type Followed, type Sent, afterSend, follow, followWaiting, once, ownRow } from "../shared/follow.js";
 import { toChain } from "../shared/resolver.js";
 import type { Source } from "../shared/sources/types.js";
 import { type FollowState, RETRY_AFTER_SEC, executedOnSend } from "../shared/states.js";
@@ -98,6 +98,9 @@ async function arrival(record: SwapRecord, state: FollowState, now: number): Pro
   }
   return now < followedUntil(record) ? { ...state, retryAfterSec: RETRY_AFTER_SEC } : state;
 }
+
+/** The swap service's row for a swap's transaction, once it is shown to be the quote's (`ownRow`). */
+export const swapRow = (sent: Sent<SwapRecord>): Promise<SubmitTxStatus | null> => ownRow(SWAP, sent);
 
 /** `trackSwap`, repeated every few seconds while the swap waits. */
 export const trackSwapWaiting = (input: TrackInput): Promise<TrackResult> => followWaiting(() => trackSwap(input));

@@ -15,8 +15,9 @@ import { RETRY_AFTER_SEC } from "../shared/states.js";
 import { cancelPayload, intentHash } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { type SwapRecord, sourceOf, swapRecord, swapRecords } from "./records.js";
-import { type NotCancellable, cancelWaited, followedUntil, rowIsOf, whyNotCancellable } from "./status.js";
-import { type SubmitTxStatus, buildCancel, getSubmitTxStatus, relaySpokeTx } from "./swapsApi.js";
+import { type NotCancellable, cancelWaited, followedUntil, whyNotCancellable } from "./status.js";
+import { type SubmitTxStatus, buildCancel, relaySpokeTx } from "./swapsApi.js";
+import { swapRow } from "./track.js";
 
 export type CancelState =
   /** No quote for that id here: it expired, or this server restarted. */
@@ -54,14 +55,6 @@ function wrongCancel(chain: string, reason: "reverted" | "no_log" | "swap_tx"): 
         recovery: ask("cancelTxHash"),
       });
 }
-
-/** A row the swap service followed for another intent: this quote's swap is another transaction. */
-const otherSwap = (chain: string) =>
-  new ActionError("INVALID_TX_HASH", `That transaction on ${chain} is another swap's, not this quoteId's.`, {
-    explain: "Either the hash or the quoteId is of another swap: the swap to cancel is named by both.",
-    details: { field: "txHash", reason: "other" },
-    recovery: ask("txHash", "quoteId"),
-  });
 
 /** The swap's own end, whatever cancel was sent: filled, cancelled, or being refunded. */
 function ended(row: SubmitTxStatus | null): CancelState | undefined {
@@ -168,15 +161,15 @@ async function cancelState(
   named: string | undefined,
   keptNow: boolean,
 ): Promise<CancelState> {
-  // Past the swap's send, a key refusal is retried: only this key can use the quote.
-  const row = await getSubmitTxStatus(txHash, source.chain.key).catch(error => {
-    throw afterSend(error, "swap");
+  // Only a row shown to be this quote's swap says anything of it.
+  const row = await swapRow({ record: found, source, txHash }).catch(async error => {
+    // The hash names another swap, or none: a cancel kept with it in this call isn't this quote's either.
+    // The refusal says more than a drop that failed would, and a cancel kept that isn't this swap's is dropped once
+    // looked at (`takeCancel`).
+    const wrong = error instanceof ActionError && error.code === "INVALID_TX_HASH";
+    if (wrong && keptNow && named) await swapRecords.cancelDropped(found, named).catch(() => undefined);
+    throw error;
   });
-  if (row && rowIsOf(found, row) === false) {
-    // The swap named is another quote's: a cancel kept with it in this call isn't this quote's either.
-    if (keptNow && named) await swapRecords.cancelDropped(found, named);
-    throw otherSwap(source.chain.name);
-  }
   const now = Date.now();
   // A cancel the wallet sent; the swap's own end comes first.
   const sent = found.cancelTxHash;

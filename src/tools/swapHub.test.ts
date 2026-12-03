@@ -1,7 +1,7 @@
 import { spokeChainConfig } from "@sodax/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../services/logger.js";
-import { initSodax } from "../services/sodax.js";
+import { initSodax, intentHash } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
 import { clearSwapCatalogCache } from "../services/swap/catalog.js";
 import { swapRecords } from "../services/swap/records.js";
@@ -38,7 +38,8 @@ afterEach(() => {
 
 describe("a swap from Sonic, the hub", () => {
   describe("cancelled", () => {
-    const row = { status: "failed", result: { dstIntentTxHash: SONIC_TX } };
+    // Posted to the solver, so the row names the intent it followed: the transaction is this quote's swap.
+    const row = { status: "failed", result: { dstIntentTxHash: SONIC_TX, intent_hash: intentHash(HUB_INTENT) } };
 
     it("through the user's wallet router on Sonic, with no value", async () => {
       stubBackend({ row });

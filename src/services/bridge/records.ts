@@ -8,6 +8,8 @@ export interface BridgeRecord extends StoredRecord {
   dstChainKey: string;
   srcAddress: string;
   relayData: BuiltBridge["relayData"];
+  /** From Sonic, the deposit's calldata: its logs carry nothing of the build, so the transaction itself must. */
+  depositCalldata?: string;
 }
 
 export const bridgeRecords = new Records<BridgeRecord>("bridge");

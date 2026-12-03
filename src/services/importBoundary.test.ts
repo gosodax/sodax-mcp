@@ -36,6 +36,19 @@ describe("module boundaries", () => {
     expect(sources("shared").flatMap(file => reaches(file, "bridge"))).toEqual([]);
   });
 
+  // A row is keyed on its transaction alone: what it says is a record's only once `ownRow` (follow.ts) shows the
+  // transaction is that record's. So the backend's status reads are made in a product's `Followed` and nowhere else.
+  it("reads a sent transaction's row only through follow.ts", () => {
+    const readers = /\b(getSubmitTxStatus|getBridgeTxStatus)\b/;
+    const users = sources("..").filter(file => readers.test(readFileSync(join(SERVICES, file), "utf8")));
+    expect(users.sort()).toEqual([
+      "../services/bridge/bridgeApi.ts",
+      "../services/bridge/track.ts",
+      "../services/swap/swapsApi.ts",
+      "../services/swap/track.ts",
+    ]);
+  });
+
   // The EVM adapter builds a swap's approve and cancel with the Swaps API calls the swap module passes it.
   it("shared code runs nothing of the swap module", () => {
     expect(sources("shared").flatMap(file => reaches(file, "swap", true))).toEqual([]);
