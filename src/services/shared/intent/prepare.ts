@@ -117,7 +117,9 @@ export async function priceIntent(flow: IntentFlow, args: PriceArgs): Promise<Pr
   ]);
   const slippageBps = args.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
   const minOutput = minimumOf(quoted, slippageBps);
-  if ((prepare ? minOutput : quoted) === 0n) throw suggestAmount(zeroOutput(!!prepare), from, amount, usd, verb);
+  if ((prepare ? minOutput : quoted) === 0n) {
+    throw suggestAmount(zeroOutput(!!prepare), from, amount, usd, verb, args.held);
+  }
   const fee = partnerFee ? (amount * BigInt(partnerFee.bps)) / 10_000n : 0n;
   // The solver's amount passes through the API unchecked. The oracle was just read, so no added wait.
   const usdOut = await usdValue(to.hubAsset, formatUnits(quoted, to.decimals));

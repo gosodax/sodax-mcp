@@ -6,11 +6,12 @@ import { VAULTS } from "../services/leverage/vaults.js";
 import { setFallbackRequestContext } from "../services/requestContext.js";
 import { catalogFetch } from "../services/shared/__fixtures__/catalog.js";
 import { clearSwapCatalogCache } from "../services/shared/intent/catalog.js";
-import { decodeSendMessage } from "../services/shared/sourceTx.js";
+import { HUB_RELAY_ID, decodeSendMessage } from "../services/shared/sourceTx.js";
 import type { EvmStep } from "../services/shared/sources/types.js";
 import { clearUsdBackoff } from "../services/shared/usd.js";
 import { type IntentJson, blockNumber, buildMessage, hubBalances } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
+import { getSolverOracle } from "../services/solver.js";
 import { mcpClient } from "./__fixtures__/swapClient.js";
 
 vi.mock("../services/sodax.js", async importOriginal => {
@@ -316,6 +317,25 @@ describe("a vault withdraw", () => {
     holding(SHARES);
     const out = await call("sodax_leverage_quote", { action: "withdraw", ...WITHDRAW, amount: "max" });
     expect(out).toMatchObject({ status: "price", from: { amount: "2" }, to: { expectedAmount: "4.9" } });
+  });
+
+  it("ends when every share held quotes to nothing and is worth less than the usual least", async () => {
+    // At $0.005 a share, the 2 held are worth $0.01: a suggested $1.5 would be more than held, and "max" quotes 0 again.
+    vi.mocked(getSolverOracle).mockResolvedValue([
+      {
+        address: VAULT.address,
+        chainId: String(HUB_RELAY_ID),
+        symbol: VAULT.name,
+        priceUsd: 0.005,
+        decimals: 18,
+        updatedAt: NOW,
+      },
+    ]);
+    stubLeverage({ quotedAmount: "0" });
+    holding(SHARES);
+    const out = await call("sodax_leverage_quote", { action: "withdraw", ...WITHDRAW, amount: "max" });
+    expect(out.error).toMatchObject({ code: "AMOUNT_TOO_LOW", held: "2" });
+    expect(out.error?.suggestedAmount).toBeUndefined();
   });
 
   it("prepares one message to the hub wallet that carries the checked intent", async () => {
