@@ -1,5 +1,5 @@
 /**
- * The contract's proof: every decision the swap and bridge tools can return keeps it. Each is one flat action whose
+ * The contract's proof: every decision the swap, bridge and leverage tools can return keeps it. Each is one flat action whose
  * calls the named tool accepts as written (checked against its real input schema, with only the values the action
  * says to add filled in), terminal exactly when it's done, and never a second send after the first.
  */
@@ -11,6 +11,16 @@ import { type Recovery, ask, pickOr } from "../services/shared/recovery.js";
 import type { Resolution } from "../services/shared/resolver.js";
 import type { CatalogToken } from "../services/shared/tokens.js";
 import { READY as BRIDGE_READY, DESTINATIONS, NON_EVM_READY, PAIRS, PREVIEW } from "./__fixtures__/bridgeResults.js";
+import {
+  LEVERAGE_CANCELS,
+  LEVERAGE_PRICES,
+  LEVERAGE_READY,
+  POSITIONS,
+  VAULT_FACTS,
+  deliveredDeposit,
+  trackedDeposit,
+  trackedWithdraw,
+} from "./__fixtures__/leverageResults.js";
 import {
   AFTER_SEND_TOOLS,
   TOOL_ARGS,
@@ -24,6 +34,7 @@ import { decideError } from "./__fixtures__/toolInputs.js";
 import { CANCEL_RESULTS, STATES, trackedBridge, trackedSwap } from "./__fixtures__/trackResults.js";
 import { destinationsDecision, pairsDecision, prepareDecision, previewDecision } from "./decisions/bridge.js";
 import { balanceDecision, resolveDecision } from "./decisions/common.js";
+import * as leverage from "./decisions/leverage.js";
 import { cancelDecision, quoteDecision } from "./decisions/swap.js";
 import { ACTION_TOOL_NAMES, type ActionToolName, type Decision } from "./nextAction.js";
 import { nextActionSchema } from "./nextActionSchema.js";
@@ -89,6 +100,20 @@ const RESULTS: Case[] = [
   },
   { name: "bridge prepare", decision: prepareDecision(BRIDGE_READY), sends: true },
   { name: "bridge prepare, non-EVM", decision: prepareDecision(NON_EVM_READY), sends: true },
+  { name: "leverage vaults", decision: leverage.vaultsDecision(VAULT_FACTS) },
+  ...Object.entries(POSITIONS).map(([name, positions]) => ({
+    name: `leverage position, ${name}`,
+    decision: leverage.positionDecision(positions),
+  })),
+  ...Object.entries(LEVERAGE_PRICES).map(([name, quote]) => ({
+    name: `leverage quote, ${name}`,
+    decision: leverage.quoteDecision(quote),
+  })),
+  ...Object.entries(LEVERAGE_READY).map(([name, quote]) => ({
+    name: `leverage ${name} prepare`,
+    decision: leverage.quoteDecision(quote),
+    sends: true,
+  })),
 ];
 
 const TRACKED: Case[] = [
@@ -106,6 +131,29 @@ const TRACKED: Case[] = [
     name: `cancel ${result.status}${"reason" in result ? ` ${result.reason}` : ""}`,
     decision: cancelDecision(result),
     from: "sodax_swap_cancel" as const,
+    sends: result.status === "ready",
+  })),
+  ...STATES.flatMap(state => [
+    {
+      name: `leverage deposit track ${JSON.stringify(state)}`,
+      decision: trackedDeposit(state),
+      from: "sodax_leverage_submit_and_track" as const,
+    },
+    {
+      name: `leverage withdraw track ${JSON.stringify(state)}`,
+      decision: trackedWithdraw(state),
+      from: "sodax_leverage_submit_and_track" as const,
+    },
+  ]),
+  {
+    name: "leverage deposit delivered, shares read",
+    decision: deliveredDeposit(),
+    from: "sodax_leverage_submit_and_track",
+  },
+  ...LEVERAGE_CANCELS.map(result => ({
+    name: `leverage cancel ${result.status}${"reason" in result ? ` ${result.reason}` : ""}`,
+    decision: leverage.cancelDecision(result),
+    from: "sodax_leverage_cancel" as const,
     sends: result.status === "ready",
   })),
 ];

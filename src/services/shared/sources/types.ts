@@ -4,8 +4,8 @@
  */
 
 import type { ChainInfo } from "../../sodaxApi.js";
-import type { Approval, BuiltIntent, Intent, IntentRequest } from "../../swap/swapsApi.js";
 import type { EvmTx } from "../evmTx.js";
+import type { Approval, BuiltIntent, Intent, IntentRequest } from "../intent/types.js";
 
 /**
  * The non-EVM families a swap can start from. Not Bitcoin (its swaps go through a Bound trading wallet), Stacks
@@ -54,9 +54,16 @@ export interface Allowance {
   amount: string;
 }
 
+/** Why the user's wallet messages their own hub wallet: a vault withdraw, or a cancel. */
+export const MESSAGE_KINDS = ["withdraw", "cancel"] as const;
+export type MessageKind = (typeof MESSAGE_KINDS)[number];
+
+/** What a step does, past any approval: a swap, a vault deposit, a bridge, or a message to the user's hub wallet. */
+export type StepKind = "swap" | "deposit" | "bridge" | MessageKind;
+
 /** A step an EVM wallet sends. */
 export interface EvmStep {
-  kind: "reset_approve" | "approve" | "swap" | "bridge";
+  kind: "reset_approve" | "approve" | StepKind;
   chainId: number;
   tx: StepTx;
   /** On an approve or a reset. */
@@ -65,7 +72,7 @@ export interface EvmStep {
 
 /** A non-EVM step: the SDK's unsigned raw tx for the family's wallets, as JSON (`jsonSafe`). */
 export interface NonEvmStep {
-  kind: "swap" | "cancel" | "bridge";
+  kind: StepKind;
   chainKey: string;
   chainType: NonEvmSourceType;
   tx: unknown;
@@ -73,8 +80,19 @@ export interface NonEvmStep {
 
 export type Step = EvmStep | NonEvmStep;
 
-/** What the user's wallet sends to cancel: an EVM tx, or a non-EVM spoke's raw tx. */
-export type CancelStep = { kind: "cancel"; chainId: number; tx: StepTx } | NonEvmStep;
+/** A message from the user's wallet to their hub wallet (`SourceAdapter.message`). */
+export type MessageStep<K extends MessageKind = MessageKind> = Step & { kind: K };
+
+/** What the user's wallet sends to cancel. */
+export type CancelStep = MessageStep<"cancel">;
+
+/** A message to send: from `sender` to their own hub wallet, which runs `payload` (its calls) there. */
+export interface HubMessage<K extends MessageKind = MessageKind> {
+  kind: K;
+  sender: string;
+  hubWallet: string;
+  payload: string;
+}
 
 /**
  * EIP-5792 `wallet_sendCalls`, for wallets that batch: it replaces the steps it lists. Its `calls` are
@@ -89,16 +107,23 @@ export interface Batch {
 /** The Swaps API's cancel for a spoke's intent, which the swap module passes in: shared code calls none of it. */
 export type BuildCancel = (srcChainKey: string, intent: Intent) => Promise<EvmTx>;
 
-/** A swap whose intent the quote checked, for its source to build the steps of. */
+/** What a source builds the steps from: the token sent, from whom and where; the destination only names a log. */
+export type SentToken = Pick<IntentRequest, "srcChainKey" | "srcAddress" | "inputToken" | "inputAmount"> & {
+  dstChainKey?: string;
+};
+
+/** A swap or a vault deposit whose intent the quote checked, for its source to build the steps of. */
 export interface SwapToBuild {
-  request: IntentRequest;
+  /** What the step that sends the token does: a swap, or a vault deposit. */
+  kind: "swap" | "deposit";
+  request: SentToken;
   built: BuiltIntent;
   /** The token's allowance (or trustline room) already covers the amount. */
   approved: boolean;
   symbol: string;
   decimals: number;
-  /** The Swaps API's approval for the amount, which the swap module passes in: shared code calls none of it. */
-  buildApprove(request: IntentRequest): Promise<Approval>;
+  /** The product API's approval for the amount, which the product passes in: shared code calls none of it. */
+  buildApprove(): Promise<Approval>;
 }
 
 /**
@@ -120,6 +145,12 @@ export interface SourceAdapter {
   prepareSwap(source: Source, swap: SwapToBuild): Promise<{ steps: Step[]; batch?: Batch }>;
   /** The cancel step for the hub's intent, checked before anyone signs it. */
   cancelStep(source: Source, intent: Intent, buildCancel: BuildCancel): Promise<CancelStep>;
+  /**
+   * The SDK's build of a message to the user's hub wallet, checked before anyone signs it: from the sender, carrying
+   * exactly the payload to that hub wallet (from the hub, through the sender's wallet router), moving no value. Given
+   * `expected`, an API's own build of the same message, the family checks the two agree as far as it can.
+   */
+  message<K extends MessageKind>(source: Source, message: HubMessage<K>, expected?: unknown): Promise<MessageStep<K>>;
   /**
    * A non-EVM family's bridge deposit as its wallet signs it, from the raw tx the SDK built: checked as a swap's
    * (`callsPinned`, against `expected`, the Bridge API's own build's target), then readied (`finish`).

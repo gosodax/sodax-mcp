@@ -9,6 +9,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { chainDisplayName } from "../constants.js";
+import { expireSwapCatalog, getSwapCatalog } from "../services/shared/intent/catalog.js";
 import { isSource } from "../services/shared/resolver.js";
 import {
   clearCache,
@@ -45,7 +46,6 @@ import {
   toChainKey,
 } from "../services/sodaxApi.js";
 import { clearSolverCache, getSolverCacheStats } from "../services/solver.js";
-import { expireSwapCatalog, getSwapCatalog } from "../services/swap/catalog.js";
 import { failedResult } from "../services/toolFailure.js";
 import { registerAppTool } from "../services/toolRegistry.js";
 import { readSwitch } from "../services/toolsets.js";

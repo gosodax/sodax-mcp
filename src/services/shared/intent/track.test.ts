@@ -1,34 +1,37 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runWithRequestContext } from "../requestContext.js";
-import { clearAlerts } from "../shared/alerts.js";
-import { ActionError } from "../shared/errors.js";
-import { clearSubmitMemo } from "../shared/follow.js";
-import { MemoryRecordBackend } from "../shared/recordStore.js";
-import { checkSent } from "../shared/sentTx.js";
-import { intentHash } from "../sodax.js";
-import { initSodax } from "../sodax.js";
-import { type SwapRecord, swapRecords } from "./records.js";
-import { SWAP_GRACE_MS, SWAP_KEEP_MS } from "./status.js";
-import { type BuiltIntent, getSolvedPacket, getSubmitTxStatus, relaySpokeTx, submitTx } from "./swapsApi.js";
-import { trackSwap } from "./track.js";
+import { SODAX_SWAPS_BASE_URL } from "../../../constants.js";
+import { runWithRequestContext } from "../../requestContext.js";
+import { intentChainId, intentHash } from "../../sodax.js";
+import { initSodax } from "../../sodax.js";
+import { SWAP, swapRecords } from "../../swap/flow.js";
+import { clearAlerts } from "../alerts.js";
+import { ActionError } from "../errors.js";
+import { clearSubmitMemo } from "../follow.js";
+import { MemoryRecordBackend } from "../recordStore.js";
+import { checkSent } from "../sentTx.js";
+import { getSolvedPacket, getSubmitTxStatus, relaySpokeTx, submitTx } from "./api.js";
+import type { IntentRecord } from "./records.js";
+import { INTENT_GRACE_MS, INTENT_KEEP_MS } from "./state.js";
+import { trackIntent } from "./track.js";
+import type { BuiltIntent } from "./types.js";
 
-vi.mock("./swapsApi.js", async importOriginal => ({
-  ...(await importOriginal<typeof import("./swapsApi.js")>()),
+vi.mock("./api.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("./api.js")>()),
   getSubmitTxStatus: vi.fn(),
   submitTx: vi.fn(),
   relaySpokeTx: vi.fn(),
   getSolvedPacket: vi.fn(),
 }));
-vi.mock("../shared/sentTx.js", async importOriginal => ({
-  ...(await importOriginal<typeof import("../shared/sentTx.js")>()),
+vi.mock("../sentTx.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../sentTx.js")>()),
   checkSent: vi.fn(),
 }));
 
 await initSodax();
 
 const recorded = (name: string): BuiltIntent =>
-  JSON.parse(readFileSync(new URL(`../shared/__fixtures__/${name}`, import.meta.url), "utf8"));
+  JSON.parse(readFileSync(new URL(`../__fixtures__/${name}`, import.meta.url), "utf8"));
 // Arbitrum to Base, and Sonic to Base.
 const FROM_SPOKE = recorded("built-intent-eth.json");
 const FROM_HUB = recorded("built-intent-sonic.json");
@@ -41,7 +44,7 @@ const BASE_RELAY_ID = "30";
 const MINIMUM = { amount: "1", symbol: "USDC", chainName: "Base" };
 
 const asKey = <T>(apiKey: string, fn: () => T) => runWithRequestContext({ apiKey }, fn);
-const prepare = (built = FROM_SPOKE, over: Partial<SwapRecord> = {}) =>
+const prepare = (built = FROM_SPOKE, over: Partial<IntentRecord> = {}) =>
   asKey("sodax_a", () =>
     swapRecords.put(
       {
@@ -53,10 +56,11 @@ const prepare = (built = FROM_SPOKE, over: Partial<SwapRecord> = {}) =>
         minimumReceived: MINIMUM,
         ...over,
       },
-      Number(built.intent.deadline) * 1000 + SWAP_KEEP_MS,
+      Number(built.intent.deadline) * 1000 + INTENT_KEEP_MS,
     ),
   );
-const track = (quoteId: string, txHash = TX, apiKey = "sodax_a") => asKey(apiKey, () => trackSwap({ txHash, quoteId }));
+const track = (quoteId: string, txHash = TX, apiKey = "sodax_a") =>
+  asKey(apiKey, () => trackIntent(SWAP, { txHash, quoteId }));
 const refused = (reason = "rejected") => new ActionError("SWAP_REJECTED", "refused", { details: { reason } });
 
 beforeEach(() => {
@@ -73,14 +77,14 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-describe("trackSwap", () => {
+describe("trackIntent", () => {
   it("submits the transaction with the intent and relay payload kept at prepare", async () => {
     const { id } = await prepare();
     const result = await track(id, TX.toUpperCase().replace("0X", "0x"));
     expect(result).toMatchObject({ status: "pending", reason: "submitted", txHash: TX, quoteId: id });
     expect(result.chain?.key).toBe("0xa4b1.arbitrum");
     expect(result.minimumReceived).toEqual(MINIMUM);
-    expect(submitTx).toHaveBeenCalledExactlyOnceWith({
+    expect(submitTx).toHaveBeenCalledExactlyOnceWith(SODAX_SWAPS_BASE_URL, {
       txHash: TX,
       srcChainKey: "0xa4b1.arbitrum",
       walletAddress: FROM_SPOKE.intent.srcAddress,
@@ -93,7 +97,7 @@ describe("trackSwap", () => {
     const { id } = await prepare();
     vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "posted_execution", result: { dstIntentTxHash: HUB_TX } });
     expect(await track(id)).toMatchObject({ status: "in_progress", stage: "posted_execution", hubTxHash: HUB_TX });
-    expect(getSubmitTxStatus).toHaveBeenCalledWith(TX, "0xa4b1.arbitrum");
+    expect(getSubmitTxStatus).toHaveBeenCalledWith(SODAX_SWAPS_BASE_URL, TX, "0xa4b1.arbitrum");
     expect(submitTx).not.toHaveBeenCalled();
     // The row doesn't say whose it is yet: the deposit's own message does, by the quote's relay payload.
     expect(checkSent).toHaveBeenCalledExactlyOnceWith(expect.anything(), TX, "swap", FROM_SPOKE.relayData.payload);
@@ -142,14 +146,25 @@ describe("trackSwap", () => {
       const { id } = await prepare();
       expect(await track(id)).toMatchObject({ status: "failed", funds: "returning" });
       expect(submitTx).toHaveBeenCalledTimes(1);
-      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(FROM_SPOKE.intent.srcChain, TX, undefined);
+      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(
+        SODAX_SWAPS_BASE_URL,
+        FROM_SPOKE.intent.srcChain,
+        TX,
+        undefined,
+      );
     });
 
     it("sends the relay data with a deposit whose chain commits only its hash", async () => {
       const { id } = await prepare(FROM_SPOKE, { srcChainKey: "solana" });
       const signature = "5".repeat(88);
       expect(await track(id, signature)).toMatchObject({ status: "failed", funds: "returning" });
-      expect(relaySpokeTx).toHaveBeenCalledWith(FROM_SPOKE.intent.srcChain, signature, FROM_SPOKE.relayData);
+      // Under the relay id of the chain the wallet signed on, which a real swap's intent names too.
+      expect(relaySpokeTx).toHaveBeenCalledWith(
+        SODAX_SWAPS_BASE_URL,
+        intentChainId("solana"),
+        signature,
+        FROM_SPOKE.relayData,
+      );
     });
 
     it("hands it to a person when the relay doesn't take it, and tries again on the next call", async () => {
@@ -191,7 +206,7 @@ describe("trackSwap", () => {
       const { id } = await prepare();
       vi.mocked(getSolvedPacket).mockResolvedValue({ status: "executed", dstChainId: 30, dstTxHash: "0xdd" });
       expect(await track(id)).toMatchObject({ status: "delivered", arrival: "confirmed", dstTxHash: "0xdd" });
-      expect(getSolvedPacket).toHaveBeenCalledWith(FILL);
+      expect(getSolvedPacket).toHaveBeenCalledWith(SODAX_SWAPS_BASE_URL, FILL);
       expect(BASE_RELAY_ID).toBe("30");
     });
 
@@ -222,7 +237,7 @@ describe("trackSwap", () => {
 
     it("stops asking once the swap is no longer followed, and without a fill hash", async () => {
       const { id } = await prepare();
-      vi.setSystemTime(DEADLINE + SWAP_GRACE_MS - 1);
+      vi.setSystemTime(DEADLINE + INTENT_GRACE_MS - 1);
       expect(await track(id)).toMatchObject({ arrival: "final_hop", retryAfterSec: 15 });
       const late = await prepare(FROM_SPOKE);
       vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "solved", result: { dstIntentTxHash: HUB_TX } });
@@ -236,7 +251,7 @@ describe("trackSwap", () => {
     const { id } = await prepare();
     vi.mocked(getSubmitTxStatus).mockRejectedValue(new ActionError("UPSTREAM_UNAVAILABLE", "504"));
     await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
-    vi.setSystemTime(DEADLINE + SWAP_GRACE_MS);
+    vi.setSystemTime(DEADLINE + INTENT_GRACE_MS);
     expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
   });
 
@@ -255,9 +270,9 @@ describe("trackSwap", () => {
   it("hands a swap still waiting half an hour past its deadline to a person", async () => {
     const { id } = await prepare();
     vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "relaying" });
-    vi.setSystemTime(DEADLINE + SWAP_GRACE_MS - 1);
+    vi.setSystemTime(DEADLINE + INTENT_GRACE_MS - 1);
     expect(await track(id)).toMatchObject({ status: "in_progress" });
-    vi.setSystemTime(DEADLINE + SWAP_GRACE_MS);
+    vi.setSystemTime(DEADLINE + INTENT_GRACE_MS);
     expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: false });
   });
 
@@ -276,12 +291,12 @@ describe("trackSwap", () => {
 
   it("waits out a cancel sent late in the grace, rather than call the swap stalled", async () => {
     const kept = await prepare();
-    vi.setSystemTime(DEADLINE + SWAP_GRACE_MS - 2 * 60_000);
+    vi.setSystemTime(DEADLINE + INTENT_GRACE_MS - 2 * 60_000);
     await asKey("sodax_a", () => swapRecords.cancelSent(kept, `0x${"c".repeat(64)}`));
     vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "failed", result: { dstIntentTxHash: HUB_TX } });
-    vi.setSystemTime(DEADLINE + SWAP_GRACE_MS + 60_000);
+    vi.setSystemTime(DEADLINE + INTENT_GRACE_MS + 60_000);
     expect(await track(kept.id)).toMatchObject({ status: "in_progress", stage: "cancelling" });
-    vi.setSystemTime(DEADLINE + SWAP_GRACE_MS + 9 * 60_000);
+    vi.setSystemTime(DEADLINE + INTENT_GRACE_MS + 9 * 60_000);
     expect(await track(kept.id)).toMatchObject({ status: "needs_support", reason: "cancel_unconfirmed" });
   });
 

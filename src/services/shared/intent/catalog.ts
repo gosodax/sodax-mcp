@@ -1,12 +1,15 @@
-/** The swap tokens and chains as the Swaps API lists them now, cached: what a swap can start from and end at. */
+/**
+ * The swap tokens and chains as the Swaps API lists them now, cached: what an intent (a swap, or a vault deposit or
+ * withdraw) can start from and end at.
+ */
 
-import { CACHE_DURATION_MS } from "../../constants.js";
-import { logger } from "../logger.js";
-import { getRequestContext, runWithRequestContext, withoutCredentials } from "../requestContext.js";
-import { ActionError } from "../shared/errors.js";
-import { type TokenCatalog, parseCatalog } from "../shared/tokens.js";
-import { getAllChainsConfigs } from "../sodaxApi.js";
-import { getSwapTokens } from "./swapsApi.js";
+import { CACHE_DURATION_MS, SODAX_SWAPS_BASE_URL } from "../../../constants.js";
+import { logger } from "../../logger.js";
+import { getRequestContext, runWithRequestContext, withoutCredentials } from "../../requestContext.js";
+import { getAllChainsConfigs } from "../../sodaxApi.js";
+import { ActionError } from "../errors.js";
+import { type TokenCatalog, parseCatalog } from "../tokens.js";
+import { send } from "./api.js";
 
 // Token lists change rarely, so a catalog this old is still served while a refresh runs.
 const STALE_LIMIT_MS = 30 * 60 * 1000;
@@ -89,7 +92,11 @@ export function clearSwapCatalogCache(): void {
 
 async function loadCatalog(): Promise<TokenCatalog> {
   try {
-    const [rawTokens, rawConfigs] = await Promise.all([getSwapTokens(), getAllChainsConfigs()]);
+    // The token list, unchecked: parseCatalog checks it.
+    const [rawTokens, rawConfigs] = await Promise.all([
+      send(SODAX_SWAPS_BASE_URL, "/tokens", undefined),
+      getAllChainsConfigs(),
+    ]);
     const catalog = parseCatalog(rawTokens, rawConfigs);
     const chains = Object.values(catalog.tokens);
     if (!chains.some(tokens => tokens.length > 0)) logger.error("The swap token list has no usable tokens");

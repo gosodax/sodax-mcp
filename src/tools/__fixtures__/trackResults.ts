@@ -1,7 +1,7 @@
 /** Every state a tracked swap or bridge, and a cancel, can answer with, for decisions to be tested on. */
 
+import type { CancelResult } from "../../services/shared/intent/cancel.js";
 import type { FollowState, NeedsSupport } from "../../services/shared/states.js";
-import type { CancelResult } from "../../services/swap/cancel.js";
 import { trackDecision as bridgeTrackDecision } from "../decisions/bridge.js";
 import { trackDecision } from "../decisions/swap.js";
 

@@ -9,7 +9,7 @@ import { parseApiKey, setFallbackRequestContext } from "../services/requestConte
 import type { EvmStep } from "../services/shared/sources/types.js";
 import { formatUnits } from "../services/shared/units.js";
 import { getAllChainsConfigs } from "../services/sodaxApi.js";
-import { swapRecords } from "../services/swap/records.js";
+import { swapRecords } from "../services/swap/flow.js";
 import { type QuoteOut, callQuote } from "./__fixtures__/swapClient.js";
 
 const SOLANA_SENDER = "7pDfGNrY3Be2yYW496rYzLQHVJzMDUyTWK2eguhZkPAx";

@@ -9,6 +9,7 @@
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { z } from "zod";
 import { BRIDGE_WARNINGS } from "../services/bridge/prepare.js";
+import { INTENT_OPERATIONS } from "../services/shared/intent/records.js";
 import { ACTION_TOOL_NAMES, type ConfirmSummary, type NextAction, OUTCOMES, QUOTE_WARNINGS } from "./nextAction.js";
 
 /** Where the server serves the contract, and this schema. */
@@ -19,21 +20,29 @@ const amount = z.object({ amount: z.string(), symbol: z.string(), chain: z.strin
 const fee = z.object({ amount: z.string(), symbol: z.string() }).passthrough();
 const approve = z.object({ spender: z.string(), amount: z.string(), symbol: z.string() }).passthrough();
 
+// A swap's confirm, which a vault deposit's or withdraw's shares.
+const swapConfirm = {
+  quoteId: z.string(),
+  expiresAt: z.string(),
+  send: amount,
+  receiveAtLeast: amount,
+  expected: fee,
+  recipient: z.string(),
+  partnerFee: fee.optional(),
+  usdValue: z.string().nullable(),
+  usdOut: z.string().nullable(),
+  approve: approve.optional(),
+  warnings: z.array(z.enum(QUOTE_WARNINGS)),
+};
+
 const summaryUnion = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("swap"), ...swapConfirm }).passthrough(),
   z
     .object({
-      kind: z.literal("swap"),
-      quoteId: z.string(),
-      expiresAt: z.string(),
-      send: amount,
-      receiveAtLeast: amount,
-      expected: fee,
-      recipient: z.string(),
-      partnerFee: fee.optional(),
-      usdValue: z.string().nullable(),
-      usdOut: z.string().nullable(),
-      approve: approve.optional(),
-      warnings: z.array(z.enum(QUOTE_WARNINGS)),
+      kind: z.literal("leverage"),
+      operation: z.enum(INTENT_OPERATIONS),
+      vault: z.string().describe("The vault's name."),
+      ...swapConfirm,
     })
     .passthrough(),
   z

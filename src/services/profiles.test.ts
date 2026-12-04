@@ -9,8 +9,8 @@ import {
   selectToolsets,
 } from "./profiles.js";
 
-const on = { switches: { swap: true, bridge: false } };
-const off = { switches: { swap: false, bridge: false } };
+const on = { switches: { swap: true, bridge: false, leverage: false } };
+const off = { switches: { swap: false, bridge: false, leverage: false } };
 const keyed = { apiKey: "valid" } as const;
 const keyless = { apiKey: "missing" } as const;
 const malformed = { apiKey: "malformed" } as const;
@@ -30,12 +30,23 @@ function refusal(requested: unknown, opts: Parameters<typeof selectToolsets>[1])
 
 describe("selectToolsets", () => {
   it.each([undefined, "all", " ALL "])("serves both to a keyed default connection (%j)", profile => {
-    expect(selectToolsets(profile, { ...keyed, ...on })).toEqual({ builder: true, swap: true, bridge: false });
+    expect(selectToolsets(profile, { ...keyed, ...on })).toEqual({
+      builder: true,
+      swap: true,
+      bridge: false,
+      leverage: false,
+    });
   });
 
   it("gives a keyless default connection the builder tools only, and says the swap tools need a key", () => {
     const selection = selectToolsets(undefined, { ...keyless, ...on });
-    expect(selection).toEqual({ builder: true, swap: false, bridge: false, keyHint: expect.any(String) });
+    expect(selection).toEqual({
+      builder: true,
+      swap: false,
+      bridge: false,
+      leverage: false,
+      keyHint: expect.any(String),
+    });
     expect(selection.keyHint).toContain("x-api-key header");
     expect(selection.keyHint).toContain(GET_A_KEY);
   });
@@ -67,16 +78,36 @@ describe("selectToolsets", () => {
   });
 
   it("keeps the swap tools out of every profile while the switch is off", () => {
-    expect(selectToolsets("all", { ...keyed, ...off })).toEqual({ builder: true, swap: false, bridge: false });
-    expect(selectToolsets("builder", { ...keyed, ...off })).toEqual({ builder: true, swap: false, bridge: false });
+    expect(selectToolsets("all", { ...keyed, ...off })).toEqual({
+      builder: true,
+      swap: false,
+      bridge: false,
+      leverage: false,
+    });
+    expect(selectToolsets("builder", { ...keyed, ...off })).toEqual({
+      builder: true,
+      swap: false,
+      bridge: false,
+      leverage: false,
+    });
   });
 
   it("never gives a builder connection the swap tools", () => {
-    expect(selectToolsets("builder", { ...keyed, ...on })).toEqual({ builder: true, swap: false, bridge: false });
+    expect(selectToolsets("builder", { ...keyed, ...on })).toEqual({
+      builder: true,
+      swap: false,
+      bridge: false,
+      leverage: false,
+    });
   });
 
   it("serves only the swap tools to a keyed swap connection", () => {
-    expect(selectToolsets(" Swap ", { ...keyed, ...on })).toEqual({ builder: false, swap: true, bridge: false });
+    expect(selectToolsets(" Swap ", { ...keyed, ...on })).toEqual({
+      builder: false,
+      swap: true,
+      bridge: false,
+      leverage: false,
+    });
   });
 
   it.each(["bogus", ["swap", "all"], { swap: "1" }])("refuses an unknown profile (%j) without echoing it", profile => {
@@ -133,23 +164,28 @@ describe("selectToolsets with a key enforce refuses", () => {
   });
 
   it("leaves a builder connection alone", () => {
-    expect(selectToolsets("builder", refused("unknown_key"))).toEqual({ builder: true, swap: false, bridge: false });
+    expect(selectToolsets("builder", refused("unknown_key"))).toEqual({
+      builder: true,
+      swap: false,
+      bridge: false,
+      leverage: false,
+    });
   });
 
   it("refuses a bridge connection whose key lacks the bridge scopes, naming them", () => {
     const opts = {
       ...keyed,
-      switches: { swap: true, bridge: true },
+      switches: { swap: true, bridge: true, leverage: false },
       keyRefused: { bridge: "insufficient_scope" as const },
     };
     const error = refusal("bridge", opts);
     expect([error.httpStatus, error.code]).toEqual([403, "API_KEY_SCOPE"]);
     expect(error.message).toMatch(/lacks the bridge:read and bridge:write scopes the bridge tools need/);
-    expect(selectToolsets("swap", opts)).toEqual({ builder: false, swap: true, bridge: false });
+    expect(selectToolsets("swap", opts)).toEqual({ builder: false, swap: true, bridge: false, leverage: false });
   });
 
   it("says once why a key refused alike for both toolsets has neither", () => {
-    const both = { ...keyed, switches: { swap: true, bridge: true } };
+    const both = { ...keyed, switches: { swap: true, bridge: true, leverage: false } };
     const hint = selectToolsets(undefined, {
       ...both,
       keyRefused: { swap: "unknown_key", bridge: "unknown_key" },
@@ -166,6 +202,7 @@ describe("selectToolsets with a key enforce refuses", () => {
       builder: true,
       swap: false,
       bridge: false,
+      leverage: false,
     });
   });
 });
@@ -189,15 +226,15 @@ describe("apiKeyStatus", () => {
 
 describe("describeProfiles", () => {
   it("describes swap as off while the switch is off", () => {
-    expect(describeProfiles({ swap: false, bridge: false }).swap).toBe("Turned off on this server");
-    expect(describeProfiles({ swap: true, bridge: false }).swap).toContain("x-api-key");
+    expect(describeProfiles({ swap: false, bridge: false, leverage: false }).swap).toBe("Turned off on this server");
+    expect(describeProfiles({ swap: true, bridge: false, leverage: false }).swap).toContain("x-api-key");
   });
 
   it("offers the swap tools in all only while the switch is on", () => {
-    expect(describeProfiles({ swap: false, bridge: false }).all).toBe(
+    expect(describeProfiles({ swap: false, bridge: false, leverage: false }).all).toBe(
       "The builder tools; the swap tools are turned off on this server",
     );
-    expect(describeProfiles({ swap: true, bridge: false }).all).toContain("x-api-key");
+    expect(describeProfiles({ swap: true, bridge: false, leverage: false }).all).toContain("x-api-key");
   });
 });
 
@@ -230,19 +267,39 @@ describe("profileFromArgs", () => {
 });
 
 describe("the bridge profile", () => {
-  const both = { switches: { swap: true, bridge: true } };
+  const both = { switches: { swap: true, bridge: true, leverage: false } };
 
   it("is off unless its switch is on, whatever the swap switch says", () => {
     const error = refusal("bridge", { ...keyed, ...on });
     expect(error).toMatchObject({ httpStatus: 400, code: "BRIDGE_PROFILE_OFF" });
-    expect(selectToolsets("all", { ...keyed, ...on })).toEqual({ builder: true, swap: true, bridge: false });
+    expect(selectToolsets("all", { ...keyed, ...on })).toEqual({
+      builder: true,
+      swap: true,
+      bridge: false,
+      leverage: false,
+    });
     expect(refusal("nope", { ...keyed, ...on }).message).toBe("Unknown profile. Use builder, swap, all.");
   });
 
   it("serves only the bridge tools to a keyed bridge connection, and every toolset to a keyed default one", () => {
-    expect(selectToolsets("bridge", { ...keyed, ...both })).toEqual({ builder: false, swap: false, bridge: true });
-    expect(selectToolsets(undefined, { ...keyed, ...both })).toEqual({ builder: true, swap: true, bridge: true });
-    expect(selectToolsets("swap", { ...keyed, ...both })).toEqual({ builder: false, swap: true, bridge: false });
+    expect(selectToolsets("bridge", { ...keyed, ...both })).toEqual({
+      builder: false,
+      swap: false,
+      bridge: true,
+      leverage: false,
+    });
+    expect(selectToolsets(undefined, { ...keyed, ...both })).toEqual({
+      builder: true,
+      swap: true,
+      bridge: true,
+      leverage: false,
+    });
+    expect(selectToolsets("swap", { ...keyed, ...both })).toEqual({
+      builder: false,
+      swap: true,
+      bridge: false,
+      leverage: false,
+    });
     expect(refusal("nope", { ...keyed, ...both }).message).toBe("Unknown profile. Use builder, swap, bridge, all.");
   });
 
@@ -250,17 +307,17 @@ describe("the bridge profile", () => {
     expect(refusal("bridge", { ...keyless, ...both })).toMatchObject({ httpStatus: 403, code: "API_KEY_REQUIRED" });
     expect(refusal("bridge", { ...malformed, ...both })).toMatchObject({ code: "API_KEY_MALFORMED" });
     const selection = selectToolsets(undefined, { ...keyless, ...both });
-    expect(selection).toMatchObject({ builder: true, swap: false, bridge: false });
+    expect(selection).toMatchObject({ builder: true, swap: false, bridge: false, leverage: false });
     expect(selection.keyHint).toMatch(/^This connection has no swap or bridge tools: they need a SODAX API key\./);
   });
 
   it("is described as off or on", () => {
-    expect(describeProfiles({ swap: true, bridge: false }).bridge).toBe("Turned off on this server");
-    expect(describeProfiles({ swap: true, bridge: true })).toMatchObject({
+    expect(describeProfiles({ swap: true, bridge: false, leverage: false }).bridge).toBe("Turned off on this server");
+    expect(describeProfiles({ swap: true, bridge: true, leverage: false })).toMatchObject({
       bridge: "Bridge tools; needs an x-api-key header",
       all: "The builder, swap and bridge tools; the swap and bridge tools only with an x-api-key header",
     });
-    expect(describeProfiles({ swap: false, bridge: true }).all).toBe(
+    expect(describeProfiles({ swap: false, bridge: true, leverage: false }).all).toBe(
       "The builder and bridge tools; the bridge tools only with an x-api-key header",
     );
   });

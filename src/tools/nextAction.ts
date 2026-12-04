@@ -8,6 +8,7 @@
  */
 
 import type { BridgeWarning, PartnerFeeAmount } from "../services/bridge/prepare.js";
+import type { IntentOperation } from "../services/shared/intent/records.js";
 
 export const ACTION_TOOL_NAMES = [
   "sodax_resolve_token",
@@ -20,6 +21,13 @@ export const ACTION_TOOL_NAMES = [
   "sodax_bridge_preview",
   "sodax_bridge_prepare",
   "sodax_bridge_submit_and_track",
+  "sodax_leverage_vaults",
+  "sodax_leverage_position",
+  "sodax_leverage_quote",
+  "sodax_leverage_deposit_prepare",
+  "sodax_leverage_withdraw_prepare",
+  "sodax_leverage_submit_and_track",
+  "sodax_leverage_cancel",
 ] as const;
 export type ActionToolName = (typeof ACTION_TOOL_NAMES)[number];
 
@@ -44,21 +52,26 @@ interface Amount {
   chain: string;
 }
 
+/** What the user agrees to before a swap's or a vault deposit's or withdraw's steps are sent. */
+interface SwapConfirm {
+  quoteId: string;
+  expiresAt: string;
+  send: Amount;
+  receiveAtLeast: Amount;
+  expected: { amount: string; symbol: string };
+  recipient: string;
+  partnerFee?: { amount: string; symbol: string };
+  usdValue: string | null;
+  usdOut: string | null;
+  approve?: { spender: string; amount: string; symbol: string };
+  warnings: (typeof QUOTE_WARNINGS)[number][];
+}
+
+/** Which intent a `SwapConfirm` is for. A deposit's recipient is the user's own hub wallet; a withdraw sends no token. */
+export type IntentConfirmKind = { kind: "swap" } | { kind: "leverage"; operation: IntentOperation; vault: string };
+
 export type ConfirmSummary =
-  | {
-      kind: "swap";
-      quoteId: string;
-      expiresAt: string;
-      send: Amount;
-      receiveAtLeast: Amount;
-      expected: { amount: string; symbol: string };
-      recipient: string;
-      partnerFee?: { amount: string; symbol: string };
-      usdValue: string | null;
-      usdOut: string | null;
-      approve?: { spender: string; amount: string; symbol: string };
-      warnings: (typeof QUOTE_WARNINGS)[number][];
-    }
+  | (IntentConfirmKind & SwapConfirm)
   | {
       kind: "bridge";
       bridgeId: string;

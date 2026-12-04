@@ -31,7 +31,7 @@ const relayParams = () =>
     .map(([, init]) => JSON.parse(String((init as RequestInit).body)).params);
 
 async function call(name: string, args: Record<string, unknown>) {
-  const client = await mcpClient({ builder: true, swap: false, bridge: false });
+  const client = await mcpClient({ builder: true, swap: false, bridge: false, leverage: false });
   try {
     const result = await client.callTool({ name, arguments: args });
     const [first] = result.content as { text: string }[];

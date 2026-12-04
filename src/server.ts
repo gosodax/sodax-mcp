@@ -7,15 +7,18 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { BRIDGE_HELP, SWAP_HELP } from "./constants.js";
+import { BRIDGE_HELP, LEVERAGE_HELP, SWAP_HELP } from "./constants.js";
 import { withAnalytics } from "./services/analytics.js";
 import { bridgeRecords } from "./services/bridge/records.js";
+import { leverageRecords } from "./services/leverage/flow.js";
 import type { ToolSelection, Toolsets } from "./services/profiles.js";
 import type { Records, StoredRecord } from "./services/shared/recordStore.js";
-import { swapRecords } from "./services/swap/records.js";
+import { swapRecords } from "./services/swap/flow.js";
 import { KEYED_TOOLSETS, type KeyedToolset, TOOLSET_NAMES, type ToolsetName } from "./services/toolsets.js";
 import { registerBridgeTools } from "./tools/bridge.js";
+import type { TokenPurpose } from "./tools/decisions/common.js";
 import { registerDocsProxyTools } from "./tools/docsProxy.js";
+import { registerLeverageTools } from "./tools/leverage.js";
 import { NEXT_ACTION_JSON_SCHEMA, NEXT_ACTION_SCHEMA_URI, NEXT_ACTION_URI } from "./tools/nextActionSchema.js";
 import { registerSodaxApiTools } from "./tools/sodaxApi.js";
 import { registerSolverRelayTools } from "./tools/solverRelay.js";
@@ -103,10 +106,25 @@ const BRIDGE_INSTRUCTIONS = [
   BRIDGE_HELP,
 ].join(" ");
 
+const LEVERAGE_INSTRUCTIONS = [
+  "SODAX leverage-yield vaults earn a looped yield on an asset. `sodax_leverage_vaults` lists them with each one's net",
+  "yield a year, which can be negative. A deposit swaps any token the swap tools take into a vault's shares; a withdraw",
+  "swaps them back out to a token on any chain. `sodax_leverage_quote` prices either and builds nothing. Once the user is",
+  "ready to sign, call `sodax_leverage_deposit_prepare` or `sodax_leverage_withdraw_prepare`: each returns the steps to",
+  "sign and a quoteId. Shares never show in a wallet: they sit in the user's SODAX account on Sonic, kept per chain and",
+  "address deposited from, and `sodax_leverage_position` reads them. A withdraw is signed on that chain, from that",
+  "address, and moves no token from the wallet: it is a message that has the account sell the shares.",
+  "After the user's wallet sends either, call `sodax_leverage_submit_and_track` with the quoteId and the tx hash: it",
+  "submits it, so call it at least once, and never resend one it hasn't reported failed at the source. To cancel a",
+  "submitted one, use `sodax_leverage_cancel`. Every leverage tool result, errors included, carries nextAction: follow",
+  `it until the result is terminal, or read its nextStep; the \`${NEXT_ACTION_URI}\` resource says how to run it.`,
+  LEVERAGE_HELP,
+].join(" ");
+
 // A connection that takes no fee never learns it could: the fee is set where the connection is, not in a tool. Said
 // once and away from a signature, so the agent doesn't sell it to someone in the middle of their own swap.
 const PARTNER_FEE_HINT = [
-  "This connection takes no partner fee. Whoever set it up can take one on every swap and bridge prepared through",
+  "This connection takes no partner fee. Whoever set it up can take one on every swap, bridge and vault deposit prepared through",
   "it: 1 to 100 basis points of the amount sent, paid to their own EVM address, by adding `partnerAddress` and",
   "`partnerFeeBps` to this server's URL (or the `x-sodax-partner-address` and `x-sodax-partner-fee-bps` headers; over",
   "stdio, `SODAX_PARTNER_FEE_ADDRESS` and `SODAX_PARTNER_FEE_BPS`) and connecting again. Tell the user so once, the",
@@ -132,6 +150,7 @@ export interface ToolsetStore {
 export const STORES: Record<KeyedToolset, ToolsetStore> = {
   swap: { records: swapRecords, keys: "swaps:v2", health: "swapQuotes", log: "swap_quotes" },
   bridge: { records: bridgeRecords, keys: "bridges:v2", health: "bridges", log: "bridges" },
+  leverage: { records: leverageRecords, keys: "leverage:v1", health: "leverageQuotes", log: "leverage_quotes" },
 };
 
 /**
@@ -157,6 +176,12 @@ const COMPOSITION: Record<ToolsetName, { registrars: Registrar[]; instructions: 
     withBuilder:
       "For a user's bridge use the `sodax_bridge_*` tools, not `sodax_relay_submit_tx` or `sodax_get_transaction`.",
   },
+  leverage: {
+    registrars: [registerLeverageTools],
+    instructions: LEVERAGE_INSTRUCTIONS,
+    withBuilder:
+      "For a user's vault deposit or withdraw use the `sodax_leverage_*` tools, not `sodax_relay_submit_tx` or `sodax_get_transaction`.",
+  },
 };
 
 /** The toolsets that are on, in table order. */
@@ -169,9 +194,16 @@ const anyKeyed = (toolsets: Toolsets): boolean => KEYED_TOOLSETS.some(toolset =>
  * alike: registered once, ahead of the first one's own tools, for whichever are on.
  */
 function registrarsFor(toolsets: Toolsets): Registrar[] {
-  const [first, ...rest] = KEYED_TOOLSETS.filter(toolset => toolsets[toolset]);
+  const keyed = KEYED_TOOLSETS.filter(toolset => toolsets[toolset]);
+  // The leverage tools take the swap's tokens. The swap's come first wherever a toolset takes them, as the token tools
+  // default to them; the module they're counted and worded under is the first toolset taking that purpose.
+  const purposeOf = (toolset: KeyedToolset): TokenPurpose => (toolset === "bridge" ? "bridge" : "swap");
+  const purposes = [...new Set(keyed.map(purposeOf))].sort((a, b) => Number(b === "swap") - Number(a === "swap"));
+  const module = keyed.find(toolset => purposeOf(toolset) === purposes[0]);
   return enabled(toolsets).flatMap(toolset => [
-    ...(toolset === first ? [(server: McpServer) => registerTokenTools(server, [first, ...rest])] : []),
+    ...(toolset === keyed[0] && module
+      ? [(server: McpServer) => registerTokenTools(server, purposes as [TokenPurpose, ...TokenPurpose[]], module)]
+      : []),
     ...COMPOSITION[toolset].registrars,
   ]);
 }
