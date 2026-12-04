@@ -498,7 +498,7 @@ export function createHttpApp(swapToolsEnabled: boolean, bridgeToolsEnabled = fa
     }),
   );
 
-  // Legacy SSE transport for clients that don't support streamable HTTP (e.g. Gemini CLI)
+  // Legacy SSE transport for clients that don't support streamable HTTP
   const sseLimiter = new SseSessionLimiter();
   openSseSessions = () => sseLimiter.sessions;
   // context: from GET /sse (tool set, partner fee); each POST /messages runs with its own key only.
