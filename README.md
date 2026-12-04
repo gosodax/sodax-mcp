@@ -41,6 +41,22 @@ Add the MCP server URL to your AI coding assistant's configuration:
 
 Works with Claude, Cursor, VS Code, Windsurf, ChatGPT, and other MCP-compatible agents. One connection gives you access to all cross-network API tools and SDK documentation.
 
+### Cline
+
+Cline calls this transport `streamableHttp` and rejects `"type": "http"`. Without a `type` it tries SSE, which `/mcp`
+doesn't serve. In `cline_mcp_settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "sodax": {
+      "type": "streamableHttp",
+      "url": "https://mcp.sodax.com/mcp"
+    }
+  }
+}
+```
+
 ### SSE Transport (Legacy)
 
 For clients that don't support streamable HTTP (e.g. Gemini CLI), use the SSE endpoint instead:
@@ -89,6 +105,7 @@ already send their headers on both.
 ```
 
 In Claude Code: `claude mcp add --transport http sodax https://mcp.sodax.com/mcp --header "x-api-key: <your key>"`.
+In Cline, add the same `headers` to its `streamableHttp` block.
 
 ### Profiles
 
