@@ -4,12 +4,13 @@ import { runWithRequestContext } from "../requestContext.js";
 import { clearAlerts } from "../shared/alerts.js";
 import { ActionError } from "../shared/errors.js";
 import { clearSubmitMemo } from "../shared/follow.js";
+import { LAST_HOP_WAIT_MS, clearLastHopMemo } from "../shared/lastHop.js";
 import { LAST_ANSWER_MS, MemoryRecordBackend } from "../shared/recordStore.js";
 import { checkSent } from "../shared/sentTx.js";
 import { initSodax } from "../sodax.js";
 import { getBridgeTxStatus, submitBridgeTx } from "./bridgeApi.js";
 import { BRIDGE_KEEP_MS, BRIDGE_WAIT_MS, bridgeRecords } from "./records.js";
-import { LAST_HOP_WAIT_MS, clearLastHopMemo, trackBridge } from "./track.js";
+import { trackBridge } from "./track.js";
 
 vi.mock("./bridgeApi.js", async importOriginal => ({
   ...(await importOriginal<typeof import("./bridgeApi.js")>()),

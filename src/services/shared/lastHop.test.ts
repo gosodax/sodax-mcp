@@ -1,0 +1,58 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getRelayTransactionPackets } from "../relay.js";
+import { initSodax } from "../sodax.js";
+import { LAST_HOP_WAIT_MS, arrival, clearLastHopMemo } from "./lastHop.js";
+import type { FollowState } from "./states.js";
+
+vi.mock("../relay.js", () => ({ getRelayTransactionPackets: vi.fn() }));
+
+await initSodax();
+
+const NOW = Date.parse("2026-12-01T12:00:00Z");
+const HUB_TX = `0x${"1".repeat(64)}`;
+const DST_TX = `0x${"2".repeat(64)}`;
+const TO_BASE = { id: "record-1", dstChainKey: "0x2105.base" };
+const ON_ITS_WAY: FollowState = { status: "delivered", arrival: "final_hop", hubTxHash: HUB_TX };
+// The hub's packet to a chain by its relay id (Base is 30).
+const packet = (dst_chain_id: number, status = "executed") =>
+  ({ success: true, data: [{ dst_chain_id, status, dst_tx_hash: DST_TX }] }) as never;
+
+beforeEach(() => {
+  clearLastHopMemo();
+  vi.mocked(getRelayTransactionPackets).mockReset().mockResolvedValue({ success: false, message: "not found" });
+});
+
+describe("arrival", () => {
+  it("is confirmed by the hub transaction's executed packet to the payout chain", async () => {
+    vi.mocked(getRelayTransactionPackets).mockResolvedValue(packet(30));
+    expect(await arrival(TO_BASE, ON_ITS_WAY, NOW)).toEqual({ ...ON_ITS_WAY, arrival: "confirmed", dstTxHash: DST_TX });
+    expect(getRelayTransactionPackets).toHaveBeenCalledExactlyOnceWith({ chain_id: "146", tx_hash: HUB_TX });
+  });
+
+  it("is asked again for three minutes from the first look at that record, then left as it is", async () => {
+    vi.mocked(getRelayTransactionPackets).mockResolvedValue(packet(30, "executing"));
+    expect(await arrival(TO_BASE, ON_ITS_WAY, NOW)).toEqual({ ...ON_ITS_WAY, retryAfterSec: 15 });
+    expect(await arrival(TO_BASE, ON_ITS_WAY, NOW + LAST_HOP_WAIT_MS - 1)).toHaveProperty("retryAfterSec");
+    expect(await arrival(TO_BASE, ON_ITS_WAY, NOW + LAST_HOP_WAIT_MS)).toEqual(ON_ITS_WAY);
+    // Another record's wait is its own.
+    const other = { ...TO_BASE, id: "record-2" };
+    expect(await arrival(other, ON_ITS_WAY, NOW + LAST_HOP_WAIT_MS)).toHaveProperty("retryAfterSec");
+  });
+
+  it("stays on its way when the relay can't be read", async () => {
+    vi.mocked(getRelayTransactionPackets).mockRejectedValue(new Error("down"));
+    expect(await arrival(TO_BASE, ON_ITS_WAY, NOW)).toEqual({ ...ON_ITS_WAY, retryAfterSec: 15 });
+  });
+
+  it.each<[string, { id: string; dstChainKey: string }, FollowState]>([
+    ["a payout on the hub", { id: "r", dstChainKey: "sonic" }, ON_ITS_WAY],
+    ["a chain whose packet is executed on send", { id: "r", dstChainKey: "injective-1" }, ON_ITS_WAY],
+    ["a chain the relay has no id for", { id: "r", dstChainKey: "nowhere" }, ON_ITS_WAY],
+    ["an arrival already confirmed", TO_BASE, { ...ON_ITS_WAY, arrival: "confirmed" }],
+    ["a delivery with no hub transaction", TO_BASE, { status: "delivered", arrival: "final_hop" }],
+    ["a state that isn't delivered", TO_BASE, { status: "in_progress", stage: "relaying", retryAfterSec: 15 }],
+  ])("asks the relay nothing for %s", async (_name, paidOut, state) => {
+    expect(await arrival(paidOut, state, NOW)).toBe(state);
+    expect(getRelayTransactionPackets).not.toHaveBeenCalled();
+  });
+});
