@@ -1,5 +1,5 @@
 /**
- * The contract every swap, bridge and leverage tool decision keeps, as violations for tests to assert empty. Each call an action
+ * The contract every swap, bridge, leverage and money market tool decision keeps, as violations for tests to assert empty. Each call an action
  * names is checked against that tool's real input schema, with only the values the action says to add filled in: an
  * agent that follows the action as written makes a call the server accepts.
  */
@@ -82,6 +82,13 @@ export const TOOL_ARGS: Record<ActionToolName, Record<string, unknown>> = {
   },
   sodax_leverage_submit_and_track: { txHash: TX, quoteId: ID },
   sodax_leverage_cancel: { txHash: TX, quoteId: ID },
+  sodax_mm_markets: { chain: "arbitrum", token: "USDC" },
+  sodax_mm_position: { chain: "arbitrum", address: WALLET },
+  sodax_mm_supply_prepare: { chain: "arbitrum", token: "USDC", amount: "5", address: WALLET },
+  sodax_mm_withdraw_prepare: { chain: "arbitrum", token: "USDC", amount: "5", address: WALLET, toChain: "base" },
+  sodax_mm_borrow_prepare: { chain: "arbitrum", token: "USDC", amount: "5", address: WALLET },
+  sodax_mm_repay_prepare: { chain: "arbitrum", token: "USDC", amount: "max", address: WALLET },
+  sodax_mm_submit_and_track: { txHash: TX, actionId: ID },
 };
 
 /** The tools that are called once the user's wallet sent something. */
@@ -91,7 +98,11 @@ export const AFTER_SEND_TOOLS: readonly ActionToolName[] = [
   "sodax_bridge_submit_and_track",
   "sodax_leverage_submit_and_track",
   "sodax_leverage_cancel",
+  "sodax_mm_submit_and_track",
 ];
+
+/** The action tools a full connection serves: every one the contract names. */
+export const SERVED_TOOLS: readonly ActionToolName[] = ACTION_TOOL_NAMES;
 
 // What a user or a wallet would plausibly give for a field an action leaves open.
 const PLACEHOLDERS: Record<string, unknown> = {
@@ -99,6 +110,7 @@ const PLACEHOLDERS: Record<string, unknown> = {
   cancelTxHash: `0x${"c".repeat(64)}`,
   quoteId: ID,
   bridgeId: ID,
+  actionId: ID,
   amount: "1",
   fromAddress: WALLET,
   toAddress: WALLET,
@@ -118,6 +130,7 @@ const toolInputs = toolSchemas;
 export function callBreaks({ tool, args }: Call, fill: readonly string[] = []): string[] {
   if (!ACTION_TOOL_NAMES.includes(tool)) return [`${tool} is not an action tool`];
   const schema = toolInputs()[tool];
+  if (!schema) return [`${tool} is not registered`];
   const breaks = fill.flatMap(field => [
     ...(field in schema.shape ? [] : [`${tool} takes no ${field}`]),
     ...(field in args ? [`${tool}'s args already hold ${field}, which is to be filled in`] : []),
@@ -229,4 +242,11 @@ export const TOOL_FIELD: Record<ActionToolName, string> = {
   sodax_leverage_withdraw_prepare: "amount",
   sodax_leverage_submit_and_track: "txHash",
   sodax_leverage_cancel: "txHash",
+  sodax_mm_markets: "token",
+  sodax_mm_position: "address",
+  sodax_mm_supply_prepare: "amount",
+  sodax_mm_withdraw_prepare: "amount",
+  sodax_mm_borrow_prepare: "amount",
+  sodax_mm_repay_prepare: "amount",
+  sodax_mm_submit_and_track: "txHash",
 };

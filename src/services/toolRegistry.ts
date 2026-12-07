@@ -17,24 +17,31 @@
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { AnySchema, ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
-import { KEYED_TOOLSETS, type KeyedToolset } from "./toolsets.js";
+import { KEYED_TOOLSETS, type KeyedToolset, TOOLSETS } from "./toolsets.js";
 
 // The builder toolset's modules, in the order `/api` lists them. `sdkDocs` holds the docs_* meta-tools only.
 const BUILDER_MODULES = ["config", "intents", "relay", "amm", "moneyMarket", "partnersAndToken", "sdkDocs"] as const;
 
-/** Landing-page / `/api` module a tool belongs to. A keyed toolset's tools are one module, under its name. */
-export type ToolModule = (typeof BUILDER_MODULES)[number] | KeyedToolset;
+type KeyedModule = (typeof TOOLSETS)[KeyedToolset]["module"];
+
+/** The module a keyed toolset's tools are counted and listed under: its name, unless a builder module has it. */
+export const moduleOf = (toolset: KeyedToolset): KeyedModule => TOOLSETS[toolset].module;
+
+const KEYED_MODULES: readonly KeyedModule[] = KEYED_TOOLSETS.map(moduleOf);
+
+/** Landing-page / `/api` module a tool belongs to. A keyed toolset's tools are one module (`moduleOf`). */
+export type ToolModule = (typeof BUILDER_MODULES)[number] | KeyedModule;
 
 /** A module whose tools are static: counted and listed from the registry. */
 type StaticModule = Exclude<ToolModule, "sdkDocs">;
-const STATIC_MODULES = [...BUILDER_MODULES, ...KEYED_TOOLSETS].filter(
+const STATIC_MODULES = [...BUILDER_MODULES, ...KEYED_MODULES].filter(
   (module): module is StaticModule => module !== "sdkDocs",
 );
 
-type ToolGroup = "api" | "relay" | KeyedToolset | "sdkDocs";
+type ToolGroup = "api" | "relay" | KeyedModule | "sdkDocs";
 type StaticGroup = Exclude<ToolGroup, "sdkDocs">;
-const STATIC_GROUPS: readonly StaticGroup[] = ["api", "relay", ...KEYED_TOOLSETS];
-const STANDALONE_GROUPS: readonly ToolModule[] = ["relay", "sdkDocs", ...KEYED_TOOLSETS];
+const STATIC_GROUPS: readonly StaticGroup[] = ["api", "relay", ...KEYED_MODULES];
+const STANDALONE_GROUPS: readonly ToolModule[] = ["relay", "sdkDocs", ...KEYED_MODULES];
 
 const perStaticModule = <T>(value: () => T) =>
   Object.fromEntries(STATIC_MODULES.map(module => [module, value()])) as Record<StaticModule, T>;

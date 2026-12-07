@@ -1,0 +1,279 @@
+/**
+ * The pool's reserves as the tools list them: each joined to the chain tokens that map to it, with what every chain
+ * can still take and pay out. The reserves are the pool's last read (`mmReserves` keeps it half a minute); a vault's
+ * shares and a listing's rate limits are cached here as long.
+ */
+
+import { moneyMarketConfig, moneyMarketSupportedTokens } from "@sodax/types";
+import { sameHex } from "../../constants.js";
+import { ActionError } from "../shared/errors.js";
+import { resolveChain, toChain } from "../shared/resolver.js";
+import { type CatalogToken, findToken } from "../shared/tokens.js";
+import { rescale } from "../shared/units.js";
+import { clearReservesSnapshot, mmReserves, spokeRateLimit, vaultShares } from "../sodax.js";
+import type { ChainInfo } from "../sodaxApi.js";
+import { TtlCache } from "../ttlCache.js";
+import { getMoneyMarketCatalog } from "./catalog.js";
+import { payoutChains, rateLimitReadable } from "./sources.js";
+import type { MmReserve, RateLimit, VaultShare } from "./types.js";
+
+/** Which reserves a listing keeps. `action`: only those open for it now. */
+export interface MarketFilter {
+  chain?: string;
+  token?: string;
+  action?: "supply" | "borrow";
+}
+
+/** What a supply or a repay from a chain can still be, for one token. */
+export interface SupplyRoom {
+  /** False: the vault takes no deposit of this chain's token. */
+  supported: boolean;
+  /** In the chain token's base units: 0 at or over the chain's cap. `null`: no cap. */
+  room: bigint | null;
+}
+
+/** What a withdraw or a borrow can pay out to a chain now, for one token. */
+export interface PayoutRoom {
+  /** What the vault holds of this chain's token, in the chain token's base units. */
+  held: bigint;
+  /** The chain's rate limit on the token; `null` where it has none to read (not an EVM spoke). */
+  rateLimit: RateLimit | null;
+  /** The chain has a rate limit this server can't read (not an EVM spoke): `available` is what the vault holds alone. */
+  rateLimitUnchecked?: true;
+  /** The smaller of `held` and the rate limit's `available`, in the chain token's base units. */
+  available: bigint;
+}
+
+/** A reserve's token on one chain, with what can be supplied from there and paid out there now. */
+export interface MarketChain {
+  chain: ChainInfo;
+  /** The token on that chain: its address, symbol and decimals there. */
+  token: { address: string; symbol: string; decimals: number };
+  /** Unset in a listing no chain or token narrowed: a chain's figures are a read per vault, and per token on it. */
+  supply?: SupplyRoom;
+  /** Unset likewise. `null`: nothing is paid out to this chain here, or its rate limit couldn't be read now. */
+  payout?: PayoutRoom | null;
+  /** The chain pays out, and its rate limit couldn't be read now: unknown, not zero. */
+  payoutUnread?: true;
+}
+
+export interface Market {
+  reserve: MmReserve;
+  /** No token in the packaged config maps to it, or it is bnUSD's: its figures are shown, and no tool here acts on it. */
+  readOnly: boolean;
+  /** Empty for a read-only reserve. */
+  chains: MarketChain[];
+}
+
+const cache = new TtlCache(30_000);
+
+/** One read per key while it is fresh, shared by the callers that arrive while it runs. A failed read isn't kept. */
+function cached<T>(key: string, read: () => Promise<T>): Promise<T> {
+  const held = cache.get<Promise<T>>(key);
+  if (held) return held;
+  const reading = Promise.resolve().then(read);
+  cache.set(key, reading);
+  reading.catch(() => {
+    if (cache.get(key) === reading) cache.delete(key);
+  });
+  return reading;
+}
+
+/** Test only. */
+export function clearMarketsCache(): void {
+  cache.clear();
+  clearReservesSnapshot();
+}
+
+const sharesOf = (vault: string) => cached(`shares:${vault.toLowerCase()}`, () => vaultShares(vault));
+/** A chain's rate limit on a token as a listing shows it: up to 30 seconds old. A prepare reads its own afresh. */
+const listedLimit = (token: CatalogToken) =>
+  cached(`limit:${token.chainKey}:${token.address}`, () => spokeRateLimit(token.chainKey, token.address));
+
+interface Listed {
+  token: CatalogToken;
+  /** The reserve it maps to, by its vault token's address. */
+  vault: string;
+}
+
+let listed: Listed[] | undefined;
+
+/** Every catalog token with its reserve. The catalog's own entries drop the `vault`, so it is read beside them. */
+function listedTokens(): Listed[] {
+  if (listed) return listed;
+  const catalog = getMoneyMarketCatalog();
+  const packaged = moneyMarketSupportedTokens as unknown as Record<string, { address?: unknown; vault?: unknown }[]>;
+  listed = Object.entries(packaged).flatMap(([chainKey, entries]) =>
+    entries.flatMap(({ address, vault }) => {
+      const token = typeof address === "string" ? findToken(catalog, chainKey, address) : undefined;
+      return token && typeof vault === "string" ? [{ token, vault }] : [];
+    }),
+  );
+  return listed;
+}
+
+/**
+ * bnUSD's reserve, by its vault. The pool's read gives it the facilitator's figures (what can still be minted as its
+ * liquidity, a borrow cap in other units), not a pool's, so no tool here acts on it until it is read on its own.
+ */
+export const isBnUsd = (vault: string): boolean => sameHex(vault, moneyMarketConfig.bnUSDVault);
+
+/** A reserve's tokens, on one chain or on all. */
+export function tokensOf(vault: string, chainKey?: string): CatalogToken[] {
+  return listedTokens()
+    .filter(entry => sameHex(entry.vault, vault) && (!chainKey || entry.token.chainKey === chainKey))
+    .map(entry => entry.token);
+}
+
+function listedToken(chainKey: string, address: string): Listed {
+  const token = findToken(getMoneyMarketCatalog(), chainKey, address);
+  const found = token && listedTokens().find(entry => entry.token === token);
+  if (!found) {
+    throw new ActionError("UNKNOWN_TOKEN", "The money market doesn't list that token on that chain.", {
+      details: { field: "token", chainKey },
+    });
+  }
+  return found;
+}
+
+const shareOf = (shares: VaultShare[], token: CatalogToken) =>
+  shares.find(
+    share =>
+      share.chainKey === token.chainKey && findToken(getMoneyMarketCatalog(), share.chainKey, share.token) === token,
+  );
+
+/** A token the vault's read doesn't name is one it takes nothing of. */
+function supplyOf(shares: VaultShare[], token: CatalogToken): SupplyRoom {
+  const share = shareOf(shares, token);
+  if (!share) return { supported: false, room: 0n };
+  return {
+    supported: share.supported,
+    room: share.room === null ? null : rescale(share.room, share.decimals, token.decimals),
+  };
+}
+
+function payoutOf(shares: VaultShare[], token: CatalogToken, rateLimit: RateLimit | null): PayoutRoom {
+  const share = shareOf(shares, token);
+  const held = share ? rescale(share.held, share.decimals, token.decimals) : 0n;
+  // A bucket of size 0 is a token with no limit set, not one that lets nothing out.
+  const limited = rateLimit !== null && rateLimit.max > 0n;
+  return {
+    held,
+    rateLimit,
+    // No figure isn't a limit that passed.
+    ...(!rateLimitReadable(token.chainKey) && { rateLimitUnchecked: true as const }),
+    available: limited && rateLimit.available < held ? rateLimit.available : held,
+  };
+}
+
+/** Open for a new supply or borrow now. A reserve no token maps to is never: nothing here acts on it. */
+function openFor(reserve: MmReserve, action: "supply" | "borrow"): boolean {
+  if (!reserve.active || reserve.frozen || reserve.paused) return false;
+  if (action === "supply") return reserve.supplyCap === null || reserve.totalSupplied < reserve.supplyCap;
+  return (
+    reserve.borrowingEnabled &&
+    reserve.availableLiquidity > 0n &&
+    (reserve.borrowCap === null || reserve.totalBorrowed < reserve.borrowCap)
+  );
+}
+
+const names = (token: CatalogToken, query: string) =>
+  sameHex(token.symbol, query) || sameHex(token.address, query) || (token.isNative && sameHex(query, "native"));
+
+/**
+ * The tokens of a reserve a listing shows, or none to leave the reserve out. `chain` keeps that chain's; `token`
+ * names a chain token (its rows alone on a chain asked for, else the reserve's on every chain) or the reserve itself.
+ */
+function shown(reserve: MmReserve, { token }: MarketFilter, chain?: ChainInfo): CatalogToken[] | undefined {
+  const tokens = tokensOf(reserve.vault, chain?.key);
+  if (chain && tokens.length === 0) return undefined;
+  if (token === undefined) return tokens;
+  const named = tokens.filter(entry => names(entry, token));
+  if (chain && named.length > 0) return named;
+  return named.length > 0 || sameHex(reserve.symbol, token) || sameHex(reserve.vault, token) ? tokens : undefined;
+}
+
+/** A chain row with its figures: the vault's share of the chain, and the chain's rate limit where it pays out. */
+async function withRooms(token: CatalogToken, vault: string, payouts: Set<string>): Promise<MarketChain> {
+  const pays = payouts.has(token.chainKey);
+  // Started with the shares' read; `undefined` once it failed: one chain's RPC down doesn't fail the listing.
+  const limit = pays ? listedLimit(token).catch(() => undefined) : undefined;
+  const shares = await sharesOf(vault);
+  const row = { ...rowOf(token), supply: supplyOf(shares, token) };
+  if (!limit) return { ...row, payout: null };
+  const rateLimit = await limit;
+  // An unread rate limit isn't shown as nothing to pay out.
+  return rateLimit === undefined
+    ? { ...row, payout: null, payoutUnread: true }
+    : { ...row, payout: payoutOf(shares, token, rateLimit) };
+}
+
+const rowOf = (token: CatalogToken): MarketChain => ({
+  chain: toChain(token.chainKey),
+  token: { address: token.address, symbol: token.symbol, decimals: token.decimals },
+});
+
+/**
+ * The reserves `filter` keeps, each with its chains. A chain's figures (`supply`, `payout`) are read only when a
+ * chain or a token narrows the listing. A failed read of the reserves or a vault fails as a bare error.
+ */
+export async function listMarkets(filter: MarketFilter = {}): Promise<Market[]> {
+  const chain = filter.chain ? resolveChain(getMoneyMarketCatalog(), filter.chain) : undefined;
+  const narrowed = chain !== undefined || filter.token !== undefined;
+  const kept = (await mmReserves()).flatMap(reserve => {
+    const tokens = shown(reserve, filter, chain);
+    const bnUsd = isBnUsd(reserve.vault);
+    const readOnly = bnUsd || tokensOf(reserve.vault).length === 0;
+    if (!tokens || (filter.action && (readOnly || !openFor(reserve, filter.action)))) return [];
+    return [{ reserve, readOnly, tokens: bnUsd ? [] : tokens }];
+  });
+  if (!narrowed) return kept.map(({ tokens, ...market }) => ({ ...market, chains: tokens.map(rowOf) }));
+  const payouts = new Set(payoutChains());
+  return Promise.all(
+    kept.map(async ({ tokens, ...market }) => ({
+      ...market,
+      chains: await Promise.all(tokens.map(token => withRooms(token, market.reserve.vault, payouts))),
+    })),
+  );
+}
+
+/**
+ * The reserve a chain's token maps to, by the `vault` of its packaged config entry. Refuses a token the money market
+ * doesn't list on that chain (`UNKNOWN_TOKEN`).
+ */
+export async function reserveFor(chainKey: string, tokenAddress: string): Promise<MmReserve> {
+  const { vault } = listedToken(chainKey, tokenAddress);
+  const reserve = (await mmReserves()).find(candidate => sameHex(candidate.vault, vault));
+  if (!reserve) {
+    throw new ActionError("UNKNOWN_TOKEN", "The lending pool has no reserve for that token.", {
+      details: { field: "token", chainKey },
+    });
+  }
+  return reserve;
+}
+
+/** What the vault still accepts of a chain's token. */
+export async function supplyRoom(chainKey: string, tokenAddress: string): Promise<SupplyRoom> {
+  const { token, vault } = listedToken(chainKey, tokenAddress);
+  return supplyOf(await sharesOf(vault), token);
+}
+
+/**
+ * What can be paid out to a chain in its token now: the vault's share of the chain, under the chain's rate limit.
+ * The rate limit is read each time: a prepare decides on it, and every user's payout moves it.
+ */
+export async function payoutRoom(chainKey: string, tokenAddress: string): Promise<PayoutRoom> {
+  const { token, vault } = listedToken(chainKey, tokenAddress);
+  const [shares, rateLimit] = await Promise.all([sharesOf(vault), spokeRateLimit(chainKey, token.address)]);
+  return payoutOf(shares, token, rateLimit);
+}
+
+/**
+ * `payoutRoom` from the figures a listing keeps, up to 30 seconds old: for naming a chain that may pay out, never for
+ * deciding on one.
+ */
+export async function listedPayoutRoom(chainKey: string, tokenAddress: string): Promise<PayoutRoom> {
+  const { token, vault } = listedToken(chainKey, tokenAddress);
+  const [shares, rateLimit] = await Promise.all([sharesOf(vault), listedLimit(token)]);
+  return payoutOf(shares, token, rateLimit);
+}

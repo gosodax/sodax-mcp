@@ -102,6 +102,7 @@ A connection picks which tools it gets with `?profile=<name>` on the URL or the 
 | `swap` | The swap tools only. Needs an API key |
 | `bridge` | The bridge tools only. Needs an API key; off unless `SODAX_BRIDGE_TOOLS_ENABLED=true` |
 | `leverage` | The leverage-yield vault tools only. Needs an API key; off unless `SODAX_LEVERAGE_TOOLS_ENABLED=true` |
+| `moneyMarket` | The money market tools only. Needs an API key; off unless `SODAX_MONEY_MARKET_TOOLS_ENABLED=true` |
 
 An unknown profile is refused with HTTP 400; `swap` without a key with HTTP 403.
 
@@ -380,6 +381,44 @@ their wallet; a withdraw swaps them back out to a token on any chain. Both are i
 `sodax_get_balance` and `sodax_resolve_token` serve the leverage tools as they do the swap tools: a deposit takes any
 token a swap does.
 
+### Money market (need an API key; off unless `SODAX_MONEY_MARKET_TOOLS_ENABLED=true`)
+
+Supply, withdraw, borrow and repay on the SODAX lending pool, from the user's own wallet. A position sits in the
+user's hub wallet (their SODAX account on Sonic) for the chain and address it was supplied from: the same address has
+a separate position per chain, and a withdraw, borrow or repay is signed on that chain, from that address. An action
+is not an intent: it is one transaction on the user's chain that has their hub wallet run a fixed call list on the
+pool, with no quote, deadline or cancel. The call list is simulated on the hub before any step is returned, and the
+relay's packet, then the pool's own event on the hub, then a payout's last hop are what its status is read from.
+
+In scope: EVM spokes, Solana, Stellar, NEAR and Injective as the source of every action, Sui as the source of a
+withdraw or a borrow, and all of them as the payout chain of a withdraw or a borrow (the same chain, or another with
+`toChain`; `toAddress` is required unless both are EVM chains). A non-EVM source signs one step, the SDK's raw
+transaction for its wallet, with no approve. Only an EVM spoke's rate limit can be read: a payout to any other chain
+is checked against what the vault holds for it alone, and the result says so (`payoutUnchecked: "rate_limit"`). The
+relay's packet is what ties a transaction to its action: its hub wallet, its call list (on Solana that list's hash)
+and its sender. Not yet: Sonic as a source, a supply or a repay from Sui (its deposit calls a package only the chain
+names, with no second build to check it against), Bitcoin, Stacks and ICON, any action on bnUSD (its reserve is
+listed `readOnly`, without the liquidity, supplied and borrow cap figures the pool's read gets wrong), e-mode, the
+collateral switch, and supplying or repaying for another wallet.
+
+| Tool | Description |
+|------|-------------|
+| `sodax_mm_markets` | Each reserve's supply and borrow rate, LTV, liquidation threshold, liquidity left, caps and state. With `chain` or `token`, per chain how much can still be supplied from it and how much can be paid out to it now (the smaller of what the vault holds for that chain and the chain's rate limit, or what the vault holds alone with `rateLimitUnchecked` where the chain isn't an EVM one); `action` keeps the reserves open for a supply or a borrow |
+| `sodax_mm_position` | What an address supplied and borrowed through one chain, in the token and USD, its health factor (`null` with no debt) and what it can still borrow. `chain` is required |
+| `sodax_mm_supply_prepare` | Prepare a supply: on an EVM chain an approve if the allowance is short, then a deposit that carries the supply (elsewhere the deposit alone), and its actionId. Refused with the amount that fits when the wallet, the reserve's cap or the chain's cap in the vault can't take it |
+| `sodax_mm_repay_prepare` | Prepare a repay the same way, with the health factor before and after. `"max"` repays the debt as read at prepare, never more: interest since may leave dust |
+| `sodax_mm_withdraw_prepare` | Prepare a withdraw: one message from the wallet to its hub wallet, which pays the tokens out on that chain or another; no token leaves the wallet. `"max"` is everything supplied. Refused under a health factor of 1 with the most that passes, and when the payout chain can't pay the amount now, naming the chains that can; under 1.5 the result is a question for the user (`status: "confirm"`), and the step comes only from the call made with their yes (`acceptLowHealthFactor`) |
+| `sodax_mm_borrow_prepare` | Prepare a borrow the same way, against what the same chain and address supplied. No `"max"` |
+| `sodax_mm_submit_and_track` | Hand a sent supply, repay, borrow or withdraw to the relay and report where it is: the relay's status, then whether the pool did it, then a payout's arrival; safe to call again. A transaction the hub ran and the pool didn't act on is `needs_support` with `reason: "hub_refused"`, and names what a supply or a repay left in the hub wallet: nothing comes back by itself |
+
+`sodax_get_balance` and `sodax_resolve_token` serve the money market tools too, with `for: "moneyMarket"`: the money
+market has its own token list, from the packaged SDK config.
+
+A prepared action is offered for signing for 5 minutes (`expiresAt`). That is this server's window, not an on-chain
+deadline: an action sent later still runs on the hub, unchecked against what changed since, so prepare again past it.
+A payout chain's rate limit is one bucket every user shares: another user's payout can use it between a prepare and
+the last hop, which then waits for the refill.
+
 ### Cross-Chain SDK Documentation (dynamic)
 
 Tools prefixed with `docs_` are automatically proxied from the SODAX docs MCP at docs.sodax.com. They update automatically when documentation changes — no manual sync needed.
@@ -486,6 +525,8 @@ To run it locally, start a server with `pnpm build && SODAX_ENV=canary API_KEY_E
 
 The workflow then runs `pnpm e2e:bridge` against the same server, started with `SODAX_BRIDGE_TOOLS_ENABLED=true`, whatever the swap did: it checks the bridge tools up to the transactions a wallet would sign, and that the Bridge API's builds still match the server's SDK. A failure there posts the stage `bridge dry run`. Locally: `SODAX_BRIDGE_TOOLS_ENABLED=true SODAX_ENV=canary node dist/index.js`, then `MCP_URL=http://127.0.0.1:3000/mcp?profile=bridge SODAX_API_KEY=… pnpm e2e:bridge`.
 
+`pnpm e2e:money-market` drives the money market tools, by hand only: without a wallet it lists the reserves, reads a position and builds a supply up to the transactions a wallet would sign; with `E2E_WALLET_PRIVATE_KEY` it moves real funds, a supply, the position and a withdraw of it (and with `E2E_BORROW=1` a borrow and a repay of `"max"` in between). Locally: `SODAX_MONEY_MARKET_TOOLS_ENABLED=true SODAX_ENV=canary node dist/index.js`, then `MCP_URL=http://127.0.0.1:3000/mcp?profile=moneyMarket SODAX_API_KEY=… pnpm e2e:money-market`.
+
 `pnpm e2e:leverage` is the leverage tools' dry run, run by hand for now: the vaults, a deposit from Arbitrum built and checked up to the transactions a wallet would sign, and a withdraw from an address with no shares refused with `NO_SHARES`. Locally: `SODAX_LEVERAGE_TOOLS_ENABLED=true SODAX_ENV=canary node dist/index.js`, then `MCP_URL=http://127.0.0.1:3000/mcp?profile=leverage SODAX_API_KEY=… pnpm e2e:leverage`.
 
 ### Git hooks (husky + commitlint + lint-staged)
@@ -516,9 +557,10 @@ Coolify injects these directly into the process environment.
 | `TRANSPORT` | `http` | Transport mode (`http` or `stdio`) |
 | `SODAX_ENV` | `production` | SODAX API host: `production` (`api.sodax.com`) or `canary` (`canary-api.sodax.com`). The relay stays on `api.sodax.com` in both: canary's relay is the testnet one. Anything else stops the server at startup. |
 | `SODAX_API_KEY` | - | stdio only: the SODAX API key (`sodax_…`) forwarded on data API, solver and Swaps API calls; the swap tools need it. Ignored over HTTP, where each client sends its own `x-api-key`. |
-| `MCP_PROFILE` | `all` | stdio only: the tool profile (`builder`, `swap`, `bridge`, `leverage` or `all`); `--profile` wins. `bridge` stops the server at startup unless `SODAX_BRIDGE_TOOLS_ENABLED=true`, and `leverage` unless `SODAX_LEVERAGE_TOOLS_ENABLED=true`. |
+| `MCP_PROFILE` | `all` | stdio only: the tool profile (`builder`, `swap`, `bridge`, `leverage`, `moneyMarket` or `all`); `--profile` wins. `bridge` stops the server at startup unless `SODAX_BRIDGE_TOOLS_ENABLED=true`, `leverage` unless `SODAX_LEVERAGE_TOOLS_ENABLED=true`, and `moneyMarket` unless `SODAX_MONEY_MARKET_TOOLS_ENABLED=true`. |
 | `SODAX_BRIDGE_TOOLS_ENABLED` | `false` | Kill switch for the bridge tools, off until they're released: `true` serves the `bridge` profile (and the bridge tools in `all`). `true` or `false`; anything else stops the server at startup. |
 | `SODAX_LEVERAGE_TOOLS_ENABLED` | `false` | Kill switch for the leverage-yield tools, off until they're released: `true` serves the `leverage` profile (and the leverage tools in `all`). `true` or `false`; anything else stops the server at startup. |
+| `SODAX_MONEY_MARKET_TOOLS_ENABLED` | `false` | Kill switch for the money market tools, off until they're released: `true` serves the `moneyMarket` profile (and the money market tools in `all`). `true` or `false`; anything else stops the server at startup. |
 | `SODAX_SWAP_TOOLS_ENABLED` | `true` | Kill switch for the swap tools: `false` turns them off without a redeploy of older code (`?profile=swap` then gets HTTP 400, `all` serves the builder tools). `true` or `false`; anything else stops the server at startup. |
 | `API_KEY_ENFORCEMENT` | `enforce` | HTTP only: checks each `x-api-key` against api-auth's keyset (see [API Key](#api-key)). `enforce` refuses a key that fails, `monitor` only records the verdict (`caller.key_check`), `off` checks the key's shape alone. Unless `off`, the server needs the two `API_AUTH_*` values below or it doesn't start. `off`, `monitor` or `enforce`; anything else stops the server at startup. stdio checks the shape alone. |
 | `API_AUTH_URL` | - | api-auth's base URL, `https://auth.sodax.com` in production. `https` only (`http` on localhost). |
@@ -591,12 +633,13 @@ A prepared swap or bridge leaves a record for its track and cancel calls: the da
   With Redis and the same layout a restart loses nothing, so there is nothing to wait for. Run one replica all the same: the in-process memos (a recent submit, a checked transaction, calls in flight), the rate limits and the alert caps are each server's own.
 - Set `DISCORD_WEBHOOK_URL` in production. In memory, the stop message and a crash alert say how many records were lost (a kill without SIGTERM, such as running out of memory, sends nothing). Two kinds of operator alert remain: a sent transaction submit-tx refused for good ("Sent transaction refused by submit-tx: check it and relay it by hand", 5 an hour), and tool errors that point at a bug or a broken upstream (5 an hour). Past its cap an alert is held and listed in one post at the end of the hour; past 12 held per cap it is only in the logs (`alert: <kind>`). The swap and bridge services page their own operators for a transaction they give up on.
 - A vault deposit's or withdraw's record lives as a swap's does, and in its own store.
-- `SODAX_SWAP_TOOLS_ENABLED=false`, `SODAX_BRIDGE_TOOLS_ENABLED=false` and `SODAX_LEVERAGE_TOOLS_ENABLED=false` turn a toolset off without a rollback. Either takes a restart, so in memory the same procedure applies.
+- A money market action's record is kept in its own store too, for 5 minutes of signing, 30 more in which a late send is still submitted, and the 45 minutes it is followed for.
+- `SODAX_SWAP_TOOLS_ENABLED=false`, `SODAX_BRIDGE_TOOLS_ENABLED=false`, `SODAX_LEVERAGE_TOOLS_ENABLED=false` and `SODAX_MONEY_MARKET_TOOLS_ENABLED=false` turn a toolset off without a rollback. Either takes a restart, so in memory the same procedure applies.
 
 #### Keeping the records in Redis
 
-- Run Redis as its own resource, one per environment, outside this app's deploy unit: deploying the server must not restart it. Settings: a pinned image (CI tests against `redis:8.2.10-alpine`), `appendonly yes` so a Redis restart keeps the records, `maxmemory-policy noeviction` so a full Redis refuses new records rather than evicting a live one, a password, and the internal network only: never a public port. One Redis, not a cluster. No backups: a record lives a couple of hours at most. Size: at most 10,000 swap records of about 4 KB, 10,000 bridge records of about 1 KB and 10,000 vault swap records of about 4 KB, so about 90 MB.
-- The keys start with `sodax-mcp:swaps:v2:<SODAX_ENV>:`, `sodax-mcp:bridges:v2:<SODAX_ENV>:` and `sodax-mcp:leverage:v1:<SODAX_ENV>:`, so a canary record can't reach production even on a Redis shared by mistake; nothing else should write there. Each record is a hash that Redis expires a minute after the record's own expiry, and a sorted set of ids by expiry counts them. Plain commands are used, but for two small Lua scripts that replace or drop a swap's sent cancel only while it is still the one kept: the Redis must allow `EVAL`. A record's expiry is weighed by the server's clock: where two servers share a Redis for a moment (an old and a new one during a deploy), their clocks need to be synced (NTP). Keys of the earlier `quotes:v1` / `bridges:v1` layout are never read again and expire by themselves.
+- Run Redis as its own resource, one per environment, outside this app's deploy unit: deploying the server must not restart it. Settings: a pinned image (CI tests against `redis:8.2.10-alpine`), `appendonly yes` so a Redis restart keeps the records, `maxmemory-policy noeviction` so a full Redis refuses new records rather than evicting a live one, a password, and the internal network only: never a public port. One Redis, not a cluster. No backups: a record lives a couple of hours at most. Size: at most 10,000 swap records of about 4 KB, 10,000 bridge records of about 1 KB, 10,000 vault swap records of about 4 KB and 10,000 money market records of about 1 KB, so about 100 MB.
+- The keys start with `sodax-mcp:swaps:v2:<SODAX_ENV>:`, `sodax-mcp:bridges:v2:<SODAX_ENV>:`, `sodax-mcp:leverage:v1:<SODAX_ENV>:` and `sodax-mcp:moneyMarket:v1:<SODAX_ENV>:`, so a canary record can't reach production even on a Redis shared by mistake; nothing else should write there. Each record is a hash that Redis expires a minute after the record's own expiry, and a sorted set of ids by expiry counts them. Plain commands are used, but for two small Lua scripts that replace or drop a swap's sent cancel only while it is still the one kept: the Redis must allow `EVAL`. A record's expiry is weighed by the server's clock: where two servers share a Redis for a moment (an old and a new one during a deploy), their clocks need to be synced (NTP). Keys of the earlier `quotes:v1` / `bridges:v1` layout are never read again and expire by themselves.
 - At startup the server waits up to 5 seconds for Redis to connect, then starts without it. If Redis can't be reached, new prepares are refused and track and cancel return a retryable error (`UPSTREAM_UNAVAILABLE`); the server never falls back to memory. `/health` shows `swapQuotes.reachable: false` and the logs warn at most once a minute.
 - This release changed the record layout and its keys (`swaps:v2`, `bridges:v2`): a swap or bridge prepared before the deploy can't be tracked after it, with Redis too. Deploy it by the procedure above, whichever store the server runs with.
 - Rollout: ship with `REDIS_URL` unset (no change), set it on staging, check that `/health` shows `swapQuotes.store: "redis"` and make one swap, then do the same in production. Setting it takes a restart, which still loses the records in memory: follow the procedure above. Rollback: unset `REDIS_URL` by the same procedure; the records in Redis stay until they expire, so setting it again before then finds them.
@@ -675,7 +718,7 @@ Export is batched and bounded: a gateway outage drops records and never slows a 
 |----------|-------------|
 | `GET /` | Landing page |
 | `GET /api` | Server info, tool list and profiles |
-| `GET /health` | Health check; `swapQuotes` says where swap quotes are kept (`store`: `memory` or `redis`) and counts the records kept (`open`, until `openUntil`): every quote prepared and not yet expired, sent or not, delivered or not, which in memory a restart would lose, or says `reachable: false` when Redis doesn't answer and `refused: true` when it answers that read with an error (a wrong password, say); `bridges` says the same of bridge builds, and `leverageQuotes` of vault deposits and withdraws; `unifiedLogging` says whether log shipping is on and how many records were written, arrived or failed |
+| `GET /health` | Health check; `swapQuotes` says where swap quotes are kept (`store`: `memory` or `redis`) and counts the records kept (`open`, until `openUntil`): every quote prepared and not yet expired, sent or not, delivered or not, which in memory a restart would lose, or says `reachable: false` when Redis doesn't answer and `refused: true` when it answers that read with an error (a wrong password, say); `bridges` says the same of bridge builds, `leverageQuotes` of vault deposits and withdraws, and `moneyMarketActions` of money market actions; `unifiedLogging` says whether log shipping is on and how many records were written, arrived or failed |
 | `POST /mcp` | MCP endpoint (streamable HTTP); `?profile=` picks the tools |
 | `GET /sse` | SSE endpoint (legacy transport) |
 | `POST /messages` | SSE message endpoint |

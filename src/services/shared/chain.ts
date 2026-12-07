@@ -5,7 +5,7 @@
 
 import { logger } from "../logger.js";
 import { type ChainInfo } from "../sodaxApi.js";
-import { ActionError, NOUN, type Product } from "./errors.js";
+import { ActionError, NOUN, type Product, SOURCE_WORDS } from "./errors.js";
 import { ask, pickOr } from "./recovery.js";
 import { catalogChains, chainOptions, isSource, toChain } from "./resolver.js";
 import { pinnedSourceOf, sourceChainKeys } from "./sources/index.js";
@@ -57,10 +57,10 @@ function unsupportedSource(
 ): ActionError {
   const names = sources.map(({ name }) => name).join(", ");
   const field = sent ? "chain" : "fromChain";
-  const plural = product === "bridge" ? "Bridges" : "Swaps";
-  return new ActionError("UNSUPPORTED_SOURCE", `${plural} from ${chain.name} aren't supported here.`, {
+  const { many, one } = SOURCE_WORDS[product];
+  return new ActionError("UNSUPPORTED_SOURCE", `${many} from ${chain.name} aren't supported here.`, {
     ...(names && {
-      explain: sent ? `A ${product} here was sent from one of ${names}.` : `A ${product} can start only from ${names}.`,
+      explain: sent ? `A ${one} here was sent from one of ${names}.` : `A ${one} can start only from ${names}.`,
     }),
     details: { field, ...(sources.length > 0 && { sourceChains: sources }) },
     // Before a send, another chain to start from; after one, the track tools take no chain to change.

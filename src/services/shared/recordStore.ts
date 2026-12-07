@@ -141,6 +141,7 @@ const FULL: Record<Product, string> = {
   swap: "This server holds too many prepared swaps right now.",
   bridge: "This server holds too many prepared bridges right now.",
   leverage: "This server holds too many prepared vault deposits and withdrawals right now.",
+  moneyMarket: "This server holds too many prepared money market actions right now.",
 };
 
 /** Every fact, with how its stored text reads back: the one list both backends go by. */

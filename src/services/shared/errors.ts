@@ -18,6 +18,7 @@ export const ACTION_ERROR_CODES = [
   "DESTINATION_NOT_READY",
   "SWAP_REJECTED",
   "BRIDGE_REJECTED",
+  "MONEY_MARKET_REJECTED",
   "SWAP_MISMATCH",
   "BRIDGE_MISMATCH",
   "PRICE_OFF_MARKET",
@@ -55,17 +56,46 @@ export const SODAX_SIDE_CODES: readonly ActionErrorCode[] = [
   "UPSTREAM_UNAVAILABLE",
 ];
 
-/** Which toolset a failure is worded for: the shared checks serve all three. */
-export type Product = "swap" | "bridge" | "leverage";
+/** Which toolset a failure is worded for: the shared checks serve all four. */
+export type Product = "swap" | "bridge" | "leverage" | "moneyMarket";
 
 /**
  * What a product's sentences call one of its transfers. A vault deposit or withdraw is a swap to or from vault shares,
  * which the leverage-yield API itself calls a vault swap.
  */
-export const NOUN: Record<Product, string> = { swap: "swap", bridge: "bridge", leverage: "vault swap" };
+export const NOUN: Record<Product, string> = {
+  swap: "swap",
+  bridge: "bridge",
+  leverage: "vault swap",
+  moneyMarket: "money market action",
+};
 
-/** The SODAX service that runs a product's transfers: a vault deposit or withdraw is a swap to it. */
-export const SERVICE: Record<Product, "swap" | "bridge"> = { swap: "swap", bridge: "bridge", leverage: "swap" };
+/** How a refused source chain names a product's transfers: many of them, and one. */
+export const SOURCE_WORDS: Record<Product, { many: string; one: string }> = {
+  swap: { many: "Swaps", one: "swap" },
+  bridge: { many: "Bridges", one: "bridge" },
+  leverage: { many: "Swaps", one: "leverage" },
+  moneyMarket: { many: "Money market actions", one: NOUN.moneyMarket },
+};
+
+/** The argument that names a product's record, as its track tool takes it. */
+export const ID_FIELD = {
+  swap: "quoteId",
+  bridge: "bridgeId",
+  leverage: "quoteId",
+  moneyMarket: "actionId",
+} as const satisfies Record<Product, "quoteId" | "bridgeId" | "actionId">;
+
+/**
+ * The SODAX service that runs a product's transfers: a vault deposit or withdraw is a swap to it. No backend service
+ * takes a money market action: the relay alone carries it.
+ */
+export const SERVICE: Record<Product, "swap" | "bridge" | "relay"> = {
+  swap: "swap",
+  bridge: "bridge",
+  leverage: "swap",
+  moneyMarket: "relay",
+};
 
 /** A value the user can pick to fix a failure: what it's called, and the arguments it sets. */
 export interface ErrorOption {

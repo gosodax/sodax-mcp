@@ -4,15 +4,21 @@
  */
 
 import { ChainKeys } from "@sodax/types";
-import { BRIDGE_HELP, LEVERAGE_HELP, SWAP_HELP } from "../../constants.js";
+import { BRIDGE_HELP, LEVERAGE_HELP, MONEY_MARKET_HELP, SWAP_HELP } from "../../constants.js";
 import type { BalanceResult } from "../../services/shared/balance.js";
 import type { Product } from "../../services/shared/errors.js";
 import { type Resolution, resolutionOptions, tokenLabel } from "../../services/shared/resolver.js";
 import type { AddressField } from "../../services/shared/sides.js";
 import type { EvmStep, NonEvmSourceType } from "../../services/shared/sources/types.js";
+import type { TokenPurpose } from "../../services/toolsets.js";
 import { type AnswerField, type Call, type Decision, askAnswer, askOptions, done, ongoing } from "../nextAction.js";
 
-const HELP: Record<Product, string> = { swap: SWAP_HELP, bridge: BRIDGE_HELP, leverage: LEVERAGE_HELP };
+const HELP: Record<Product, string> = {
+  swap: SWAP_HELP,
+  bridge: BRIDGE_HELP,
+  leverage: LEVERAGE_HELP,
+  moneyMarket: MONEY_MARKET_HELP,
+};
 export const helpFor = (what: Product) => HELP[what];
 
 // A swap deposits the token the user sends into its hub vault and withdraws the one they receive.
@@ -21,14 +27,27 @@ const RESTRICTED = {
   depositOnly: "is deposit-only: use it only as the token the user sends",
 } as const;
 
-/** Which tokens a lookup is for: the swap tools' list, or the bridge tools', which differs. */
-export type TokenPurpose = "swap" | "bridge";
+/** Which tokens a lookup is for: the swap tools' list, the bridge tools' or the money market tools', which differ. */
+export type { TokenPurpose };
 
-// The agent knows which call returned UNKNOWN_TOKEN; a lookup of its own is most often for a quote, or a bridge.
+/** What differs by purpose in a lookup's sentences. */
+const PURPOSE_WORDS: Record<TokenPurpose, { firstCall: string; amount: string; listed: string; sending: string }> = {
+  swap: { firstCall: "sodax_swap_price", amount: "a quote's", listed: "swap token", sending: "Swapping" },
+  bridge: { firstCall: "sodax_bridge_prepare", amount: "an", listed: "bridge token", sending: "Bridging" },
+  moneyMarket: {
+    firstCall: "sodax_mm_markets",
+    amount: "an",
+    listed: "money market token",
+    sending: "Supplying or repaying",
+  },
+};
+
+// The agent knows which call returned UNKNOWN_TOKEN; a lookup of its own is most often for a quote, a bridge, or the
+// money market's list.
 const unknownTokenCall = (purpose: TokenPurpose) =>
-  `the call that returned UNKNOWN_TOKEN (${purpose === "bridge" ? "sodax_bridge_prepare" : "sodax_swap_price"} if there was none)`;
+  `the call that returned UNKNOWN_TOKEN (${PURPOSE_WORDS[purpose].firstCall} if there was none)`;
 const useResolved = (purpose: TokenPurpose) =>
-  `Pass chain.key and token.address to ${unknownTokenCall(purpose)}; ${purpose === "bridge" ? "an" : "a quote's"} amount stays in token units.`;
+  `Pass chain.key and token.address to ${unknownTokenCall(purpose)}; ${PURPOSE_WORDS[purpose].amount} amount stays in token units.`;
 
 // ── Balance and token lookups ───────────────────────────────────────────
 
@@ -57,8 +76,9 @@ function balanceNextStep(
   if (native.baseUnits === "0") {
     sentences.push(`With no ${native.symbol} it likely can't pay gas there.`);
   } else if (isNative) {
-    const sending = purpose === "bridge" ? "Bridging" : "Swapping";
-    sentences.push(`${sending} ${native.symbol} also takes ${native.symbol} for gas on top of the amount.`);
+    sentences.push(
+      `${PURPOSE_WORDS[purpose].sending} ${native.symbol} also takes ${native.symbol} for gas on top of the amount.`,
+    );
   }
   return sentences.join(" ");
 }
@@ -73,7 +93,7 @@ export const balanceDecision = (balances: BalanceResult, purpose: TokenPurpose =
  */
 export function resolveNextStep(resolution: Resolution, purpose: TokenPurpose = "swap"): string {
   const chain = resolution.chain.name;
-  const listed = `${purpose} token`;
+  const { listed } = PURPOSE_WORDS[purpose];
   switch (resolution.status) {
     case "resolved": {
       const { token } = resolution;

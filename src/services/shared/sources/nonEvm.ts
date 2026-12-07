@@ -8,6 +8,7 @@ import { logger } from "../../logger.js";
 import { buildMessage, buildNonEvmCancel, buildNonEvmDeposit } from "../../sodax.js";
 import { ActionError } from "../errors.js";
 import {
+  type DepositKind,
   MESSAGE_KINDS,
   type NonEvmSourceType,
   type NonEvmStep,
@@ -95,7 +96,8 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
       });
       return stepOf(family, source, message.kind, finish(raw));
     },
-    depositStep: (source, raw, expected) => stepOf(family, source, "bridge", finish(raw), expected),
+    depositStep: <K extends DepositKind = "bridge">(source: Source, raw: unknown, expected?: unknown, kind?: K) =>
+      stepOf(family, source, kind ?? ("bridge" as K), finish(raw), expected),
   };
 }
 

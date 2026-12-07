@@ -121,7 +121,7 @@ export function resolveExactly(
         : token.chainKey === resolution.chain.key && (!side || canUseAs(token, side));
     throw new ActionError("UNKNOWN_TOKEN", `That token doesn't resolve to exactly one ${catalog.product} token.`, {
       details: { field, ...(side && { side }) },
-      explain: `sodax_resolve_token${catalog.product === "bridge" ? " with for: bridge" : ""} lists the candidates.`,
+      explain: `sodax_resolve_token${catalog.product === "swap" ? "" : ` with for: ${catalog.product}`} lists the candidates.`,
       recovery: pickOr(field, resolutionOptions(resolution, { token: field, chain: chainField }, usable)),
     });
   }

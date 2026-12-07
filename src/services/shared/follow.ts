@@ -14,7 +14,7 @@ import { callerKeyHash } from "../requestContext.js";
 import { readWhileWaiting } from "../trackWait.js";
 import { TtlCache } from "../ttlCache.js";
 import { alertOperator } from "./alerts.js";
-import { ActionError, NOUN, type Product, SERVICE } from "./errors.js";
+import { ActionError, ID_FIELD, NOUN, type Product, SERVICE } from "./errors.js";
 import { type Records, type StoredRecord, waitedUntil } from "./recordStore.js";
 import { ask } from "./recovery.js";
 import { type Mark, checkSent } from "./sentTx.js";
@@ -124,7 +124,7 @@ export function afterSend(error: unknown, product: Product): unknown {
 function wrongTx(of: Product, chain: string, reason: "reverted" | "no_log" | "unseen" | "other"): ActionError {
   const product = NOUN[of];
   const which = `It is the hash of the ${product} transaction the wallet sent on ${chain}: not the approve's, and from a batch, the transaction hash wallet_getCallsStatus reports, not the batch id.`;
-  const id = of === "bridge" ? "bridgeId" : "quoteId";
+  const id = ID_FIELD[of];
   const [message, explain] = {
     reverted: [
       `That transaction failed on ${chain}.`,

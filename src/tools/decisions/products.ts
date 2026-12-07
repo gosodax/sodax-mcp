@@ -4,12 +4,12 @@
  * of one.
  */
 
-import type { Product } from "../../services/shared/errors.js";
+import { ID_FIELD, type Product } from "../../services/shared/errors.js";
 import type { ActionToolName } from "../nextAction.js";
 
 interface ProductTools {
-  /** The argument that names its record. */
-  field: "quoteId" | "bridgeId";
+  /** The argument that names its record (`ID_FIELD`). */
+  field: (typeof ID_FIELD)[Product];
   /** The tools that make its record. */
   prepare: readonly ActionToolName[];
   track: ActionToolName;
@@ -18,17 +18,28 @@ interface ProductTools {
 
 export const PRODUCT_TOOLS = {
   swap: {
-    field: "quoteId",
+    field: ID_FIELD.swap,
     prepare: ["sodax_swap_prepare"],
     track: "sodax_swap_submit_and_track",
     cancel: "sodax_swap_cancel",
   },
-  bridge: { field: "bridgeId", prepare: ["sodax_bridge_prepare"], track: "sodax_bridge_submit_and_track" },
+  bridge: { field: ID_FIELD.bridge, prepare: ["sodax_bridge_prepare"], track: "sodax_bridge_submit_and_track" },
   leverage: {
-    field: "quoteId",
+    field: ID_FIELD.leverage,
     prepare: ["sodax_leverage_deposit_prepare", "sodax_leverage_withdraw_prepare"],
     track: "sodax_leverage_submit_and_track",
     cancel: "sodax_leverage_cancel",
+  },
+  // Not an intent: nothing to cancel once the hub ran it.
+  moneyMarket: {
+    field: ID_FIELD.moneyMarket,
+    prepare: [
+      "sodax_mm_supply_prepare",
+      "sodax_mm_withdraw_prepare",
+      "sodax_mm_borrow_prepare",
+      "sodax_mm_repay_prepare",
+    ],
+    track: "sodax_mm_submit_and_track",
   },
 } as const satisfies Record<Product, ProductTools>;
 

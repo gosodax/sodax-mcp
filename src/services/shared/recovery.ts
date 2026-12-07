@@ -98,6 +98,7 @@ export const DEFAULT_RECOVERY: Record<ActionErrorCode, (product: Product) => Rec
     userActs("Can you set the recipient up to receive this token, then tell me once it's done?"),
   SWAP_REJECTED: () => END,
   BRIDGE_REJECTED: () => END,
+  MONEY_MARKET_REJECTED: () => END,
   SWAP_MISMATCH: () => END,
   BRIDGE_MISMATCH: () => END,
   PRICE_OFF_MARKET: () => END,

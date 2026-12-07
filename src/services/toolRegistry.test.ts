@@ -26,7 +26,7 @@ const README_PATH = join(__dirname, "..", "..", "README.md");
 
 beforeAll(() => {
   // Every static toolset, the way the HTTP server seeds the registry.
-  seedToolRegistry({ builder: true, swap: true, bridge: true, leverage: true });
+  seedToolRegistry({ builder: true, swap: true, bridge: true, leverage: true, moneyMarket: true });
 });
 
 describe("tool registry", () => {
@@ -124,8 +124,8 @@ describe("landing page template", () => {
   });
 
   it("derives the total tool count from the registry plus the live docs count", () => {
-    const { api, relay, swap, bridge, leverage, total } = getStaticToolCounts();
-    expect(total).toBe(api + relay + swap + bridge + leverage);
+    const { api, relay, swap, bridge, leverage, moneyMarketActions, total } = getStaticToolCounts();
+    expect(total).toBe(api + relay + swap + bridge + leverage + moneyMarketActions);
     const html = renderLandingPage("{{TOTAL_TOOLS}}", { networks: null, sdkDocsToolCount: 5 });
     expect(html).toBe(String(total + 5));
   });

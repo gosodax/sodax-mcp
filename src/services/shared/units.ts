@@ -54,3 +54,9 @@ export function formatUnits(base: bigint, decimals: number): string {
   const fraction = digits.slice(digits.length - decimals).replace(/0+$/, "");
   return fraction ? `${whole}.${fraction}` : whole;
 }
+
+/** An amount counted in `from` decimals, in `to` decimals, rounded down. */
+export function rescale(amount: bigint, from: number, to: number): bigint {
+  if (from === to) return amount;
+  return to > from ? amount * 10n ** BigInt(to - from) : amount / 10n ** BigInt(from - to);
+}

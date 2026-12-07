@@ -8,6 +8,7 @@
  */
 
 import type { BridgeWarning, PartnerFeeAmount } from "../services/bridge/prepare.js";
+import type { HealthFactors, MmAction } from "../services/moneyMarket/types.js";
 import type { IntentOperation } from "../services/shared/intent/records.js";
 
 export const ACTION_TOOL_NAMES = [
@@ -28,6 +29,13 @@ export const ACTION_TOOL_NAMES = [
   "sodax_leverage_withdraw_prepare",
   "sodax_leverage_submit_and_track",
   "sodax_leverage_cancel",
+  "sodax_mm_markets",
+  "sodax_mm_position",
+  "sodax_mm_supply_prepare",
+  "sodax_mm_withdraw_prepare",
+  "sodax_mm_borrow_prepare",
+  "sodax_mm_repay_prepare",
+  "sodax_mm_submit_and_track",
 ] as const;
 export type ActionToolName = (typeof ACTION_TOOL_NAMES)[number];
 
@@ -45,6 +53,12 @@ export const QUOTE_WARNINGS = [
   "rate_unchecked",
   "own_address_other_chain",
 ] as const;
+
+/**
+ * What a money market action's confirm summary warns of. `max_as_read`: the amount is the debt or the supply read at
+ * prepare, which interest moves on.
+ */
+export const MONEY_MARKET_WARNINGS = ["low_health_factor", "own_address_other_chain", "max_as_read"] as const;
 
 interface Amount {
   amount: string;
@@ -83,6 +97,21 @@ export type ConfirmSummary =
       partnerFee: PartnerFeeAmount;
       approve?: { spender: string; amount: string; symbol: string };
       warnings: (BridgeWarning | "own_address_other_chain")[];
+    }
+  | {
+      kind: "moneyMarket";
+      action: MmAction;
+      actionId: string;
+      expiresAt: string;
+      /** A supply or a repay: what leaves the wallet. */
+      send?: Amount;
+      /** A withdraw or a borrow: what the recipient gets. Nothing leaves the wallet. */
+      receive?: Amount;
+      recipient?: string;
+      /** The position's health factor around the action: `null` where it has no debt. */
+      healthFactor?: HealthFactors;
+      approve?: { spender: string; amount: string; symbol: string };
+      warnings: (typeof MONEY_MARKET_WARNINGS)[number][];
     }
   | { kind: "cancel"; chain: string; txHash: string }
   | { kind: "amount"; amount: string; symbol: string };

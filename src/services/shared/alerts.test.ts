@@ -191,6 +191,29 @@ describe("alertOperator", () => {
     expect(reason.length).toBeLessThanOrEqual(256);
   });
 
+  it("alerts a transaction the hub refused once, under its own title and from the submits' budget", () => {
+    vi.stubEnv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook");
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+    const refused = { ...FIELDS, product: "moneyMarket", reason: "no pool event for the supply" } as const;
+    expect(alertOperator("hub_refused", refused)).toBe(true);
+    // Whatever id it's tracked under, as a refused submit.
+    expect(alertOperator("hub_refused", { ...refused, id: "a-2" })).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const { embeds } = JSON.parse(String(fetch.mock.calls[0][1]?.body));
+    expect(embeds[0].title).toContain("the lending pool did not do it");
+    expect(embeds[0].title).toContain("user's hub wallet");
+    // Not the same alert as a refused submit of that transaction.
+    alertOperator("submit_refused", FIELDS);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    // Four more spend the hour's five for sent transactions; the next is held, by its kind.
+    for (let i = 0; i < 3; i++) alertOperator("submit_refused", { ...FIELDS, txHash: `0x${i}` });
+    alertOperator("hub_refused", { ...refused, txHash: "0x9" });
+    expect(fetch).toHaveBeenCalledTimes(5);
+    // A tool error still posts: its budget is apart.
+    alertOperator("swap_error", TOOL_ERROR);
+    expect(fetch).toHaveBeenCalledTimes(6);
+  });
+
   it("only logs without a webhook", () => {
     vi.stubEnv("DISCORD_WEBHOOK_URL", "");
     const fetch = vi.spyOn(globalThis, "fetch");

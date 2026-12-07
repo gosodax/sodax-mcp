@@ -1,0 +1,401 @@
+/**
+ * What a prepare checks before it builds, each refusal an `ActionError` with the reason in words and the fix: the
+ * largest amount that passes, the chains that can pay out. The hub simulation comes after these and only says yes or
+ * no, so a reason is worked out here or not at all.
+ *
+ * Every amount a guard takes or names is in the chain token's base units, as the user gave it; a reserve's and a
+ * position's figures, in vault token base units, are brought to it rounded down.
+ */
+
+import { HUB_CHAIN_KEY } from "@sodax/types";
+import { sameHex } from "../../constants.js";
+import { ActionError, type ErrorOption } from "../shared/errors.js";
+import { ask, pickOr } from "../shared/recovery.js";
+import { toChain } from "../shared/resolver.js";
+import { formatUnits, rescale } from "../shared/units.js";
+import { walletBalance } from "../sodax.js";
+import type { ChainInfo } from "../sodaxApi.js";
+import { healthFactorAfter, largestSafe, toBase } from "./position.js";
+import { type PayoutRoom, listedPayoutRoom, payoutRoom, supplyRoom, tokensOf } from "./reserves.js";
+import { payoutChains } from "./sources.js";
+import type { HealthFactors, MmAction, MmOutAction, MmReserve, MmUserSummary } from "./types.js";
+
+/** Under it after a withdraw or a borrow, the action is refused: the position could be liquidated at once. */
+export const HEALTH_FACTOR_MIN = 1;
+/** Under it after a withdraw or a borrow, the result asks the user to agree again. */
+export const HEALTH_FACTOR_WARN = 1.5;
+
+/** A chain's token an action sends or pays out. */
+export interface ChainSide {
+  chain: ChainInfo;
+  token: { address: string; symbol: string; decimals: number };
+}
+
+/** Why a guard refused, as `details.reason`. */
+export type MmRefusal =
+  | "inactive"
+  | "paused"
+  | "frozen"
+  | "borrowing_off"
+  | "supply_cap"
+  | "borrow_cap"
+  | "liquidity"
+  | "vault_unsupported"
+  | "vault_room"
+  | "payout_held"
+  | "rate_limit"
+  | "balance"
+  | "nothing_supplied"
+  | "over_supplied"
+  | "no_debt"
+  | "over_debt"
+  | "borrow_power"
+  | "health_factor";
+
+/** A chain token amount in the reserve's vault token base units: what the pool and the health factor count in. */
+export const toVaultUnits = (amount: bigint, { token }: ChainSide, reserve: { decimals: number }) =>
+  rescale(amount, token.decimals, reserve.decimals);
+
+/** A vault token amount in the chain token's base units, rounded down: never more than the pool's own figure. */
+export const toChainUnits = (amount: bigint, reserve: { decimals: number }, { token }: ChainSide) =>
+  rescale(amount, reserve.decimals, token.decimals);
+
+const shown = (amount: bigint, { token }: ChainSide) => `${formatUnits(amount, token.decimals)} ${token.symbol}`;
+
+/** A read that failed bare is the chain's; a refusal the read itself made stands. */
+export async function reading<T>(chain: ChainInfo, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof ActionError) throw error;
+    throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't read ${chain.name} right now.`, {
+      details: { chainKey: chain.key },
+    });
+  }
+}
+
+/** Where the reserves an action can use instead are listed. A withdraw or a repay has one reserve: its own. */
+const openFor = (action: MmAction) =>
+  action === "supply" || action === "borrow"
+    ? `sodax_mm_markets with action: "${action}" lists the reserves open for a ${action} now.`
+    : undefined;
+
+/** The reserve's state stops the action whatever the amount: another token may do. */
+const closed = (reason: MmRefusal, message: string, action: MmAction) => {
+  const explain = openFor(action);
+  return new ActionError("RESTRICTED_TOKEN", message, {
+    ...(explain && { explain }),
+    details: { reason, field: "token" },
+    recovery: ask("token"),
+  });
+};
+
+/**
+ * More than `most` can't pass: names it, and offers that amount when there is one, after any option in `elsewhere`:
+ * a chain that pays the whole amount out. With nothing left and no such chain, `none` says so and the calls end.
+ */
+function tooLarge(
+  reason: MmRefusal,
+  side: ChainSide,
+  most: bigint,
+  words: { some: (most: string) => string; none: string; explain?: string },
+  more: Record<string, unknown> = {},
+  elsewhere: ErrorOption[] = [],
+): ActionError {
+  const left = most > 0n ? most : 0n;
+  const maxAmount = formatUnits(left, side.token.decimals);
+  const smaller = `${shown(left, side)}${elsewhere.length > 0 ? ` on ${side.chain.name}` : ""}`;
+  const options = [...elsewhere, ...(left > 0n ? [{ label: smaller, args: { amount: maxAmount } }] : [])];
+  const question =
+    elsewhere.length === 0
+      ? `Do you want ${smaller} instead?`
+      : `Which chain do you want to be paid out on${left > 0n ? `, or do you want ${smaller} instead` : ""}?`;
+  return new ActionError("AMOUNT_TOO_LARGE", left > 0n ? words.some(shown(left, side)) : words.none, {
+    ...(words.explain && { explain: words.explain }),
+    details: { reason, field: "amount", maxAmount, ...more },
+    ...(options.length > 0 && { recovery: pickOr(elsewhere.length > 0 ? "toChain" : "amount", options, question) }),
+  });
+}
+
+/** Too large, at a price that gives no amount worth naming (near zero): refused with none offered. */
+const unbounded = (reason: MmRefusal, message: string, more: Record<string, unknown> = {}) =>
+  new ActionError("AMOUNT_TOO_LARGE", message, {
+    details: { reason, field: "amount", ...more },
+    recovery: ask("amount"),
+  });
+
+/**
+ * The reserve takes `action` of `amount` now: not retired, paused or frozen, borrowing on, under its cap, liquidity
+ * enough. A withdraw or a repay still works on a frozen reserve.
+ */
+export function checkReserve(reserve: MmReserve, action: MmAction, amount: bigint, side: ChainSide): void {
+  const { symbol } = side.token;
+  if (!reserve.active) {
+    throw closed("inactive", `The lending pool retired its ${symbol} reserve: no ${action} runs on it.`, action);
+  }
+  if (reserve.paused) {
+    throw closed(
+      "paused",
+      `The lending pool's ${symbol} reserve is paused: no ${action} runs until it is resumed.`,
+      action,
+    );
+  }
+  const opens = action === "supply" || action === "borrow";
+  if (opens && reserve.frozen) {
+    throw closed(
+      "frozen",
+      `The lending pool's ${symbol} reserve is frozen: it takes no new supply or borrow. A withdraw or a repay still works.`,
+      action,
+    );
+  }
+  if (action === "borrow" && !reserve.borrowingEnabled) {
+    throw closed("borrowing_off", `Borrowing ${symbol} is switched off in the lending pool.`, action);
+  }
+  const most = (vaultUnits: bigint) => toChainUnits(vaultUnits, reserve, side);
+  const asked = toVaultUnits(amount, side, reserve);
+  if (action === "supply" && reserve.supplyCap !== null && reserve.totalSupplied + asked > reserve.supplyCap) {
+    throw tooLarge("supply_cap", side, most(reserve.supplyCap - reserve.totalSupplied), {
+      some: left => `The lending pool's ${symbol} supply cap leaves room for ${left}.`,
+      none: `The lending pool's ${symbol} supply cap is reached: it takes no more now.`,
+    });
+  }
+  if (action === "borrow" && reserve.borrowCap !== null && reserve.totalBorrowed + asked > reserve.borrowCap) {
+    throw tooLarge("borrow_cap", side, most(reserve.borrowCap - reserve.totalBorrowed), {
+      some: left => `The lending pool's ${symbol} borrow cap leaves ${left} to borrow.`,
+      none: `The lending pool's ${symbol} borrow cap is reached: it lends no more now.`,
+    });
+  }
+  if ((action === "borrow" || action === "withdraw") && asked > reserve.availableLiquidity) {
+    throw tooLarge("liquidity", side, most(reserve.availableLiquidity), {
+      some: left => `The lending pool has ${left} left to pay out: the rest is lent.`,
+      none: `The lending pool has no ${symbol} left to pay out: all of it is lent.`,
+      explain: "More is there once borrowers repay or others supply.",
+    });
+  }
+}
+
+/** A supply or a repay from `side`: the vault takes its chain's token and has room for `amount`. A repay is a deposit too. */
+export async function checkSupplyRoom(side: ChainSide, amount: bigint): Promise<void> {
+  const { chain, token } = side;
+  const { supported, room } = await reading(toChain(HUB_CHAIN_KEY), () => supplyRoom(chain.key, token.address));
+  if (!supported) {
+    throw new ActionError(
+      "RESTRICTED_TOKEN",
+      `The SODAX vault takes no ${token.symbol} from ${chain.name} now, so a supply or a repay from there would fail.`,
+      {
+        explain:
+          "sodax_mm_markets with this token and no chain shows each chain it can be supplied from (supply.supported).",
+        details: { reason: "vault_unsupported" satisfies MmRefusal, field: "token" },
+        recovery: ask("chain", "token"),
+      },
+    );
+  }
+  if (room !== null && amount > room) {
+    throw tooLarge("vault_room", side, room, {
+      some: left => `The SODAX vault has room for ${left} more from ${chain.name}.`,
+      none: `The SODAX vault's cap for ${token.symbol} from ${chain.name} is reached: it takes no more from there now.`,
+      explain: "Each chain has its own cap in the vault: the same token from another chain may still be taken.",
+    });
+  }
+}
+
+/** `have` in its decimals is at least `need` in its own: compared across both precisions in integers. */
+const covers = (have: bigint, haveDecimals: number, need: bigint, needDecimals: number) =>
+  have * 10n ** BigInt(needDecimals) >= need * 10n ** BigInt(haveDecimals);
+
+/**
+ * The other chains that can pay `amount` of the reserve's token out, by the figures a listing keeps (up to 30 seconds
+ * old): named as a place to try, where the prepare reads afresh. One that can't be read isn't named. Each comes with
+ * the reserve's token there, the first that pays: `token` is looked up on the payout chain, where the one given for
+ * this chain may not resolve.
+ */
+async function chainsPaying(
+  vault: string,
+  side: ChainSide,
+  amount: bigint,
+): Promise<{ chain: ChainInfo; token: string }[]> {
+  const payouts = new Set(payoutChains());
+  const others = tokensOf(vault).filter(token => token.chainKey !== side.chain.key && payouts.has(token.chainKey));
+  const paying = await Promise.all(
+    others.map(async token => {
+      const room = await listedPayoutRoom(token.chainKey, token.address).catch(() => undefined);
+      return room && covers(room.available, token.decimals, amount, side.token.decimals) ? [token] : [];
+    }),
+  );
+  const first = new Map<string, string>();
+  for (const token of paying.flat()) if (!first.has(token.chainKey)) first.set(token.chainKey, token.address);
+  return [...first].map(([chainKey, token]) => ({ chain: toChain(chainKey), token }));
+}
+
+/**
+ * A withdraw or a borrow paid out to `side`: the vault holds `amount` of its chain's token and the chain's rate limit
+ * lets it out now, where it can be read (`rateLimitUnchecked` on the room returned says it wasn't). A refusal names
+ * the chains that can pay it out. The bucket is every user's: it can be used up between this check and the last hop,
+ * which then waits for the refill.
+ */
+export async function checkPayout(side: ChainSide, amount: bigint, vault: string): Promise<PayoutRoom> {
+  const { chain, token } = side;
+  const room = await reading(chain, () => payoutRoom(chain.key, token.address));
+  const { held, rateLimit, available } = room;
+  if (amount <= available) return room;
+  const paying = await chainsPaying(vault, side, amount);
+  const elsewhere = paying.map(entry => entry.chain);
+  const names = elsewhere.map(({ name }) => name).join(", ");
+  const others = elsewhere.length > 0 ? { payoutChains: elsewhere } : {};
+  const paysElsewhere = names ? `${shown(amount, side)} can be paid out now to ${names}.` : "";
+  const overHeld = amount > held;
+  // A vault that holds too little doesn't refill: the wait is the rate limit's alone.
+  const seconds = overHeld ? undefined : refillSec(amount, available, rateLimit);
+  const words = overHeld
+    ? {
+        some: (left: string) =>
+          `Only ${left} can be paid out to ${chain.name} now: the SODAX vault holds no more of it.`,
+        none: `Nothing can be paid out in ${token.symbol} to ${chain.name} now: the SODAX vault holds none of it.`,
+        explain: paysElsewhere || undefined,
+      }
+    : {
+        some: (left: string) => `${chain.name}'s rate limit, shared by every user, lets ${left} out now.`,
+        none: `${chain.name}'s rate limit on ${token.symbol}, shared by every user, lets nothing out now.`,
+        explain: [refill(amount, seconds, rateLimit), paysElsewhere].filter(Boolean).join(" ") || undefined,
+      };
+  const more = { ...others, ...(seconds !== undefined && { refillSec: seconds }) };
+  const options = paying.map(entry => ({
+    label: entry.chain.name,
+    args: { toChain: entry.chain.key, token: entry.token },
+  }));
+  throw tooLarge(overHeld ? "payout_held" : "rate_limit", side, available, words, more, options);
+}
+
+/** How long until the bucket holds `amount`, where it ever can. */
+function refillSec(
+  amount: bigint,
+  available: bigint,
+  rateLimit: { max: bigint; ratePerSecond: bigint } | null,
+): number | undefined {
+  if (!rateLimit || rateLimit.ratePerSecond <= 0n || amount > rateLimit.max) return undefined;
+  const short = amount - available;
+  return Number((short + rateLimit.ratePerSecond - 1n) / rateLimit.ratePerSecond);
+}
+
+function refill(amount: bigint, seconds: number | undefined, rateLimit: { max: bigint } | null) {
+  if (seconds !== undefined) return `It refills: the amount fits in about ${Math.ceil(seconds / 60)} minutes.`;
+  return rateLimit && amount > rateLimit.max
+    ? "The amount is above the limit's size: it never fits in one payout."
+    : "";
+}
+
+/** The wallet holds `amount` of the token on its chain. A failed read is the chain's, never a balance of 0. */
+export async function checkBalance(side: ChainSide, address: string, amount: bigint): Promise<void> {
+  const { chain, token } = side;
+  // `null`: an account that doesn't exist yet holds nothing.
+  const balance = (await reading(chain, () => walletBalance(chain.key, address, token))) ?? 0n;
+  if (balance >= amount) return;
+  throw tooLarge("balance", side, balance, {
+    some: held => `The wallet holds ${held} on ${chain.name}, less than the ${shown(amount, side)} asked.`,
+    none: `The wallet holds no ${token.symbol} on ${chain.name}.`,
+  });
+}
+
+/** What the wallet supplied to (`supplied`) or owes (`borrowed`) the reserve, in the chain token's base units. */
+export function positionAmount(
+  summary: MmUserSummary,
+  reserve: MmReserve,
+  side: ChainSide,
+  what: "supplied" | "borrowed",
+): bigint {
+  const row = summary.rows.find(candidate => sameHex(candidate.vault, reserve.vault));
+  return toChainUnits(row?.[what] ?? 0n, reserve, side);
+}
+
+/**
+ * A withdraw takes no more than is supplied, and a repay sends no more than the debt: `most` is that figure, from
+ * `positionAmount`. With none at all, or less than one base unit of the chain's token, there is nothing to act on.
+ */
+export function checkWithin(action: "withdraw" | "repay", side: ChainSide, amount: bigint, most: bigint): void {
+  if (most > 0n && amount <= most) return;
+  const { symbol } = side.token;
+  const withdraw = action === "withdraw";
+  const reason = withdraw ? (["nothing_supplied", "over_supplied"] as const) : (["no_debt", "over_debt"] as const);
+  throw tooLarge(reason[most > 0n ? 1 : 0], side, most, {
+    some: left =>
+      withdraw
+        ? `The position has ${left} supplied: a withdraw takes no more.`
+        : `The position owes ${left}: a repay sends no more than the debt.`,
+    none: withdraw ? `The position has no ${symbol} supplied to withdraw.` : `The position owes no ${symbol} to repay.`,
+    explain: "A position belongs to the chain and address it was supplied from.",
+  });
+}
+
+/**
+ * A borrow stays within what the position can still borrow at its loan-to-value, the pool's own figure: the pool
+ * refuses more, well before the health factor reaches 1. A reserve with no price is left to the health factor's check.
+ */
+export function checkBorrowPower(summary: MmUserSummary, reserve: MmReserve, side: ChainSide, amount: bigint): void {
+  if (reserve.priceUsd === null || !(reserve.priceUsd > 0)) return;
+  const usd = Number(formatUnits(amount, side.token.decimals)) * reserve.priceUsd;
+  // The two sides are floats of the same figures: a borrow of exactly what is left passes.
+  if (usd <= summary.availableToBorrowUsd * (1 + 1e-9)) return;
+  const most = toBase(summary.availableToBorrowUsd / reserve.priceUsd, side.token.decimals);
+  if (most === null) throw unbounded("borrow_power", "That is more than the position's collateral lets it borrow.");
+  throw tooLarge("borrow_power", side, most, {
+    some: left => `The position's collateral lets it borrow ${left} more.`,
+    none: "The position has no collateral left to borrow against.",
+    explain: "A borrow draws on what the same chain and address supplied as collateral.",
+  });
+}
+
+/**
+ * Whether a withdraw or a borrow leaves the health factor (`after`) lower than it is. What it is comes from the same
+ * maths as `after`, not the pool's own figure, so an action that changes nothing compares equal: a withdraw of what
+ * isn't collateral lowers nothing, whatever the factor.
+ */
+export function lowersHealthFactor(
+  summary: MmUserSummary,
+  reserve: MmReserve,
+  action: MmOutAction,
+  after: number | null,
+): after is number {
+  if (after === null) return false;
+  const now = healthFactorAfter(summary, reserve, { action, amount: 0n });
+  return now === null || after < now;
+}
+
+/**
+ * The health factor before and after `action` of `amount`, at the prices and thresholds read. A withdraw or a borrow
+ * that lowers it to under `HEALTH_FACTOR_MIN` is refused with the largest amount that passes.
+ */
+export function checkHealthFactor(
+  summary: MmUserSummary,
+  reserve: MmReserve,
+  side: ChainSide,
+  { action, amount }: { action: Exclude<MmAction, "supply">; amount: bigint },
+): HealthFactors {
+  const change = { action, amount: toVaultUnits(amount, side, reserve) };
+  const healthFactor = { before: summary.healthFactor, after: healthFactorAfter(summary, reserve, change) };
+  const { after } = healthFactor;
+  if (action === "repay" || !lowersHealthFactor(summary, reserve, action, after) || after >= HEALTH_FACTOR_MIN) {
+    return healthFactor;
+  }
+  const safe = largestSafe(summary, reserve, action, HEALTH_FACTOR_MIN);
+  if (safe === null) {
+    throw unbounded(
+      "health_factor",
+      `That would leave the position's health factor under ${HEALTH_FACTOR_MIN}, where it is liquidated.`,
+      { healthFactor },
+    );
+  }
+  const most = toChainUnits(safe, reserve, side);
+  const verb = action === "borrow" ? "borrowed" : "withdrawn";
+  throw tooLarge(
+    "health_factor",
+    side,
+    most,
+    {
+      some: left =>
+        `That would leave the position's health factor under ${HEALTH_FACTOR_MIN}, where it is liquidated: at most ${left} can be ${verb}.`,
+      none: `Any ${action} of ${side.token.symbol} would leave the position's health factor under ${HEALTH_FACTOR_MIN}, where it is liquidated.`,
+      explain: "Repaying debt or supplying more collateral first raises it.",
+    },
+    { healthFactor },
+  );
+}

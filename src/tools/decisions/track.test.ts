@@ -92,6 +92,13 @@ describe("what follows a tracked swap", () => {
     expect(swap({ status: "needs_support", reason: "stalled", alerted: false })).toMatchObject({ outcome: "unknown" });
   });
 
+  it("says the hub ran it and the pool didn't, with nothing coming back by itself", () => {
+    const refused = swap({ status: "needs_support", reason: "hub_refused", alerted: true });
+    expect(refused).toMatchObject({ terminal: true, outcome: "held" });
+    expect(refused.nextStep).toContain("the lending pool did not carry it out, and nothing moves back by itself");
+    expect(refused.nextStep).toContain(`give the transaction hash ${TX}`);
+  });
+
   it("asks for the quoteId when the record is gone, keeping the hash", () => {
     expect(swap({ status: "not_found" })).toMatchObject({
       terminal: false,

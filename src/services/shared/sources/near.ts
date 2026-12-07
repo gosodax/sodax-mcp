@@ -16,12 +16,16 @@ export const NEAR = nonEvmAdapter({
     }),
   // An Ethereum-style account sends through a relayer to its own account contract: nothing shows the swap and bridge
   // services follow a deposit made that way, so none is prepared.
-  checkSender(address) {
+  checkSender(address, { many, field } = { many: "Swaps", field: "fromAddress" }) {
     if (!address.startsWith("0x")) return;
-    throw new ActionError("INVALID_ADDRESS", "Swaps from an Ethereum-style (0x) NEAR account aren't supported here.", {
-      explain: "A named NEAR account (such as alice.near) or a 64-hex implicit one can send.",
-      details: { field: "fromAddress" },
-      recovery: ask("fromAddress"),
-    });
+    throw new ActionError(
+      "INVALID_ADDRESS",
+      `${many} from an Ethereum-style (0x) NEAR account aren't supported here.`,
+      {
+        explain: "A named NEAR account (such as alice.near) or a 64-hex implicit one can send.",
+        details: { field },
+        recovery: ask(field),
+      },
+    );
   },
 });

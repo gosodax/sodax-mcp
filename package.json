@@ -19,6 +19,7 @@
     "e2e:canary": "tsx scripts/e2e/swapCanary.ts",
     "e2e:bridge": "tsx scripts/e2e/bridgeCanary.ts",
     "e2e:leverage": "tsx scripts/e2e/leverageCanary.ts",
+    "e2e:money-market": "tsx scripts/e2e/moneyMarketCanary.ts",
     "eval": "vitest run --config vitest.eval.config.ts",
     "prepare": "husky",
     "clean": "rm -rf dist"

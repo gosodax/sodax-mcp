@@ -7,6 +7,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { getBridgeCatalog } from "../services/bridge/catalog.js";
+import { getMoneyMarketCatalog } from "../services/moneyMarket/catalog.js";
 import { getRequestContext } from "../services/requestContext.js";
 import { BALANCE_FRESH_SEC, readBalances } from "../services/shared/balance.js";
 import { ActionError, NOUN, type Product } from "../services/shared/errors.js";
@@ -16,9 +17,11 @@ import { DEFAULT_DEADLINE_MINUTES, DEFAULT_SLIPPAGE_BPS } from "../services/shar
 import { trackIntentWaiting } from "../services/shared/intent/track.js";
 import { resolveToken } from "../services/shared/resolver.js";
 import { type SecretField, secretRefusalText } from "../services/shared/secrets.js";
+import type { TokenCatalog } from "../services/shared/tokens.js";
 import { amountText } from "../services/shared/units.js";
 import { SWAP } from "../services/swap/flow.js";
 import { quoteSwap } from "../services/swap/quote.js";
+import { toolsetLabel } from "../services/toolsets.js";
 import { TRACK_WAIT_SEC } from "../services/trackWait.js";
 import { registerActionTool } from "./actionTool.js";
 import { type TokenPurpose, balanceDecision, resolveDecision, withFeeTip } from "./decisions/common.js";
@@ -163,25 +166,52 @@ export function registerSwapTools(server: McpServer): void {
   );
 }
 
-/** The tools a connection has, that the token tools serve: the swap's first when both are on. */
+/** The tools a connection has, that the token tools serve: the swap's first when several are on. */
 type Purposes = readonly [TokenPurpose, ...TokenPurpose[]];
 
-// Which list a token is looked up in, among the tools this connection has: the bridge's differs from the swap's.
+/** What a token tool's own description calls each purpose: what its `for` is for, and its token. */
+const PURPOSE_TEXT: Record<TokenPurpose, { what: string; token: string }> = {
+  swap: { what: "a swap", token: "a swap's token" },
+  bridge: { what: "a bridge", token: "a bridge's token" },
+  moneyMarket: { what: "the money market", token: "a money market token" },
+};
+
+/** "a", "a or b", "a, b or c". */
+const joined = (words: readonly string[], last: "and" | "or") =>
+  [words.slice(0, -1).join(", "), words.at(-1)].filter(Boolean).join(` ${last} `);
+const either = (words: readonly string[]) => joined(words, "or");
+
+// Why the lists differ, for the purposes a connection has besides its default.
+const listsDiffer = (purposes: Purposes) =>
+  [
+    purposes.includes("bridge") && purposes[0] === "swap" ? "Some tokens bridge but don't swap." : undefined,
+    purposes.includes("moneyMarket") ? "The money market lists its own tokens." : undefined,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+// Which list a token is looked up in, among the tools this connection has: each toolset's differs.
 const purposeArg = (purposes: Purposes) =>
   z
     .enum(purposes)
     .default(purposes[0])
     .describe(
       purposes.length > 1
-        ? `"${purposes[0]}" (the default) or "${purposes[1]}": which tool the token is for. Some tokens bridge but don't swap.`
+        ? `"${purposes[0]}" (the default) or ${either(purposes.slice(1).map(purpose => `"${purpose}"`))}: which tool the token is for. ${listsDiffer(purposes)}`
         : `"${purposes[0]}": the only tools this connection has.`,
     );
 
-const catalogFor = async (purpose: TokenPurpose) => (purpose === "bridge" ? getBridgeCatalog() : getSwapCatalog());
+const CATALOGS: Record<TokenPurpose, () => TokenCatalog | Promise<TokenCatalog>> = {
+  swap: getSwapCatalog,
+  bridge: getBridgeCatalog,
+  moneyMarket: getMoneyMarketCatalog,
+};
+const catalogFor = async (purpose: TokenPurpose) => CATALOGS[purpose]();
 
 /**
- * The token lookup and balance read, for the swap, bridge and leverage tools alike: registered once for those the
- * connection has, counted under `module`, the first of them. The leverage tools look tokens up in the swap's list.
+ * The token lookup and balance read, for the swap, bridge, leverage and money market tools alike: registered once for
+ * those the connection has, counted under `module`, the first of them. The leverage tools look tokens up in the swap's
+ * list.
  */
 export function registerTokenTools(
   server: McpServer,
@@ -189,11 +219,25 @@ export function registerTokenTools(
   module: Product = purposes[0],
 ): void {
   const both = purposes.length > 1;
-  const tools = both ? "The swap and bridge tools" : `The ${module} tools`;
+  const others = purposes.slice(1);
+  const tools = both ? `The ${joined(purposes.map(toolsetLabel), "and")} tools` : `The ${toolsetLabel(module)} tools`;
+  /** How the description says which `for` to pass, for each purpose that isn't the default. */
+  const withFor = (text: "what" | "token") =>
+    both ? `, with ${either(others.map(purpose => `for: ${purpose} for ${PURPOSE_TEXT[purpose][text]}`))}` : "";
+  // A money market supply or repay checks the wallet's balance itself: that toolset isn't one that doesn't.
+  const unchecked = purposes.includes("moneyMarket")
+    ? purposes.filter(purpose => purpose !== "moneyMarket").map(toolsetLabel)
+    : undefined;
+  const noCheck = !unchecked
+    ? `${tools} don't check balances; use`
+    : unchecked.length > 0
+      ? `The ${joined(unchecked, "and")} tools don't check balances; use`
+      : "Use";
+  const sent = both ? either(purposes.map(purpose => `a ${NOUN[purpose]}`)) : `a ${NOUN[module]}`;
   registerActionTool(
     server,
     "sodax_resolve_token",
-    `Look up a token on a chain: its address, decimals and hub asset. ${tools} take symbols themselves; use this when one returns UNKNOWN_TOKEN${both ? ", with for: bridge for a bridge" : ""}. Returns resolved, ambiguous (ask the user to pick; never guess) or not_found (with suggestions).`,
+    `Look up a token on a chain: its address, decimals and hub asset. ${tools} take symbols themselves; use this when one returns UNKNOWN_TOKEN${withFor("what")}. Returns resolved, ambiguous (ask the user to pick; never guess) or not_found (with suggestions).`,
     {
       chain: chainArg().describe(
         'Chain name, ticker or key, e.g. "Arbitrum", "arb" or "0xa4b1.arbitrum", or EVM chain id (e.g. "42161").',
@@ -213,7 +257,7 @@ export function registerTokenTools(
   registerActionTool(
     server,
     "sodax_get_balance",
-    `Read a wallet's native balance on a chain and, optionally, one token's. ${tools} don't check balances; use this when the user isn't sure they hold enough${both ? ", with for: bridge for a bridge's token" : ""}. Figures can be up to ${BALANCE_FRESH_SEC} seconds old; after sending ${both ? "a swap or a bridge" : `a ${NOUN[module]}`}, follow it with its submit_and_track tool rather than re-reading balances.`,
+    `Read a wallet's native balance on a chain and, optionally, one token's. ${noCheck} this when the user isn't sure they hold enough${withFor("token")}. Figures can be up to ${BALANCE_FRESH_SEC} seconds old; after sending ${sent}, follow it with its submit_and_track tool rather than re-reading balances.`,
     {
       chain: chainArg().describe(
         'Chain name, ticker or key, e.g. "Arbitrum", "arb" or "0xa4b1.arbitrum", or EVM chain id (e.g. "42161").',

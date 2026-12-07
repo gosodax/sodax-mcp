@@ -1482,6 +1482,34 @@
             </div>
           </div>
         </details>
+        <details class="tool-module" {{MONEY_MARKET_CARD_HIDDEN}}>
+          <summary>
+            <div class="tool-summary-left">
+              <div class="tool-icon"><i data-lucide="landmark"></i></div>
+              <div class="tool-summary-text">
+                <h3>Money Market</h3>
+                <p>Supply, borrow, repay and withdraw on the lending pool from your own chain; your wallet signs</p>
+              </div>
+            </div>
+            <div class="tool-summary-right">
+              <span class="badge">{{MONEY_MARKET_ACTION_TOOLS}} tools</span>
+              <span class="tool-source-tag">SODAX hub</span>
+              <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+          </summary>
+          <div class="tool-detail">
+            <div class="tool-list">
+              <div class="tool-item"><code>sodax_mm_markets</code><span>Each reserve's rates and limits, and per chain what can be supplied and paid out now</span></div>
+              <div class="tool-item"><code>sodax_mm_position</code><span>What an address supplied and borrowed through a chain, and its health factor</span></div>
+              <div class="tool-item"><code>sodax_mm_supply_prepare</code><span>The transactions for your wallet to sign: an approve if needed, then the supply</span></div>
+              <div class="tool-item"><code>sodax_mm_withdraw_prepare</code><span>One message for your wallet to sign, paid out on the chain you pick: no token leaves it</span></div>
+              <div class="tool-item"><code>sodax_mm_borrow_prepare</code><span>A borrow against the position, with the health factor before and after</span></div>
+              <div class="tool-item"><code>sodax_mm_repay_prepare</code><span>A repay of a debt, or of all of it as read now</span></div>
+              <div class="tool-item"><code>sodax_mm_submit_and_track</code><span>Hand a sent supply, repay, borrow or withdraw to the relay and report where it is</span></div>
+              <div class="tool-item"><code>/mcp?profile=moneyMarket</code><span>Connect with an <code>x-api-key</code> header</span></div>
+            </div>
+          </div>
+        </details>
 
         <details class="tool-module">
           <summary>

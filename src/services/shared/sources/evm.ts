@@ -34,6 +34,7 @@ import type {
   Source,
   SourceAdapter,
   Step,
+  StepKind,
   StepTx,
   SwapToBuild,
 } from "./types.js";
@@ -190,7 +191,7 @@ export function toStepTx(tx: EvmTx, chainId: number): StepTx {
  * The approve and the step it's for as one atomic EIP-5792 batch, for a wallet that batches. A reset stays out: it must
  * land first.
  */
-export function approveBatch(chainId: number, from: string, step: "swap" | "deposit" | "bridge"): Batch {
+export function approveBatch(chainId: number, from: string, step: Exclude<StepKind, MessageKind>): Batch {
   return {
     replaces: ["approve", step],
     method: "wallet_sendCalls",

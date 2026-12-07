@@ -54,12 +54,18 @@ export interface Allowance {
   amount: string;
 }
 
-/** Why the user's wallet messages their own hub wallet: a vault withdraw, or a cancel. */
-export const MESSAGE_KINDS = ["withdraw", "cancel"] as const;
+/** Why the user's wallet messages their own hub wallet: a vault or money market withdraw, a cancel, or a borrow. */
+export const MESSAGE_KINDS = ["withdraw", "cancel", "borrow"] as const;
 export type MessageKind = (typeof MESSAGE_KINDS)[number];
 
-/** What a step does, past any approval: a swap, a vault deposit, a bridge, or a message to the user's hub wallet. */
-export type StepKind = "swap" | "deposit" | "bridge" | MessageKind;
+/**
+ * What a step does, past any approval: a swap, a vault deposit, a bridge, a money market supply or repay, or a
+ * message to the user's hub wallet.
+ */
+export type StepKind = "swap" | "deposit" | "bridge" | "supply" | "repay" | MessageKind;
+
+/** What a deposit built outside a swap carries to the hub (`SourceAdapter.depositStep`). */
+export type DepositKind = "bridge" | "supply" | "repay";
 
 /** A step an EVM wallet sends. */
 export interface EvmStep {
@@ -139,8 +145,11 @@ export interface SourceAdapter {
   commitsHash: boolean;
   /** A read a ready quote makes first where building the swap doesn't read the chain, so a dead RPC fails then. */
   probe?(chainKey: string): Promise<unknown>;
-  /** Refuses a sender whose swaps or bridges nothing here is known to follow. */
-  checkSender?(address: string): void;
+  /**
+   * Refuses a sender whose swaps or bridges nothing here is known to follow. `as` words the refusal for another
+   * product: what is sent, in the plural, and the argument that names the sender.
+   */
+  checkSender?(address: string, as?: { many: string; field: string }): void;
   /** The steps the user's wallet sends for the checked intent, checked as far as the family allows. */
   prepareSwap(source: Source, swap: SwapToBuild): Promise<{ steps: Step[]; batch?: Batch }>;
   /** The cancel step for the hub's intent, checked before anyone signs it. */
@@ -153,7 +162,13 @@ export interface SourceAdapter {
   message<K extends MessageKind>(source: Source, message: HubMessage<K>, expected?: unknown): Promise<MessageStep<K>>;
   /**
    * A non-EVM family's bridge deposit as its wallet signs it, from the raw tx the SDK built: checked as a swap's
-   * (`callsPinned`, against `expected`, the Bridge API's own build's target), then readied (`finish`).
+   * (`callsPinned`, against `expected`, the Bridge API's own build's target), then readied (`finish`). `kind` names a
+   * deposit that isn't a bridge's: a money market supply or repay.
    */
-  depositStep?(source: Source, raw: unknown, expected?: unknown): NonEvmStep;
+  depositStep?<K extends DepositKind = "bridge">(
+    source: Source,
+    raw: unknown,
+    expected?: unknown,
+    kind?: K,
+  ): NonEvmStep & { kind: K };
 }

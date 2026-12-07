@@ -1,10 +1,10 @@
 # The nextAction contract
 
-Every swap, bridge and leverage tool result, errors included, carries one `nextAction`: what happens next and who does it.
+Every swap, bridge, leverage and money market tool result, errors included, carries one `nextAction`: what happens next and who does it.
 `nextStep` says the same as an instruction in a sentence; both come from one decision, so they don't disagree.
 `terminal` is true exactly when the action is `done`, and `outcome` then says where the funds ended up: `succeeded`,
 `sent` (on their way to the recipient, by a last step this server can't see), `cancelled`, `refunding`, `failed`
-(nothing was swapped, bridged or deposited), `held` (not lost, and SODAX's team recovers them) or `unknown`. Each type's fields
+(nothing was swapped, bridged, deposited or supplied), `held` (not lost, and SODAX's team recovers them) or `unknown`. Each type's fields
 are in the JSON Schema served as the MCP resource `sodax://next-action/schema`.
 
 There are four types. None contains another action, and every call is given with its arguments in full.
@@ -20,7 +20,7 @@ What to keep to:
 
 - **Arguments.** Use each call's `args` as given. The only values to add are the fields an `ask_user`'s `answer`
   names and the hash a `wallet_send`'s `afterSend.needs` names. Never carry arguments over from an earlier call.
-- **Waiting.** Nothing here is counted. While a swap, bridge or vault deposit or withdraw waits, the result is a `call_tool` of the same tool;
+- **Waiting.** Nothing here is counted. While a swap, bridge, vault deposit or withdraw, or money market action waits, the result is a `call_tool` of the same tool;
   the server knows how long it has waited and answers `needs_support` once that is too long. A failure that may pass
   is a `call_tool` of the same call; the server ends it with a `done` once it has kept failing too long (a few
   minutes before anything was sent, the transfer's own wait after).
@@ -30,9 +30,12 @@ What to keep to:
   result's `batch` instead: `batch.method` with `batch.params` plus `calls`, the `{to, value, data}` of each step
   `batch.replaces` names, in order, once any step it doesn't replace is mined. From a batch, save the batch id at once and use the
   transaction hash `wallet_getCallsStatus` reports, never the batch id.
-- **Never send again.** After a `wallet_send`, no result asks for the swap, the bridge, or the vault deposit or withdraw to be sent a second time,
+- **Never send again.** After a `wallet_send`, no result asks for the swap, the bridge, the vault deposit or withdraw, or the money market action to be sent a second time,
   and none should be: a result that can't say where the funds are sends the user to SODAX's help desk with the
   transaction hash and the result's `requestId`.
+- **Money market.** A supply, repay, borrow or withdraw is not an intent: it has no cancel, and nothing it sent comes
+  back by itself. A withdraw or a borrow that would leave the position's health factor under 1.5 answers with an
+  `ask_user` and no steps: only when the user says yes, make its option's call, which returns the `wallet_send`.
 - **Cancels.** One cancel is taken per swap or vault deposit: once a sent cancel's hash was given, every later answer follows it and
   no other is built, even when a call leaves the hash out. A cancel that failed on chain cancelled nothing, and its
   result says to build another.

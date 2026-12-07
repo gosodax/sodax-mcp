@@ -1,0 +1,78 @@
+/**
+ * Where a money market action can start and pay out, as data: a family is on for an action once its step is built and
+ * checked as far as a swap's from that family is, and the hub simulates its call list. The hub itself is its own stage.
+ */
+
+import { ActionError } from "../shared/errors.js";
+import { pickOr } from "../shared/recovery.js";
+import { chainOptions, toChain } from "../shared/resolver.js";
+import { pinnedSourceOf } from "../shared/sources/index.js";
+import type { Source, SourceChain, SourceFamily } from "../shared/sources/types.js";
+import type { ChainInfo } from "../sodaxApi.js";
+import { getMoneyMarketCatalog } from "./catalog.js";
+import { MM_ACTIONS, type MmAction } from "./types.js";
+
+/**
+ * The actions each family's wallets can start. A Sui deposit calls the asset manager's upgraded package, which only
+ * the chain names: a swap checks it against the Swaps API's own build, and a supply or a repay has no such build, so
+ * both stay off there. A Sui message calls the packaged connection, which is checked.
+ */
+export const MM_SOURCE_ACTIONS: Record<SourceFamily, readonly MmAction[]> = {
+  EVM: MM_ACTIONS,
+  NEAR: MM_ACTIONS,
+  STELLAR: MM_ACTIONS,
+  SUI: ["withdraw", "borrow"],
+  SOLANA: MM_ACTIONS,
+  INJECTIVE: MM_ACTIONS,
+};
+
+// From the hub the wallet router runs the calls and nothing is relayed: another build, and another follow.
+const startsHere = (source: SourceChain, action: MmAction) =>
+  source.kind !== "hub" && MM_SOURCE_ACTIONS[source.adapter.family].includes(action);
+
+/** The money market's chains whose pinned source passes `on`. */
+function chainsWhere(on: (source: SourceChain) => boolean): ChainInfo[] {
+  return Object.keys(getMoneyMarketCatalog().tokens)
+    .filter(chainKey => {
+      const source = pinnedSourceOf(chainKey);
+      return source !== undefined && on(source);
+    })
+    .map(toChain);
+}
+
+function unsupported(chain: ChainInfo, action: MmAction): ActionError {
+  const sources = chainsWhere(source => startsHere(source, action));
+  const names = sources.map(({ name }) => name).join(", ");
+  return new ActionError("UNSUPPORTED_SOURCE", `A ${action} can't start from ${chain.name} here yet.`, {
+    ...(names && { explain: `A ${action} can start only from ${names}.` }),
+    details: { field: "chain", ...(sources.length > 0 && { sourceChains: sources }) },
+    recovery: pickOr("chain", chainOptions(sources, "chain")),
+  });
+}
+
+/**
+ * Refuses a source chain no `action` starts from yet (`UNSUPPORTED_SOURCE`), naming the chains one does start from.
+ */
+export function checkMmSource(source: Source, action: MmAction): void {
+  if (!startsHere(source, action)) throw unsupported(source.chain, action);
+}
+
+/** The source `action` starts from on `chain`, pinned from the SDK config, or the same refusal. */
+export function mmSourceFor(chain: ChainInfo, action: MmAction): Source {
+  const pinned = pinnedSourceOf(chain.key);
+  if (!pinned) throw unsupported(chain, action);
+  const source = { ...pinned, chain };
+  checkMmSource(source, action);
+  return source;
+}
+
+/**
+ * The keys of the chains a withdraw or a borrow can pay out to: the spokes of a family a source is pinned for. The
+ * vault's share is read for each; the rate limit only where `rateLimitReadable`.
+ */
+export function payoutChains(): string[] {
+  return chainsWhere(source => source.kind === "spoke").map(({ key }) => key);
+}
+
+/** Whether a chain's rate limit can be read here: only an EVM spoke's. Elsewhere a payout goes unchecked against it. */
+export const rateLimitReadable = (chainKey: string): boolean => pinnedSourceOf(chainKey)?.adapter.family === "EVM";

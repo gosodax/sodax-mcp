@@ -157,7 +157,7 @@ function stubLeverage(stub: Stub = {}) {
 
 /** Calls a leverage tool on a fresh leverage-only connection, checking its result against the output schema. */
 async function call(name: string, args: Record<string, unknown>) {
-  const client = await mcpClient({ builder: false, swap: false, bridge: false, leverage: true });
+  const client = await mcpClient({ builder: false, swap: false, bridge: false, leverage: true, moneyMarket: false });
   await client.listTools();
   const result = await client.callTool({ name, arguments: args });
   await client.close();

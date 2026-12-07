@@ -9,8 +9,8 @@ import {
   selectToolsets,
 } from "./profiles.js";
 
-const on = { switches: { swap: true, bridge: false, leverage: false } };
-const off = { switches: { swap: false, bridge: false, leverage: false } };
+const on = { switches: { swap: true, bridge: false, leverage: false, moneyMarket: false } };
+const off = { switches: { swap: false, bridge: false, leverage: false, moneyMarket: false } };
 const keyed = { apiKey: "valid" } as const;
 const keyless = { apiKey: "missing" } as const;
 const malformed = { apiKey: "malformed" } as const;
@@ -35,6 +35,7 @@ describe("selectToolsets", () => {
       swap: true,
       bridge: false,
       leverage: false,
+      moneyMarket: false,
     });
   });
 
@@ -45,6 +46,7 @@ describe("selectToolsets", () => {
       swap: false,
       bridge: false,
       leverage: false,
+      moneyMarket: false,
       keyHint: expect.any(String),
     });
     expect(selection.keyHint).toContain("x-api-key header");
@@ -83,12 +85,14 @@ describe("selectToolsets", () => {
       swap: false,
       bridge: false,
       leverage: false,
+      moneyMarket: false,
     });
     expect(selectToolsets("builder", { ...keyed, ...off })).toEqual({
       builder: true,
       swap: false,
       bridge: false,
       leverage: false,
+      moneyMarket: false,
     });
   });
 
@@ -98,6 +102,7 @@ describe("selectToolsets", () => {
       swap: false,
       bridge: false,
       leverage: false,
+      moneyMarket: false,
     });
   });
 
@@ -107,6 +112,7 @@ describe("selectToolsets", () => {
       swap: true,
       bridge: false,
       leverage: false,
+      moneyMarket: false,
     });
   });
 
@@ -169,23 +175,30 @@ describe("selectToolsets with a key enforce refuses", () => {
       swap: false,
       bridge: false,
       leverage: false,
+      moneyMarket: false,
     });
   });
 
   it("refuses a bridge connection whose key lacks the bridge scopes, naming them", () => {
     const opts = {
       ...keyed,
-      switches: { swap: true, bridge: true, leverage: false },
+      switches: { swap: true, bridge: true, leverage: false, moneyMarket: false },
       keyRefused: { bridge: "insufficient_scope" as const },
     };
     const error = refusal("bridge", opts);
     expect([error.httpStatus, error.code]).toEqual([403, "API_KEY_SCOPE"]);
     expect(error.message).toMatch(/lacks the bridge:read and bridge:write scopes the bridge tools need/);
-    expect(selectToolsets("swap", opts)).toEqual({ builder: false, swap: true, bridge: false, leverage: false });
+    expect(selectToolsets("swap", opts)).toEqual({
+      builder: false,
+      swap: true,
+      bridge: false,
+      leverage: false,
+      moneyMarket: false,
+    });
   });
 
   it("says once why a key refused alike for both toolsets has neither", () => {
-    const both = { ...keyed, switches: { swap: true, bridge: true, leverage: false } };
+    const both = { ...keyed, switches: { swap: true, bridge: true, leverage: false, moneyMarket: false } };
     const hint = selectToolsets(undefined, {
       ...both,
       keyRefused: { swap: "unknown_key", bridge: "unknown_key" },
@@ -203,6 +216,7 @@ describe("selectToolsets with a key enforce refuses", () => {
       swap: false,
       bridge: false,
       leverage: false,
+      moneyMarket: false,
     });
   });
 });
@@ -226,15 +240,21 @@ describe("apiKeyStatus", () => {
 
 describe("describeProfiles", () => {
   it("describes swap as off while the switch is off", () => {
-    expect(describeProfiles({ swap: false, bridge: false, leverage: false }).swap).toBe("Turned off on this server");
-    expect(describeProfiles({ swap: true, bridge: false, leverage: false }).swap).toContain("x-api-key");
+    expect(describeProfiles({ swap: false, bridge: false, leverage: false, moneyMarket: false }).swap).toBe(
+      "Turned off on this server",
+    );
+    expect(describeProfiles({ swap: true, bridge: false, leverage: false, moneyMarket: false }).swap).toContain(
+      "x-api-key",
+    );
   });
 
   it("offers the swap tools in all only while the switch is on", () => {
-    expect(describeProfiles({ swap: false, bridge: false, leverage: false }).all).toBe(
+    expect(describeProfiles({ swap: false, bridge: false, leverage: false, moneyMarket: false }).all).toBe(
       "The builder tools; the swap tools are turned off on this server",
     );
-    expect(describeProfiles({ swap: true, bridge: false, leverage: false }).all).toContain("x-api-key");
+    expect(describeProfiles({ swap: true, bridge: false, leverage: false, moneyMarket: false }).all).toContain(
+      "x-api-key",
+    );
   });
 });
 
@@ -267,7 +287,7 @@ describe("profileFromArgs", () => {
 });
 
 describe("the bridge profile", () => {
-  const both = { switches: { swap: true, bridge: true, leverage: false } };
+  const both = { switches: { swap: true, bridge: true, leverage: false, moneyMarket: false } };
 
   it("is off unless its switch is on, whatever the swap switch says", () => {
     const error = refusal("bridge", { ...keyed, ...on });
@@ -277,6 +297,7 @@ describe("the bridge profile", () => {
       swap: true,
       bridge: false,
       leverage: false,
+      moneyMarket: false,
     });
     expect(refusal("nope", { ...keyed, ...on }).message).toBe("Unknown profile. Use builder, swap, all.");
   });
@@ -287,18 +308,21 @@ describe("the bridge profile", () => {
       swap: false,
       bridge: true,
       leverage: false,
+      moneyMarket: false,
     });
     expect(selectToolsets(undefined, { ...keyed, ...both })).toEqual({
       builder: true,
       swap: true,
       bridge: true,
       leverage: false,
+      moneyMarket: false,
     });
     expect(selectToolsets("swap", { ...keyed, ...both })).toEqual({
       builder: false,
       swap: true,
       bridge: false,
       leverage: false,
+      moneyMarket: false,
     });
     expect(refusal("nope", { ...keyed, ...both }).message).toBe("Unknown profile. Use builder, swap, bridge, all.");
   });
@@ -307,18 +331,54 @@ describe("the bridge profile", () => {
     expect(refusal("bridge", { ...keyless, ...both })).toMatchObject({ httpStatus: 403, code: "API_KEY_REQUIRED" });
     expect(refusal("bridge", { ...malformed, ...both })).toMatchObject({ code: "API_KEY_MALFORMED" });
     const selection = selectToolsets(undefined, { ...keyless, ...both });
-    expect(selection).toMatchObject({ builder: true, swap: false, bridge: false, leverage: false });
+    expect(selection).toMatchObject({ builder: true, swap: false, bridge: false, leverage: false, moneyMarket: false });
     expect(selection.keyHint).toMatch(/^This connection has no swap or bridge tools: they need a SODAX API key\./);
   });
 
   it("is described as off or on", () => {
-    expect(describeProfiles({ swap: true, bridge: false, leverage: false }).bridge).toBe("Turned off on this server");
-    expect(describeProfiles({ swap: true, bridge: true, leverage: false })).toMatchObject({
+    expect(describeProfiles({ swap: true, bridge: false, leverage: false, moneyMarket: false }).bridge).toBe(
+      "Turned off on this server",
+    );
+    expect(describeProfiles({ swap: true, bridge: true, leverage: false, moneyMarket: false })).toMatchObject({
       bridge: "Bridge tools; needs an x-api-key header",
       all: "The builder, swap and bridge tools; the swap and bridge tools only with an x-api-key header",
     });
-    expect(describeProfiles({ swap: false, bridge: true, leverage: false }).all).toBe(
+    expect(describeProfiles({ swap: false, bridge: true, leverage: false, moneyMarket: false }).all).toBe(
       "The builder and bridge tools; the bridge tools only with an x-api-key header",
+    );
+  });
+});
+
+describe("the money market profile", () => {
+  const mm = { switches: { swap: true, bridge: false, leverage: false, moneyMarket: true } };
+
+  it("is off unless its switch is on", () => {
+    expect(refusal("moneyMarket", { ...keyed, ...on })).toMatchObject({
+      httpStatus: 400,
+      code: "MONEYMARKET_PROFILE_OFF",
+    });
+  });
+
+  it("is named with its capital or without", () => {
+    for (const name of ["moneyMarket", "moneymarket", " MONEYMARKET "]) {
+      expect(selectToolsets(name, { ...keyed, ...mm })).toEqual({
+        builder: false,
+        swap: false,
+        bridge: false,
+        leverage: false,
+        moneyMarket: true,
+      });
+    }
+    expect(refusal("nope", { ...keyed, ...mm }).message).toBe("Unknown profile. Use builder, swap, moneyMarket, all.");
+  });
+
+  it("is spelled out in sentences", () => {
+    expect(describeProfiles(mm.switches)).toMatchObject({
+      moneyMarket: "Money market tools; needs an x-api-key header",
+      all: "The builder, swap and money market tools; the swap and money market tools only with an x-api-key header",
+    });
+    expect(selectToolsets(undefined, { ...keyless, ...mm }).keyHint).toMatch(
+      /^This connection has no swap or money market tools: they need a SODAX API key\./,
     );
   });
 });

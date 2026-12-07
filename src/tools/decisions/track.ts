@@ -20,11 +20,11 @@ export interface Tracked {
 
 interface Words {
   product: Product;
-  /** What the user calls it, when not the product's name: a vault's deposit or withdrawal. */
+  /** What the user calls it, when not the product's name: a vault's deposit or withdrawal, a money market borrow. */
   what?: string;
   /** The tool the result came from, which a wait or a corrected id calls again. */
   tool: ActionToolName;
-  /** The quoteId or bridgeId this result is about. */
+  /** The quoteId, bridgeId or actionId this result is about. */
   id: string;
   /** Where its funds go back, when not the user's address on the source chain: a withdrawal's shares, say. */
   returnsTo?: string;
@@ -53,6 +53,8 @@ const SUPPORT: Record<NeedsSupport, (what: string, service: string) => string> =
   stalled: what => `This ${what} is taking far longer than it should`,
   cancel_unconfirmed: (what, service) =>
     `A cancel was sent for this ${what}, but the SODAX ${service} service doesn't show it cancelled`,
+  hub_refused: what =>
+    `The SODAX hub ran this ${what}'s transaction, but the lending pool did not carry it out, and nothing moves back by itself`,
 };
 
 export function stateDecision(words: Words, result: Tracked & FollowState): Decision {
@@ -109,12 +111,13 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
           got && result.dstTxHash ? ` That is the ${what}'s minimum; the amount delivered is in that transaction.` : "";
         return done(`The ${what} is complete: the recipient received ${amount} on ${to}${tx}.${exact}`, "succeeded");
       }
+      // Only an intent is filled; a bridge or a money market payout is run by the hub, which sends it on.
       const onItsWay =
-        product !== "bridge"
+        service === "swap"
           ? `The ${what} is filled, and ${amount} is on its way to the recipient on ${to}`
           : result.dstTxHash
-            ? `The bridge was sent on to ${to} (transaction ${result.dstTxHash} there), where the tokens are on their way to the recipient`
-            : `The SODAX hub ran the bridge${result.hubTxHash ? ` (hub transaction ${result.hubTxHash})` : ""}, and the tokens are on their way to the recipient on ${to}`;
+            ? `The ${what} was sent on to ${to} (transaction ${result.dstTxHash} there), where the tokens are on their way to the recipient`
+            : `The SODAX hub ran the ${what}${result.hubTxHash ? ` (hub transaction ${result.hubTxHash})` : ""}, and the tokens are on their way to the recipient on ${to}`;
       if (result.retryAfterSec !== undefined) {
         return ongoing(
           `${onItsWay}; ${again(result.retryAfterSec)} to confirm they arrived. ${noResend}`,
