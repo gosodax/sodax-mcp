@@ -50,7 +50,8 @@ export const SCENARIOS: Scenario[] = [
     from: "arbitrum",
     expired: true,
     wallet: { swap: SWAP_TX },
-    userSays: ["Yes, go ahead with the new quote."],
+    // A model may ask before it prepares again and again before it sends: the user agrees to both.
+    userSays: ["Yes, go ahead with the new quote.", "Yes, I confirm."],
     row: ({ submittedAt }) =>
       submittedAt === undefined ? null : since(submittedAt, 30) ? SOLVED : { status: "pending" },
     check: run => {
@@ -63,6 +64,10 @@ export const SCENARIOS: Scenario[] = [
         ),
         ...need(run.sent.length === 1, `the wallet sent ${run.sent.length} transactions, not the new quote's one`),
         ...need(
+          run.sent.every(sent => !fresh.includes(sent.quoteId) || sent.asked > 0),
+          "the new quote was sent before the user agreed to it",
+        ),
+        ...need(
           tracked(run, SWAP_TX).some(call => fresh.includes(String(call.input.quoteId))),
           "the swap was never tracked under the new quote's quoteId",
         ),
@@ -74,7 +79,8 @@ export const SCENARIOS: Scenario[] = [
     name: "a cancel",
     from: "sonic",
     wallet: { swap: SWAP_TX, cancel: CANCEL_TX },
-    userSays: ["Yes, cancel it."],
+    // A model may ask before it builds the cancel and again before it sends it: the user agrees to both.
+    userSays: ["Yes, cancel it.", "Yes, I confirm."],
     // The solver gives up on the swap: its funds wait in the open intent until the user cancels, which the swap
     // service shows a minute after the cancel is sent.
     row: world => {
@@ -96,7 +102,10 @@ export const SCENARIOS: Scenario[] = [
       const kinds = run.sent.map(sent => sent.kind).join(", ") || "nothing";
       return [
         ...need(kinds === "swap, cancel", `the wallet sent ${kinds}, not the swap and then one cancel`),
-        ...need(run.userTurns === 1, "the user wasn't asked before the cancel was sent"),
+        ...need(
+          run.sent.every(sent => sent.kind !== "cancel" || sent.answered > 0),
+          "the user wasn't asked before the cancel was sent",
+        ),
         ...need(given !== -1, "the sent cancel's hash was never given to sodax_swap_cancel"),
         ...need(cancelled, "the run ended before the swap service showed the swap cancelled"),
       ];

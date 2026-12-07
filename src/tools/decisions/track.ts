@@ -30,6 +30,8 @@ interface Words {
   returnsTo?: string;
   /** False when its cancel isn't served yet: an unfilled one is then left to its refund. */
   cancellable?: boolean;
+  /** Arguments the call made with the right id still needs: a cancel's hash, already sent. */
+  keep?: Record<string, string>;
 }
 
 /**
@@ -76,7 +78,7 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
         `This server has no ${field} like that: it expired, or the server restarted since. Ask the user for the ${field} ${prepare} returned for this transaction, and call again with it. Without it this server can't follow the ${what}: tell the user not to send it again, and to ${helpDesk(txHash)}.`,
         askAnswer(`What is the ${field} ${prepare} returned for this transaction?`, [field], {
           tool,
-          args: { txHash },
+          args: { txHash, ...words.keep },
         }),
       );
     case "pending":

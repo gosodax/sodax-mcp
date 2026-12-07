@@ -194,11 +194,14 @@ describe("follow", () => {
     submit.mockRejectedValue(
       new ActionError("SWAP_REJECTED", "conflict", { details: { reason: "submitted_differently" } }),
     );
+    // The backend holds it already: the product's way on (a refund relay) isn't taken.
+    refused.mockResolvedValue({ status: "failed", funds: "returning" });
     expect(await run(`0x${"b".repeat(64)}`)).toEqual({
       status: "needs_support",
       reason: "submitted_differently",
       alerted: true,
     });
+    expect(refused).toHaveBeenCalledTimes(1);
   });
 
   it("takes the product's own way on after a refusal", async () => {

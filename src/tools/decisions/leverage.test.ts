@@ -55,8 +55,9 @@ describe("a withdrawal's cancel result", () => {
   });
 
   it("keeps following one whose cancel isn't served, saying where its shares go back", () => {
+    const notCancellable = CANCEL_RESULTS.find(result => result.status === "not_cancellable");
     const decision = cancelDecision({
-      ...CANCEL_RESULTS[1],
+      ...notCancellable,
       reason: "not_served",
       operation: "withdraw",
     } as CancelResult);

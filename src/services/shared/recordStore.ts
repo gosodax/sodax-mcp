@@ -224,15 +224,20 @@ export class Records<T extends StoredRecord> {
     return this.withFacts(record, { cancelTxHash, cancelSentAt: String(Date.now()) });
   }
 
-  /** Records that the sent cancel ran on chain and was handed on: from then it is only waited for. */
-  async cancelTaken(record: T): Promise<T> {
-    if (record.cancelTakenAt !== undefined) return record;
-    return this.withFacts(record, { cancelTakenAt: String(Date.now()) });
+  /**
+   * Records that the sent cancel ran on chain and was handed on, if it is still the one kept: from then it is only
+   * waited for. One dropped or replaced meanwhile by another call isn't marked.
+   */
+  async cancelTaken(record: T, cancelTxHash: string): Promise<T> {
+    const now = Date.now();
+    const taken = { cancelTakenAt: String(now) };
+    const stored = await this.backend.replaceIf(record.id, "cancelTxHash", cancelTxHash, taken, now);
+    return { ...record, ...toFacts(stored) };
   }
 
   /**
-   * Puts `to` in place of the sent cancel `from`, if `from` is still the one kept: only for a cancel its own transaction
-   * shows is this swap's, over one not seen to land. Its wait still runs from the first one named.
+   * Puts `to` in place of the sent cancel `from`, if `from` is still the one kept: for a cancel its chain shows more of
+   * than of `from` (`takeCancel`). Its wait still runs from the first one named.
    */
   async cancelReplaced(record: T, from: string, to: string): Promise<T> {
     const now = Date.now();

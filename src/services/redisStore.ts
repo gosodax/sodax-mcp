@@ -37,12 +37,11 @@ export abstract class RedisStore {
   /** Why Redis refuses the connection (a wrong password, a db it doesn't have), until it connects. */
   private refusal?: ErrorReply;
 
-  /** `name` says which store in errors and logs; `common` are the script arguments after the prefix and the clock. */
+  /** `name` says which store in errors and logs. */
   constructor(
     protected readonly client: RedisClient,
     protected readonly prefix: string,
     private readonly name: string,
-    private readonly common: (string | number)[],
   ) {}
 
   /**
@@ -92,15 +91,9 @@ export abstract class RedisStore {
     logger.info(`Connected to the ${this.name}`);
   }
 
-  /** ARGV[1] is the prefix, ARGV[2] the caller's clock, then `common`, then `args`. */
-  protected run(
-    script: string,
-    now: number,
-    args: (string | number)[],
-    late?: (reply: unknown) => void,
-  ): Promise<unknown> {
-    const argv = [this.prefix, now, ...this.common, ...args].map(String);
-    return this.call(() => this.client.eval(script, { arguments: argv }), late);
+  /** A script over the keys it names (KEYS), as a cluster needs them named, with `args` as ARGV. */
+  protected run(script: string, keys: string[], args: string[]): Promise<unknown> {
+    return this.call(() => this.client.eval(script, { keys, arguments: args }));
   }
 
   /** Once a minute at most: a Redis that's down fails every call, and the client retries every few seconds. */
