@@ -59,7 +59,7 @@ export interface MarketChain {
 
 export interface Market {
   reserve: MmReserve;
-  /** No token in the packaged config maps to it, or it is bnUSD's: its figures are shown, and no tool here acts on it. */
+  /** No token in the packaged config maps to it: its figures are shown, and no tool here acts on it. */
   readOnly: boolean;
   /** Empty for a read-only reserve. */
   chains: MarketChain[];
@@ -113,8 +113,8 @@ function listedTokens(): Listed[] {
 }
 
 /**
- * bnUSD's reserve, by its vault. The pool's read gives it the facilitator's figures (what can still be minted as its
- * liquidity, a borrow cap in other units), not a pool's, so no tool here acts on it until it is read on its own.
+ * bnUSD's reserve, by its vault: borrowed from and repaid to its debt reserve, which the SDK merges into it. Its
+ * liquidity is what can still be minted (`MmReserve.withdrawable` is what a withdraw draws on).
  */
 export const isBnUsd = (vault: string): boolean => sameHex(vault, moneyMarketConfig.bnUSDVault);
 
@@ -222,10 +222,9 @@ export async function listMarkets(filter: MarketFilter = {}): Promise<Market[]> 
   const narrowed = chain !== undefined || filter.token !== undefined;
   const kept = (await mmReserves()).flatMap(reserve => {
     const tokens = shown(reserve, filter, chain);
-    const bnUsd = isBnUsd(reserve.vault);
-    const readOnly = bnUsd || tokensOf(reserve.vault).length === 0;
+    const readOnly = tokensOf(reserve.vault).length === 0;
     if (!tokens || (filter.action && (readOnly || !openFor(reserve, filter.action)))) return [];
-    return [{ reserve, readOnly, tokens: bnUsd ? [] : tokens }];
+    return [{ reserve, readOnly, tokens }];
   });
   if (!narrowed) return kept.map(({ tokens, ...market }) => ({ ...market, chains: tokens.map(rowOf) }));
   const payouts = new Set(payoutChains());
@@ -265,15 +264,5 @@ export async function supplyRoom(chainKey: string, tokenAddress: string): Promis
 export async function payoutRoom(chainKey: string, tokenAddress: string): Promise<PayoutRoom> {
   const { token, vault } = listedToken(chainKey, tokenAddress);
   const [shares, rateLimit] = await Promise.all([sharesOf(vault), spokeRateLimit(chainKey, token.address)]);
-  return payoutOf(shares, token, rateLimit);
-}
-
-/**
- * `payoutRoom` from the figures a listing keeps, up to 30 seconds old: for naming a chain that may pay out, never for
- * deciding on one.
- */
-export async function listedPayoutRoom(chainKey: string, tokenAddress: string): Promise<PayoutRoom> {
-  const { token, vault } = listedToken(chainKey, tokenAddress);
-  const [shares, rateLimit] = await Promise.all([sharesOf(vault), listedLimit(token)]);
   return payoutOf(shares, token, rateLimit);
 }

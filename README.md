@@ -396,20 +396,22 @@ withdraw or a borrow, and all of them as the payout chain of a withdraw or a bor
 transaction for its wallet, with no approve. Only an EVM spoke's rate limit can be read: a payout to any other chain
 is checked against what the vault holds for it alone, and the result says so (`payoutUnchecked: "rate_limit"`). The
 relay's packet is what ties a transaction to its action: its hub wallet, its call list (on Solana that list's hash)
-and its sender. Not yet: Sonic as a source, a supply or a repay from Sui (its deposit calls a package only the chain
-names, with no second build to check it against), Bitcoin, Stacks and ICON, any action on bnUSD (its reserve is
-listed `readOnly`, without the liquidity, supplied and borrow cap figures the pool's read gets wrong), e-mode, the
-collateral switch, and supplying or repaying for another wallet.
+and its sender. bnUSD works for all four actions: it is borrowed from its debt reserve, so its liquidity is what can
+still be minted, and a withdraw draws on what its vault reserve holds. A borrow takes the connection's partner fee
+from what it pays out. A payout to a NEAR account with no storage for the token is registered first, by a step from
+the user's NEAR wallet, where the action is signed on NEAR; from any other chain it is refused. Not yet: Sonic as a
+source, a supply or a repay from Sui (its deposit calls a package only the chain names, with no second build to check
+it against), Bitcoin, Stacks and ICON, e-mode, the collateral switch, and supplying or repaying for another wallet.
 
 | Tool | Description |
 |------|-------------|
 | `sodax_mm_markets` | Each reserve's supply and borrow rate, LTV, liquidation threshold, liquidity left, caps and state. With `chain` or `token`, per chain how much can still be supplied from it and how much can be paid out to it now (the smaller of what the vault holds for that chain and the chain's rate limit, or what the vault holds alone with `rateLimitUnchecked` where the chain isn't an EVM one); `action` keeps the reserves open for a supply or a borrow |
-| `sodax_mm_position` | What an address supplied and borrowed through one chain, in the token and USD, its health factor (`null` with no debt) and what it can still borrow. `chain` is required |
+| `sodax_mm_position` | What an address supplied and borrowed through one chain, in the token and USD, its health factor (`null` with no debt) and what it can still borrow: in USD, and per reserve the most a withdraw (`maxWithdraw` on a row) and a borrow (`maxBorrow`) can be before the payout chain's own bound. `chain` is required |
 | `sodax_mm_supply_prepare` | Prepare a supply: on an EVM chain an approve if the allowance is short, then a deposit that carries the supply (elsewhere the deposit alone), and its actionId. Refused with the amount that fits when the wallet, the reserve's cap or the chain's cap in the vault can't take it |
 | `sodax_mm_repay_prepare` | Prepare a repay the same way, with the health factor before and after. `"max"` repays the debt as read at prepare, never more: interest since may leave dust |
-| `sodax_mm_withdraw_prepare` | Prepare a withdraw: one message from the wallet to its hub wallet, which pays the tokens out on that chain or another; no token leaves the wallet. `"max"` is everything supplied. Refused under a health factor of 1 with the most that passes, and when the payout chain can't pay the amount now, naming the chains that can; under 1.5 the result is a question for the user (`status: "confirm"`), and the step comes only from the call made with their yes (`acceptLowHealthFactor`) |
-| `sodax_mm_borrow_prepare` | Prepare a borrow the same way, against what the same chain and address supplied. No `"max"` |
-| `sodax_mm_submit_and_track` | Hand a sent supply, repay, borrow or withdraw to the relay and report where it is: the relay's status, then whether the pool did it, then a payout's arrival; safe to call again. A transaction the hub ran and the pool didn't act on is `needs_support` with `reason: "hub_refused"`, and names what a supply or a repay left in the hub wallet: nothing comes back by itself |
+| `sodax_mm_withdraw_prepare` | Prepare a withdraw: one message from the wallet to its hub wallet, which pays the tokens out on that chain or another; no token leaves the wallet. `"max"` is everything supplied. Refused under a health factor of 1 with the most that passes, and when the payout chain can't pay the amount now, with what it can pay; `sodax_mm_markets` shows what the other chains can. Under 1.5 the result's `confirm` carries the `low_health_factor` warning, for the user to agree to before signing |
+| `sodax_mm_borrow_prepare` | Prepare a borrow the same way, against what the same chain and address supplied. No `"max"`. The connection's partner fee is taken from what is paid out (`partnerFee`) |
+| `sodax_mm_submit_and_track` | Hand a sent supply, repay, borrow or withdraw to the relay and report where it is: the relay's status, then whether the pool did it, then a payout's arrival, with a SodaxScan link (`sodaxScanUrl`); safe to call again. A transaction the hub ran and the pool didn't act on is `needs_support` with `reason: "hub_refused"`, and names what a supply or a repay left in the hub wallet: nothing comes back by itself |
 
 `sodax_get_balance` and `sodax_resolve_token` serve the money market tools too, with `for: "moneyMarket"`: the money
 market has its own token list, from the packaged SDK config.

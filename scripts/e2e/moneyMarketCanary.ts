@@ -49,7 +49,7 @@ const TRACK_TIMEOUT_MS = 15 * 60_000;
 
 type Failed = { status?: string; error?: { code?: string; reason?: string; maxAmount?: string } };
 type Decided = { nextAction?: NextAction; terminal?: boolean; outcome?: string; nextStep?: string };
-type Prepared = (MmQuote | (Omit<Partial<MmQuote>, "status"> & { status: "confirm" | "error" })) & Failed & Decided;
+type Prepared = (MmQuote | (Omit<Partial<MmQuote>, "status"> & { status: "error" })) & Failed & Decided;
 type Tracked = Partial<MmTrack> & Failed & Decided;
 interface Markets extends Failed {
   reserves?: { symbol?: string; state?: string; chains?: { chain?: { key?: string } }[] }[];
@@ -145,8 +145,8 @@ function stepMismatch(action: MmAction, steps: EvmStep[], amount: bigint): strin
 /** A prepare that must come back ready to sign, with the track call its wallet send names. */
 async function prepare(env: Env, action: MmAction, args: Record<string, unknown>) {
   const out = await callTool<Prepared>(env, `sodax_mm_${action}_prepare`, args);
-  // Under the warn line the server asks the user first: this run agrees to nothing on its own.
-  expect(out.status !== "confirm", `${action} prepare asks to confirm a low health factor`);
+  // This run agrees to nothing on its own: a health factor under the warn line stops it.
+  expect(out.confirm === undefined, `${action} prepare warns of a low health factor`);
   if (out.status !== "ready") return { refused: out };
   const next = out.nextAction;
   expect(next?.type === "wallet_send", `${action} prepare: a ready result without a wallet_send`);

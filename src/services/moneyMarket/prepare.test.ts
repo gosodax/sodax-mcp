@@ -43,8 +43,8 @@ import {
 import { positionOf } from "./position.js";
 import { prepareBorrow, prepareRepay, prepareSupply, prepareWithdraw } from "./prepare.js";
 import { MM_KEEP_MS, SIGN_WINDOW_MS, mmRecords } from "./records.js";
-import { listedPayoutRoom, payoutRoom, reserveFor, supplyRoom } from "./reserves.js";
-import type { MmQuestion, MmQuote, MmUserSummary } from "./types.js";
+import { payoutRoom, reserveFor, supplyRoom } from "./reserves.js";
+import type { MmQuote, MmUserSummary } from "./types.js";
 
 // The SDK builds every call list, deposit and message for real; only what reads a chain is stubbed.
 vi.mock("../sodax.js", async importOriginal => {
@@ -69,7 +69,6 @@ vi.mock("./reserves.js", async importOriginal => ({
   reserveFor: vi.fn(),
   supplyRoom: vi.fn(),
   payoutRoom: vi.fn(),
-  listedPayoutRoom: vi.fn(),
 }));
 vi.mock("./position.js", async importOriginal => ({
   ...(await importOriginal<typeof import("./position.js")>()),
@@ -99,18 +98,10 @@ const supply = (over: Partial<Parameters<typeof prepareSupply>[0]> = {}) =>
   asKey(() => prepareSupply({ chain: "arbitrum", token: "USDC", amount: "1", address: ADDRESS, ...over }));
 const repay = (amount: string) =>
   asKey(() => prepareRepay({ chain: "arbitrum", token: "USDC", amount, address: ADDRESS }));
-const withdrawOrAsk = (over: Partial<Parameters<typeof prepareWithdraw>[0]> = {}) =>
+const withdraw = (over: Partial<Parameters<typeof prepareWithdraw>[0]> = {}) =>
   asKey(() => prepareWithdraw({ chain: "arbitrum", token: "USDC", amount: "100", address: ADDRESS, ...over }));
-const borrowOrAsk = (over: Partial<Parameters<typeof prepareBorrow>[0]> = {}) =>
+const borrow = (over: Partial<Parameters<typeof prepareBorrow>[0]> = {}) =>
   asKey(() => prepareBorrow({ chain: "arbitrum", token: "USDC", amount: "100", address: ADDRESS, ...over }));
-/** A payout prepared to sign: never the question a low health factor is first. */
-const built = async (quote: Promise<MmQuote | MmQuestion>): Promise<MmQuote> => {
-  const result = await quote;
-  if (result.status !== "ready") throw new Error("asked first");
-  return result;
-};
-const withdraw = (over?: Parameters<typeof withdrawOrAsk>[0]) => built(withdrawOrAsk(over));
-const borrow = (over?: Parameters<typeof borrowOrAsk>[0]) => built(borrowOrAsk(over));
 
 const kept = async (quote: MmQuote) => {
   const record = await asKey(() => mmRecords.get(quote.actionId));
@@ -140,10 +131,6 @@ beforeEach(() => {
   vi.mocked(payoutRoom)
     .mockReset()
     .mockResolvedValue({ held: usdc(5000), rateLimit: null, available: usdc(5000) });
-  // What a listing keeps is what the chain reads, unless a test says otherwise.
-  vi.mocked(listedPayoutRoom)
-    .mockReset()
-    .mockImplementation((...args) => payoutRoom(...args));
   vi.mocked(positionOf).mockReset();
   holds();
   return () => vi.useRealTimers();
@@ -293,12 +280,12 @@ describe("a supply", () => {
     expect(simulateMmDeposit).not.toHaveBeenCalled();
   });
 
-  it("refuses bnUSD by name, before anything is read of the wallet", async () => {
+  it("builds a supply of bnUSD into its vault's reserve", async () => {
     vi.mocked(reserveFor).mockResolvedValue(BNUSD_RESERVE);
-    const refused = supply({ token: "bnUSD" });
-    await expect(refused).rejects.toMatchObject({ code: "RESTRICTED_TOKEN", details: { reason: "bnusd" } });
-    await expect(refused).rejects.toThrow(/supply of bnUSD/);
-    expect(walletBalance).not.toHaveBeenCalled();
+    vi.mocked(walletBalance).mockResolvedValue(units(10));
+    const quote = await supply({ token: "bnUSD" });
+    expect(quote).toMatchObject({ action: "supply", send: { symbol: "bnUSD", amount: "1" } });
+    expect(mmPayload).toHaveBeenCalledWith("supply", expect.objectContaining({ token: ARB_BNUSD.address }));
   });
 });
 
@@ -361,12 +348,14 @@ describe("a repay", () => {
     expect(quote).not.toHaveProperty("healthFactor");
   });
 
-  it("refuses bnUSD by name", async () => {
+  it('repays a bnUSD debt, "max" as read', async () => {
     vi.mocked(reserveFor).mockResolvedValue(BNUSD_RESERVE);
-    const refused = asKey(() => prepareRepay({ chain: "arbitrum", token: "bnUSD", amount: "1", address: ADDRESS }));
-    await expect(refused).rejects.toMatchObject({ code: "RESTRICTED_TOKEN", details: { reason: "bnusd" } });
-    await expect(refused).rejects.toThrow(/bnUSD/);
-    expect(positionOf).not.toHaveBeenCalled();
+    vi.mocked(walletBalance).mockResolvedValue(units(100));
+    holds(summary({ rows: [row(), row({ vault: ARB_BNUSD.vault, supplied: 0n, borrowed: units(50) })] }));
+    const quote = await asKey(() =>
+      prepareRepay({ chain: "arbitrum", token: "bnUSD", amount: "max", address: ADDRESS }),
+    );
+    expect(quote).toMatchObject({ action: "repay", max: true, send: { symbol: "bnUSD", amount: "50" } });
   });
 });
 
@@ -457,43 +446,16 @@ describe("a withdraw", () => {
   });
 
   // 800 of weighted collateral over 400 of debt: 245 out leaves 1.51, 255 leaves 1.49.
-  it("asks the user to agree again under 1.5, and not at or above it", async () => {
+  it("warns under 1.5, and not at or above it, with the step to sign either way", async () => {
     const calm = await withdraw({ amount: "245" });
     expect(calm.healthFactor?.after).toBeCloseTo(1.51, 9);
     expect(calm.confirm).toBeUndefined();
-    const low = await withdraw({ amount: "255", acceptLowHealthFactor: true });
+    const low = await withdraw({ amount: "255" });
     expect(low.healthFactor?.after).toBeCloseTo(1.49, 9);
     expect(low.confirm).toEqual({ reason: "low_health_factor", below: 1.5, healthFactor: low.healthFactor });
     expect(low.confirm?.healthFactor.before).toBe(2);
     expect(low.steps).toHaveLength(1);
-  });
-
-  it("is a question until the user agreed: checked and simulated, with no step built and no record kept", async () => {
-    const put = vi.spyOn(mmRecords, "put");
-    const asked = await withdrawOrAsk({ amount: "255" });
-    expect(asked).toMatchObject({
-      status: "confirm",
-      action: "withdraw",
-      receive: { amount: "255" },
-      confirm: { reason: "low_health_factor", below: 1.5, healthFactor: asked.healthFactor },
-    });
-    // What the tool returned when it cut a ready result down to the question, in that order.
-    expect(Object.keys(asked)).toEqual([
-      "status",
-      "action",
-      "address",
-      "hubWallet",
-      "reserve",
-      "chain",
-      "receive",
-      "toAddress",
-      "healthFactor",
-      "confirm",
-    ]);
-    expect(simulateMmMessage).toHaveBeenCalledTimes(1);
-    expect(buildMessage).not.toHaveBeenCalled();
-    expect(put).not.toHaveBeenCalled();
-    put.mockRestore();
+    expect((await kept(low)).action).toBe("withdraw");
   });
 
   // 200 of collateral at 80% over 400 of debt: 0.4, and the USDC withdrawn isn't part of it.
@@ -544,12 +506,16 @@ describe("a withdraw", () => {
     warn.mockRestore();
   });
 
-  it("refuses bnUSD by name, before any position is read", async () => {
-    vi.mocked(reserveFor).mockResolvedValue(BNUSD_RESERVE);
-    const refused = withdraw({ token: "bnUSD", amount: "10" });
-    await expect(refused).rejects.toMatchObject({ code: "RESTRICTED_TOKEN", details: { reason: "bnusd" } });
-    await expect(refused).rejects.toThrow(/withdraw of bnUSD/);
-    expect(positionOf).not.toHaveBeenCalled();
+  it("draws a withdraw of bnUSD on what its vault reserve holds, not on what can still be minted", async () => {
+    vi.mocked(payoutRoom).mockResolvedValue({ held: units(5000), rateLimit: null, available: units(5000) });
+    holds(summary({ rows: [row(), row({ vault: ARB_BNUSD.vault, supplied: units(100) })] }));
+    const minted = { ...BNUSD_RESERVE, availableLiquidity: units(5) };
+    vi.mocked(reserveFor).mockResolvedValue({ ...minted, withdrawable: units(1000) });
+    await expect(withdraw({ token: "bnUSD", amount: "10" })).resolves.toMatchObject({ receive: { amount: "10" } });
+    vi.mocked(reserveFor).mockResolvedValue({ ...minted, withdrawable: units(8) });
+    await expect(withdraw({ token: "bnUSD", amount: "10" })).rejects.toMatchObject({
+      details: { reason: "liquidity", maxAmount: "8" },
+    });
   });
 
   it('takes "MAX" as "max"', async () => {
@@ -582,28 +548,37 @@ describe("a borrow", () => {
   });
 
   // 800 over 400 + 130 is 1.509; over 400 + 140 it is 1.481.
-  it("asks the user to agree again under 1.5", async () => {
+  it("warns under 1.5, with the step to sign", async () => {
     expect((await borrow({ amount: "130" })).confirm).toBeUndefined();
-    const low = await borrowOrAsk({ amount: "140", toChain: "base" });
-    expect(low).toMatchObject({ status: "confirm" });
-    expect(low).not.toHaveProperty("steps");
+    const low = await borrow({ amount: "140", toChain: "base" });
     expect(low.confirm).toMatchObject({ reason: "low_health_factor", below: 1.5, healthFactor: { before: 2 } });
     expect(low.receive).toMatchObject({ chain: { key: BASE }, address: BASE_USDC.address });
-    const agreed = await borrow({ amount: "140", toChain: "base", acceptLowHealthFactor: true });
-    expect(agreed.confirm).toEqual(low.confirm);
-    expect(agreed.steps).toHaveLength(1);
+    expect(low.steps).toHaveLength(1);
   });
 
   it('has no "max"', async () => {
     await expect(borrow({ amount: "max" })).rejects.toMatchObject({ code: "INVALID_AMOUNT" });
   });
 
-  it("refuses bnUSD by name, before any position is read", async () => {
-    vi.mocked(reserveFor).mockResolvedValue(BNUSD_RESERVE);
+  it("bounds a borrow of bnUSD by its mint limit", async () => {
+    vi.mocked(payoutRoom).mockResolvedValue({ held: units(5000), rateLimit: null, available: units(5000) });
+    vi.mocked(reserveFor).mockResolvedValue({ ...BNUSD_RESERVE, availableLiquidity: units(40) });
     const refused = borrow({ token: "bnUSD" });
-    await expect(refused).rejects.toMatchObject({ code: "RESTRICTED_TOKEN", details: { reason: "bnusd" } });
-    await expect(refused).rejects.toThrow(/borrow of bnUSD/);
-    expect(positionOf).not.toHaveBeenCalled();
+    await expect(refused).rejects.toMatchObject({ details: { reason: "liquidity", maxAmount: "40" } });
+    await expect(refused).rejects.toThrow(/bnUSD's mint limit/);
+    await expect(borrow({ token: "bnUSD", amount: "40" })).resolves.toMatchObject({
+      receive: { symbol: "bnUSD", amount: "40" },
+    });
+  });
+
+  it("takes the connection's partner fee from what is paid out", async () => {
+    const fee = { address: `0x${"f".repeat(40)}`, bps: 100 };
+    const quote = await asKey(() =>
+      prepareBorrow({ chain: "arbitrum", token: "USDC", amount: "100", address: ADDRESS }, fee),
+    );
+    expect(quote).toMatchObject({ receive: { amount: "99" }, partnerFee: { amount: "1", address: fee.address } });
+    expect(mmPayload).toHaveBeenCalledWith("borrow", expect.objectContaining({ amount: usdc(100), partnerFee: fee }));
+    expect((await borrow()).partnerFee).toBeUndefined();
   });
 
   it("refuses by the borrow guards: borrowing off, liquidity, the collateral's reach, the health factor", async () => {
@@ -757,7 +732,7 @@ describe("from a chain that isn't an EVM one", () => {
   it.each(FAMILIES)("%s: a withdraw is one message step, paid out there to the wallet itself", async family => {
     const { chainKey, address, message } = NON_EVM[family];
     vi.mocked(buildMessage).mockResolvedValueOnce(message);
-    const quote = await built(asKey(() => prepareWithdraw(from(family))));
+    const quote = await asKey(() => prepareWithdraw(from(family)));
     const token = usdcOn(family);
     const payload = mmPayload("withdraw", {
       hubWallet: HUB_WALLET,
@@ -798,7 +773,7 @@ describe("from a chain that isn't an EVM one", () => {
 
   it("sets the sender on a Sui message, so no other account of the wallet signs it", async () => {
     vi.mocked(buildMessage).mockResolvedValueOnce(NON_EVM.SUI.message);
-    const [step] = nonEvm(await built(asKey(() => prepareWithdraw(from("SUI")))));
+    const [step] = nonEvm(await asKey(() => prepareWithdraw(from("SUI"))));
     expect(JSON.parse((step.tx as { data: string }).data).sender).toBe(SUI_USER);
   });
 
@@ -841,6 +816,31 @@ describe("from a chain that isn't an EVM one", () => {
       code: "DESTINATION_NOT_READY",
     });
     expect(buildMessage).not.toHaveBeenCalled();
+  });
+
+  it("registers a NEAR recipient's storage first, from the NEAR wallet that sends the message", async () => {
+    vi.mocked(recipientReady).mockResolvedValue(false);
+    vi.mocked(buildMessage).mockResolvedValueOnce(NON_EVM.NEAR.message);
+    const steps = nonEvm(await asKey(() => prepareWithdraw({ ...from("NEAR"), toAddress: "bob.near" })));
+    expect(steps.map(({ kind }) => kind)).toEqual(["register", "withdraw"]);
+    expect(steps[0]).toMatchObject({ chainKey: "near", chainType: "NEAR" });
+    expect(steps[0].tx).toEqual({
+      signerId: "alice.near",
+      params: {
+        contractId: usdcOn("NEAR").address,
+        method: "storage_deposit",
+        args: { account_id: "bob.near", registration_only: true },
+        deposit: "1250000000000000000000",
+        gas: expect.any(String),
+      },
+    });
+  });
+
+  it("refuses a payout to an unregistered NEAR account from any other family: that wallet can't register it", async () => {
+    vi.mocked(recipientReady).mockResolvedValue(false);
+    await expect(withdraw({ toChain: "near", toAddress: "bob.near" })).rejects.toMatchObject({
+      code: "DESTINATION_NOT_READY",
+    });
   });
 });
 

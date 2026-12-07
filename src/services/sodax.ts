@@ -18,6 +18,7 @@ import {
   isNativeToken,
   isStellarChainKey,
   isSuiChainKey,
+  moneyMarketConfig,
   solverConfig,
   spokeChainConfig,
 } from "@sodax/types";
@@ -538,6 +539,21 @@ export function stellarRecipientCheckable(token: string): boolean {
  * Whether a NEAR account has storage for the token, or a Stellar account a trustline for the amount. A
  * Stellar account that doesn't exist yet can't receive XLM or a trustline token.
  */
+/**
+ * A NEP-141 `storage_deposit` that registers `accountId` on the NEAR `token`, sent by `signer`: the SDK's raw build
+ * (`registerStorage`, with the bond it attaches by default), from the signer's account. No read.
+ */
+export async function nearStorageTx(token: string, accountId: string, signer: string): Promise<unknown> {
+  // A raw build never touches the wallet provider.
+  const raw = await sdk().sodax.spoke.near.registerStorage({
+    token,
+    accountId,
+    raw: true,
+    walletProvider: undefined as never,
+  });
+  return { ...raw, signerId: signer };
+}
+
 export function recipientReady(
   chainType: "NEAR" | "STELLAR",
   token: string,
@@ -830,6 +846,48 @@ interface ReservesSnapshot {
   reserves: SdkReserves;
   eModes: SdkEModes;
   formatted: SdkFormattedReserve[];
+  /** Unset where the pool lists no bnUSD vault reserve. */
+  bnUsd?: BnUsdVaultReserve;
+}
+
+/**
+ * bnUSD's vault reserve as the pool holds it. The SDK merges the bnUSD debt reserve into it and gives the merged entry
+ * the facilitator's figures: what can still be minted as its liquidity, the mint cap as its borrow cap (in base units,
+ * which the formatter scales again), and that liquidity plus the debt as what is supplied. A supply's cap and a
+ * withdraw count against the vault reserve's own: its aToken's supply, and the vault tokens that aToken holds.
+ */
+interface BnUsdVaultReserve {
+  supplied: bigint;
+  held: bigint;
+}
+
+// `totalSupply()` alone: an aToken's, what is supplied to its reserve with interest to now.
+const TOTAL_SUPPLY_ABI = [
+  {
+    type: "function",
+    name: "totalSupply",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+] as const;
+
+/** The vault reserve behind the SDK's merged bnUSD entry, read through the entry's aToken (the vault side's). */
+async function readBnUsdVaultReserve(aToken: string): Promise<BnUsdVaultReserve> {
+  const token = aToken as `0x${string}`;
+  const [supplied, held] = await sdk().sodax.hubProvider.publicClient.multicall({
+    contracts: [
+      { address: token, abi: TOTAL_SUPPLY_ABI, functionName: "totalSupply" },
+      {
+        address: moneyMarketConfig.bnUSDVault as `0x${string}`,
+        abi: BALANCE_OF_ABI,
+        functionName: "balanceOf",
+        args: [token],
+      },
+    ],
+    allowFailure: false,
+  });
+  return { supplied, held };
 }
 
 /**
@@ -881,7 +939,9 @@ function readReserves(): Promise<ReservesSnapshot> {
       }),
     };
     const formatted = data.formatReservesUSD({ ...data.buildReserveDataWithPrice(reserves), eModes });
-    return { reserves, eModes, formatted };
+    const merged = formatted.find(reserve => sameHex(reserve.underlyingAsset, moneyMarketConfig.bnUSDVault));
+    const bnUsd = merged && (await readBnUsdVaultReserve(merged.aTokenAddress));
+    return { reserves, eModes, formatted, ...(bnUsd && { bnUsd }) };
   });
 }
 
@@ -916,7 +976,7 @@ export function clearReservesSnapshot(): void {
   reservesSnapshot = undefined;
 }
 
-function toMmReserve(reserve: SdkFormattedReserve, eModes: SdkEModes): MmReserve {
+function toMmReserve(reserve: SdkFormattedReserve, eModes: SdkEModes, bnUsd?: BnUsdVaultReserve): MmReserve {
   const { decimals } = reserve;
   // Caps come in whole tokens, "0" for none.
   const cap = (whole: string) => (whole === "0" ? null : toBaseUnits(whole, decimals));
@@ -931,8 +991,10 @@ function toMmReserve(reserve: SdkFormattedReserve, eModes: SdkEModes): MmReserve
     liquidationThresholdBps: toNumber(reserve.reserveLiquidationThreshold),
     availableLiquidity: BigInt(reserve.availableLiquidity),
     supplyCap: cap(reserve.supplyCap),
-    borrowCap: cap(reserve.borrowCap),
-    totalSupplied: toBaseUnits(reserve.totalLiquidity, decimals),
+    // bnUSD's mint cap is its liquidity's bound already: what can still be minted.
+    borrowCap: bnUsd ? null : cap(reserve.borrowCap),
+    totalSupplied: bnUsd ? bnUsd.supplied : toBaseUnits(reserve.totalLiquidity, decimals),
+    ...(bnUsd && { withdrawable: bnUsd.held }),
     totalBorrowed: toBaseUnits(reserve.totalDebt, decimals),
     priceUsd: usablePrice(reserve.priceInUSD),
     frozen: reserve.isFrozen,
@@ -963,9 +1025,15 @@ function toMmReserve(reserve: SdkFormattedReserve, eModes: SdkEModes): MmReserve
 export function mmReserves(): Promise<MmReserve[]> {
   const held = heldReserves();
   if (!held.mapped) {
-    held.mapped = held.value.then(({ formatted, eModes }) => {
+    held.mapped = held.value.then(({ formatted, eModes, bnUsd }) => {
       try {
-        return formatted.map(reserve => toMmReserve(reserve, eModes));
+        return formatted.map(reserve =>
+          toMmReserve(
+            reserve,
+            eModes,
+            sameHex(reserve.underlyingAsset, moneyMarketConfig.bnUSDVault) ? bnUsd : undefined,
+          ),
+        );
       } catch {
         // A figure the SDK gave in a shape this can't read: as a failed read, never a 0.
         throw new Error("SDK call failed");
@@ -1187,6 +1255,27 @@ export interface MmOutParams {
   token: string;
   /** In that token's base units. */
   amount: bigint;
+  /** A borrow's: the connection's, taken out of what is paid out. */
+  partnerFee?: { address: string; bps: number };
+}
+
+/**
+ * What a borrow of `amount` pays out, in the token's base units on `dstChainKey`, once the partner fee is taken: the
+ * SDK's own maths in `buildBorrowData` (into the vault's units, the fee off there, then out). Config only, no read.
+ */
+export function mmBorrowReceived(
+  dstChainKey: string,
+  token: string,
+  amount: bigint,
+  partnerFee?: { address: string; bps: number },
+): bigint {
+  const { sdk: lib, sodax } = sdk();
+  const fee = sdkPartnerFee(partnerFee);
+  const hubToken = sodax.config.getSpokeTokenFromOriginalAssetAddress(dstChainKey as SpokeChainKey, token);
+  if (!fee || !hubToken) return amount;
+  const { translateIncomingDecimals, translateOutgoingDecimals } = lib.EvmVaultTokenService;
+  const inVault = translateIncomingDecimals(hubToken.decimals, amount);
+  return translateOutgoingDecimals(hubToken.decimals, inVault - lib.calculateFeeAmount(inVault, fee));
 }
 
 /**
@@ -1208,8 +1297,21 @@ export function mmPayload(action: MmInAction | MmOutAction, params: MmInParams |
     }
     const recipient = encodeRecipient(chainKey, params.dstAddress);
     if (!recipient) return undefined;
-    const build = action === "borrow" ? moneyMarket.buildBorrowData : moneyMarket.buildWithdrawData;
-    return build.call(moneyMarket, hubWallet, recipient as `0x${string}`, params.token, params.amount, chainKey);
+    if (action === "withdraw") {
+      return moneyMarket.buildWithdrawData(
+        hubWallet,
+        recipient as `0x${string}`,
+        params.token,
+        params.amount,
+        chainKey,
+      );
+    }
+    // The SDK charges a borrow the fee its instance is set up with (`partnerFee`, a getter): this one is built with the
+    // connection's, none without, as a swap is.
+    const withFee: typeof moneyMarket = Object.create(moneyMarket, {
+      partnerFee: { value: sdkPartnerFee(params.partnerFee) },
+    });
+    return withFee.buildBorrowData(hubWallet, recipient as `0x${string}`, params.token, params.amount, chainKey);
   } catch {
     return undefined;
   }

@@ -34,8 +34,8 @@ What to keep to:
   and none should be: a result that can't say where the funds are sends the user to SODAX's help desk with the
   transaction hash and the result's `requestId`.
 - **Money market.** A supply, repay, borrow or withdraw is not an intent: it has no cancel, and nothing it sent comes
-  back by itself. A withdraw or a borrow that would leave the position's health factor under 1.5 answers with an
-  `ask_user` and no steps: only when the user says yes, make its option's call, which returns the `wallet_send`.
+  back by itself. A withdraw or a borrow that would leave the position's health factor under 1.5 carries
+  `low_health_factor` in its `confirm.warnings`: the user agrees to it before their wallet opens.
 - **Cancels.** One cancel is taken per swap or vault deposit: once a sent cancel's hash was given, every later answer follows it and
   no other is built, even when a call leaves the hash out. A cancel that failed on chain cancelled nothing, and its
   result says to build another.

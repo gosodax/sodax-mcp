@@ -10,7 +10,7 @@ import {
   spokeAssetManagerAbi,
   vaultTokenAbi,
 } from "@sodax/sdk";
-import { spokeChainConfig } from "@sodax/types";
+import { moneyMarketConfig, spokeChainConfig } from "@sodax/types";
 import {
   type AbiFunction,
   decodeAbiParameters,
@@ -27,6 +27,7 @@ import {
   clearReservesSnapshot,
   encodeRecipient,
   initSodax,
+  mmBorrowReceived,
   mmPayload,
   mmReserves,
   mmUserSummary,
@@ -64,9 +65,14 @@ type Client = { multicall: Read; readContract: Read; call: Read };
 const hubClient = () =>
   (spokeClients() as unknown as { hubProvider: { publicClient: Client } }).hubProvider.publicClient;
 
+// What bnUSD's vault reserve has supplied, and holds, of the vault token: read beside the recording.
+const BNUSD_SUPPLIED = 250_000n * 10n ** 18n;
+const BNUSD_HELD = 240_000n * 10n ** 18n;
+
 /** The pool's reads answer from the recording; `reserves` replaces its reserves. */
 function stubPool(reserves: unknown = RECORDED.reserves) {
   return {
+    bnUsd: vi.spyOn(hubClient(), "multicall").mockResolvedValue([BNUSD_SUPPLIED, BNUSD_HELD]),
     reserves: vi
       .spyOn(UiPoolDataProviderService.prototype, "getReservesHumanized")
       .mockResolvedValue(reserves as never),
@@ -127,6 +133,30 @@ describe("mmReserves", () => {
     expect(usdc.totalSupplied).toBe(usdc.totalBorrowed + usdc.availableLiquidity);
     expect(usdc.totalBorrowed).toBeGreaterThan(700_000n * 10n ** 18n);
     expect(usdc.totalSupplied).toBeLessThan(usdc.supplyCap as bigint);
+  });
+
+  it("gives bnUSD its vault reserve's own supply and holdings, and no borrow cap past what can still be minted", async () => {
+    setClock();
+    const { bnUsd: read } = stubPool();
+    const bnUsd = await bySymbol("bnUSD");
+    const raw = RECORDED.reserves.reservesData.find((reserve: { symbol: string }) => reserve.symbol === "bnUSD");
+    expect(bnUsd).toMatchObject({
+      vault: moneyMarketConfig.bnUSDVault.toLowerCase(),
+      // The facilitator's room, as the SDK merged it in.
+      availableLiquidity: BigInt(raw.availableLiquidity),
+      borrowCap: null,
+      totalSupplied: BNUSD_SUPPLIED,
+      withdrawable: BNUSD_HELD,
+    });
+    expect(read).toHaveBeenCalledOnce();
+    const [{ contracts }] = read.mock.calls[0] as unknown as [
+      { contracts: { address: string; functionName: string }[] },
+    ];
+    expect(contracts.map(({ address, functionName }) => [address.toLowerCase(), functionName])).toEqual([
+      [raw.aTokenAddress.toLowerCase(), "totalSupply"],
+      [moneyMarketConfig.bnUSDVault.toLowerCase(), "balanceOf"],
+    ]);
+    expect((await bySymbol("sodaUSDC")).withdrawable).toBeUndefined();
   });
 
   it("maps a frozen reserve, and an e-mode category with its own figures", async () => {
@@ -620,6 +650,28 @@ describe("mmPayload", () => {
     expect(calls[0].args).toEqual([USDC.vault, "1000000000000000000", "2", 0, HUB_WALLET]);
     // Out in the chain token's own units, to the recipient as the chain spells it.
     expect(calls[2].args).toEqual([USDC.hubAsset, USER.toLowerCase(), "1000000", "0x"]);
+  });
+
+  it("a borrow with a partner fee pays the partner its share in vault tokens, and the recipient the rest", () => {
+    const partnerFee = { address: `0x${"f".repeat(40)}`, bps: 100 };
+    const params = { ...outParams(cases[4]), partnerFee };
+    const calls = decodeCalls(mmPayload("borrow", params) as string);
+    expect(calls.map(call => call.function)).toEqual([
+      "borrow(address,uint256,uint256,uint16,address)",
+      "transfer(address,uint256)",
+      "withdraw(address,uint256)",
+      "transfer(address,bytes,uint256,bytes)",
+    ]);
+    expect(calls[1].to).toBe(USDC.vault);
+    expect((calls[1].args as string[]).map(String).map(arg => arg.toLowerCase())).toEqual([
+      partnerFee.address,
+      "10000000000000000",
+    ]);
+    expect(calls[3].args).toEqual([USDC.hubAsset, USER.toLowerCase(), "990000", "0x"]);
+    expect(mmBorrowReceived(ARBITRUM, USDC.address, 1_000_000n, partnerFee)).toBe(990_000n);
+    expect(mmBorrowReceived(ARBITRUM, USDC.address, 1_000_000n)).toBe(1_000_000n);
+    // A withdraw takes no fee, whatever it is given.
+    expect(mmPayload("withdraw", params)).toBe(mmPayload("withdraw", outParams(cases[4])));
   });
 
   it("is undefined for a token the money market doesn't list, a recipient it can't encode, an unknown chain", () => {

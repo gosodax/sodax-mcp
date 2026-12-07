@@ -59,10 +59,10 @@ export const MESSAGE_KINDS = ["withdraw", "cancel", "borrow"] as const;
 export type MessageKind = (typeof MESSAGE_KINDS)[number];
 
 /**
- * What a step does, past any approval: a swap, a vault deposit, a bridge, a money market supply or repay, or a
- * message to the user's hub wallet.
+ * What a step does, past any approval: a swap, a vault deposit, a bridge, a money market supply or repay, a message
+ * to the user's hub wallet, or a NEAR recipient's storage registration before a payout to it.
  */
-export type StepKind = "swap" | "deposit" | "bridge" | "supply" | "repay" | MessageKind;
+export type StepKind = "swap" | "deposit" | "bridge" | "supply" | "repay" | "register" | MessageKind;
 
 /** What a deposit built outside a swap carries to the hub (`SourceAdapter.depositStep`). */
 export type DepositKind = "bridge" | "supply" | "repay";

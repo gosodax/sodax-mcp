@@ -8,14 +8,16 @@
 import { HUB_CHAIN_KEY } from "@sodax/types";
 import { sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
-import { checkRecipient } from "../shared/destination.js";
+import type { PartnerFee } from "../partnerFee.js";
+import { type Recipient, checkRecipient } from "../shared/destination.js";
 import { ActionError, SOURCE_WORDS } from "../shared/errors.js";
 import { hubWalletOf } from "../shared/intent/prepare.js";
 import { ask, pickOr } from "../shared/recovery.js";
 import { chainOptions, checkAddress, resolveChain, resolveExactly, toChain } from "../shared/resolver.js";
 import { EVM_BURN_ADDRESS, addressesNeeded } from "../shared/sides.js";
 import { approveBatch, approveTxs, approvesExactly, chainIdOf, toStepTx } from "../shared/sources/evm.js";
-import type { Batch, EvmStep, Source, Step } from "../shared/sources/types.js";
+import { toNonEvmStep } from "../shared/sources/nonEvm.js";
+import type { Batch, EvmStep, NonEvmStep, Source, Step } from "../shared/sources/types.js";
 import type { CatalogToken } from "../shared/tokens.js";
 import { formatUnits, parseUnits } from "../shared/units.js";
 import {
@@ -23,7 +25,9 @@ import {
   approveCalldata,
   buildMmDeposit,
   buildNonEvmDeposit,
+  mmBorrowReceived,
   mmPayload,
+  nearStorageTx,
   simulateMmDeposit,
   simulateMmMessage,
   stellarRecipientCheckable,
@@ -47,17 +51,14 @@ import {
 } from "./guards.js";
 import { positionOf } from "./position.js";
 import { MM_KEEP_MS, SIGN_WINDOW_MS, mmRecords } from "./records.js";
-import { isBnUsd, reserveFor } from "./reserves.js";
+import { reserveFor } from "./reserves.js";
 import { mmSourceFor, payoutChains } from "./sources.js";
 import type {
-  HealthFactors,
   MmAction,
   MmBorrowInput,
-  MmConfirm,
   MmInAction,
   MmLeg,
   MmOutAction,
-  MmQuestion,
   MmQuote,
   MmRecord,
   MmRepayInput,
@@ -71,9 +72,11 @@ const HUB = toChain(HUB_CHAIN_KEY);
 export const prepareSupply = (input: MmSupplyInput): Promise<MmQuote> => prepareIn("supply", input);
 
 /** `amount: "max"` withdraws everything supplied, as read now. */
-export const prepareWithdraw = (input: MmWithdrawInput): Promise<MmQuote | MmQuestion> => prepareOut("withdraw", input);
+export const prepareWithdraw = (input: MmWithdrawInput): Promise<MmQuote> => prepareOut("withdraw", input);
 
-export const prepareBorrow = (input: MmBorrowInput): Promise<MmQuote | MmQuestion> => prepareOut("borrow", input);
+/** The connection's `partnerFee` is taken from what is paid out. */
+export const prepareBorrow = (input: MmBorrowInput, partnerFee?: PartnerFee): Promise<MmQuote> =>
+  prepareOut("borrow", input, partnerFee);
 
 /** `amount: "max"` repays the debt as read now, never more: interest since leaves dust. */
 export const prepareRepay = (input: MmRepayInput): Promise<MmQuote> => prepareIn("repay", input);
@@ -85,7 +88,7 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
   const { source, address } = senderOf(action, chain, input.address);
   const asked = askedAmount(input.amount, token, action === "repay");
   await mmRecords.checkRoom();
-  const reserve = await reserveOf(action, side);
+  const reserve = await reserveOf(side);
   // A repay's debt is read before anything is asked of the chain: "max" is that debt.
   const position = action === "repay" ? (await positionOf(chain.key, address)).summary : undefined;
   const hubWallet = position?.hubWallet ?? (await hubWalletOf(chain.key, address));
@@ -136,10 +139,9 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
 
 /**
  * A withdraw or a borrow: the wallet on `chain` messages its hub wallet, which pays the token out on `toChain`. One
- * that lowers the health factor to under the warn line is a question until `acceptLowHealthFactor` is set: no step is
- * built and no record kept for it.
+ * that lowers the health factor to under the warn line carries `confirm`, said to the user before signing.
  */
-async function prepareOut(action: MmOutAction, input: MmBorrowInput): Promise<MmQuote | MmQuestion> {
+async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?: PartnerFee): Promise<MmQuote> {
   const catalog = getMoneyMarketCatalog();
   const chain = resolveChain(catalog, input.chain);
   const { source, address } = senderOf(action, chain, input.address);
@@ -164,7 +166,7 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput): Promise<Mm
   const toAddress = recipientOf(input, { chain, source, address }, side.chain, toType);
   const asked = askedAmount(input.amount, token, action === "withdraw");
   await mmRecords.checkRoom();
-  const reserve = await reserveOf(action, side);
+  const reserve = await reserveOf(side);
   const { summary } = await positionOf(chain.key, address);
   const { hubWallet } = summary;
   const supplied = action === "withdraw" ? positionAmount(summary, reserve, side, "supplied") : undefined;
@@ -172,28 +174,28 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput): Promise<Mm
   const max = asked === undefined;
 
   checkReserve(reserve, action, amount, side);
-  const room = await checkPayout(side, amount, reserve.vault);
+  const room = await checkPayout(side, amount);
   if (supplied !== undefined) checkWithin("withdraw", side, amount, supplied);
   else checkBorrowPower(summary, reserve, side, amount);
   const healthFactor = checkHealthFactor(summary, reserve, side, { action, amount });
-  await checkRecipient({
-    product: "moneyMarket",
-    chainKey: side.chain.key,
-    chainType: toType,
-    chainName: side.chain.name,
-    token,
-    address: toAddress,
-    amount,
-  });
+  const register = await registerStep(
+    {
+      product: "moneyMarket",
+      chainKey: side.chain.key,
+      chainType: toType,
+      chainName: side.chain.name,
+      token,
+      address: toAddress,
+      amount,
+    },
+    source,
+    address,
+  );
 
-  const payload = mmPayload(action, {
-    hubWallet,
-    dstChainKey: side.chain.key,
-    dstAddress: toAddress,
-    token: token.address,
-    amount,
-  });
+  const out = { hubWallet, dstChainKey: side.chain.key, dstAddress: toAddress, token: token.address, amount };
+  const payload = mmPayload(action, { ...out, ...(partnerFee && { partnerFee }) });
   if (!payload) throw notBuilt(action, chain);
+  const received = partnerFee ? mmBorrowReceived(side.chain.key, token.address, amount, partnerFee) : amount;
   const [ran] = await Promise.all([
     reading(HUB, () => simulateMmMessage({ srcChainKey: chain.key, srcAddress: address, hubWallet, payload })),
     probed(source),
@@ -202,25 +204,6 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput): Promise<Mm
 
   const { after } = healthFactor;
   const low = lowersHealthFactor(summary, reserve, action, after) && after < HEALTH_FACTOR_WARN;
-  const shown = {
-    chain,
-    receive: legOf(side, amount),
-    toAddress,
-    ...(max && { max }),
-    ...(room.rateLimitUnchecked && { payoutUnchecked: "rate_limit" as const }),
-    healthFactor,
-  };
-  if (low && !input.acceptLowHealthFactor) {
-    return {
-      status: "confirm",
-      action,
-      address,
-      hubWallet,
-      reserve: { vault: reserve.vault, symbol: reserve.symbol },
-      ...shown,
-      confirm: confirmOf(healthFactor),
-    };
-  }
   const step = await checked(action, chain, () =>
     source.adapter.message(source, { kind: action, sender: address, hubWallet, payload }),
   );
@@ -237,15 +220,37 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput): Promise<Mm
       dstChainKey: side.chain.key,
       dstAddress: toAddress,
     },
-    { ...shown, ...(low && { confirm: confirmOf(healthFactor) }), steps: [step] },
+    {
+      chain,
+      receive: legOf(side, received),
+      ...(partnerFee && {
+        partnerFee: { amount: formatUnits(amount - received, token.decimals), address: partnerFee.address },
+      }),
+      toAddress,
+      ...(max && { max }),
+      ...(room.rateLimitUnchecked && { payoutUnchecked: "rate_limit" as const }),
+      healthFactor,
+      ...(low && { confirm: { reason: "low_health_factor" as const, below: HEALTH_FACTOR_WARN, healthFactor } }),
+      steps: register ? [register, step] : [step],
+    },
   );
 }
 
-const confirmOf = (healthFactor: HealthFactors): MmConfirm => ({
-  reason: "low_health_factor",
-  below: HEALTH_FACTOR_WARN,
-  healthFactor,
-});
+/**
+ * The recipient can hold the token (`checkRecipient`). A NEAR account with no storage for it is registered by a step
+ * before the message where the user's wallet is a NEAR one, which can send it; from any other family it is refused.
+ */
+async function registerStep(recipient: Recipient, source: Source, sender: string): Promise<NonEvmStep | undefined> {
+  try {
+    await checkRecipient(recipient);
+    return undefined;
+  } catch (error) {
+    const near = recipient.chainType === "NEAR" && source.adapter.family === "NEAR";
+    if (!near || !(error instanceof ActionError) || error.code !== "DESTINATION_NOT_READY") throw error;
+  }
+  const tx = await reading(source.chain, () => nearStorageTx(recipient.token.address, recipient.address, sender));
+  return toNonEvmStep("register", "NEAR", source.chain.key, tx);
+}
 
 /** The amount as given, in the token's base units, before any read. `undefined`: "max", where the action has one. */
 const askedAmount = (amount: string, token: { decimals: number }, hasMax: boolean) =>
@@ -304,23 +309,9 @@ function checkPayoutChain(action: MmOutAction, { chain, token }: ChainSide, fiel
   });
 }
 
-/**
- * The reserve the chain's token maps to. bnUSD is refused for every action: it is borrowed from and repaid to its own
- * debt reserve, not its vault's (another call list, and a debt the position's rows name by another asset), and the
- * figures a supply or a withdraw would be checked against aren't a pool's (`isBnUsd`).
- */
-async function reserveOf(action: MmAction, { chain, token }: ChainSide): Promise<MmReserve> {
-  const reserve = await reading(HUB, () => reserveFor(chain.key, token.address));
-  if (isBnUsd(reserve.vault)) {
-    throw new ActionError("RESTRICTED_TOKEN", `A ${action} of bnUSD isn't available here yet.`, {
-      explain:
-        "The money market tools don't supply, withdraw, borrow or repay bnUSD for now: sodax_mm_markets lists its reserve as readOnly. Every other token it lists works.",
-      details: { reason: "bnusd", field: "token" },
-      recovery: ask("token"),
-    });
-  }
-  return reserve;
-}
+/** The reserve the chain's token maps to. */
+const reserveOf = ({ chain, token }: ChainSide): Promise<MmReserve> =>
+  reading(HUB, () => reserveFor(chain.key, token.address));
 
 /** The SDK built no call list or step to hand out for what the guards passed: the same call fails the same way. */
 function notBuilt(action: MmAction, chain: ChainInfo): ActionError {

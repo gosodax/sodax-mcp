@@ -16,15 +16,7 @@ import {
   sharesOf,
   units,
 } from "./__fixtures__/reads.js";
-import {
-  clearMarketsCache,
-  listMarkets,
-  listedPayoutRoom,
-  payoutRoom,
-  reserveFor,
-  supplyRoom,
-  tokensOf,
-} from "./reserves.js";
+import { clearMarketsCache, listMarkets, payoutRoom, reserveFor, supplyRoom, tokensOf } from "./reserves.js";
 
 vi.mock("../sodax.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../sodax.js")>()),
@@ -74,17 +66,14 @@ describe("the reserve list", () => {
     expect(orphan).toMatchObject({ readOnly: true, chains: [] });
   });
 
-  it("marks bnUSD's reserve read-only with no chain, and keeps it out of both action filters", async () => {
+  it("lists bnUSD's reserve with its chains, open to both actions", async () => {
     const bnUsd = reserve({ vault: packagedToken(ARBITRUM, "bnUSD").vault, symbol: "sodabnUSD" });
     vi.mocked(mmReserves).mockResolvedValue([...RESERVES, bnUsd]);
     const listed = (await listMarkets()).find(market => market.reserve === bnUsd);
-    expect(listed).toMatchObject({ readOnly: true, chains: [] });
-    expect(await listMarkets({ chain: "arbitrum", token: "bnUSD" })).toEqual([
-      { reserve: bnUsd, readOnly: true, chains: [] },
-    ]);
-    expect(vaultShares).not.toHaveBeenCalled();
+    expect(listed?.readOnly).toBe(false);
+    expect(listed?.chains.map(({ chain }) => chain.key)).toContain(ARBITRUM);
     for (const action of ["supply", "borrow"] as const) {
-      expect(symbols(await listMarkets({ action }))).not.toContain("sodabnUSD");
+      expect(symbols(await listMarkets({ action }))).toContain("sodabnUSD");
     }
   });
 
@@ -302,13 +291,11 @@ describe("one token's reserve and rooms", () => {
     expect(vaultShares).toHaveBeenCalledTimes(1);
   });
 
-  it("gives a payout room from the figures a listing keeps, reading the rate limit once", async () => {
+  it("reads a payout room's rate limit afresh, after a listing kept one", async () => {
     vi.mocked(spokeRateLimit).mockResolvedValueOnce(limit(1000)).mockResolvedValueOnce(limit(400));
     await listMarkets({ chain: "arbitrum", token: "USDC" });
-    expect((await listedPayoutRoom(ARBITRUM, ARB_USDC.address)).available).toBe(units(1000, 6));
-    expect(spokeRateLimit).toHaveBeenCalledTimes(1);
-    // A prepare's own read is still fresh.
     expect((await payoutRoom(ARBITRUM, ARB_USDC.address)).available).toBe(units(400, 6));
+    expect(spokeRateLimit).toHaveBeenCalledTimes(2);
   });
 
   it("fails a payout room whose rate limit can't be read", async () => {

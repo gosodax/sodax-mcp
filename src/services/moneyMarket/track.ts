@@ -40,6 +40,8 @@ export interface MmRef {
   chain?: ChainInfo;
   /** Where a withdraw or a borrow pays out, from its record. */
   toChain?: ChainInfo;
+  /** The action on SodaxScan, which finds it by the transaction once it has indexed it. */
+  sodaxScanUrl?: string;
   /**
    * With `needs_support / hub_refused` on a supply or a repay: what the hub wallet holds of the asset the deposit
    * minted, in token units, when it could be read. It stays there until someone moves it.
@@ -48,6 +50,9 @@ export interface MmRef {
 }
 
 export type MmTrack = MmRef & FollowState;
+
+// SodaxScan looks the hash up itself (source, hub or destination transaction): no read from here.
+const SODAX_SCAN_SEARCH = "https://sodaxscan.com/messages/search?value=";
 
 // The relay's 404 for a transaction it has no packet of yet; a chain id it doesn't serve is a 400 that says so.
 const NO_PACKET = /not found/i;
@@ -224,6 +229,7 @@ export async function trackMoneyMarket({ txHash: named, actionId }: MmTrackInput
     action: record.action,
     chain: source.chain,
     ...(record.dstChainKey && { toChain: toChain(record.dstChainKey) }),
+    sodaxScanUrl: `${SODAX_SCAN_SEARCH}${encodeURIComponent(txHash)}`,
   };
   return once([actionId, txHash], async () => {
     const state = await follow(MONEY_MARKET, { record, source, txHash });

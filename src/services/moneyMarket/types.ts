@@ -54,8 +54,13 @@ export interface MmReserve {
   ltvBps: number;
   /** The share of its value that counts toward the health factor, in basis points. */
   liquidationThresholdBps: number;
-  /** What the pool can lend or pay out now, in vault token base units. A payout is bounded further by its chain. */
+  /**
+   * What the pool can lend or pay out now, in vault token base units. A payout is bounded further by its chain. For
+   * bnUSD, what can still be minted: a borrow's bound, and `withdrawable` a withdraw's.
+   */
   availableLiquidity: bigint;
+  /** bnUSD only: the vault tokens its reserve holds, which a withdraw draws on. */
+  withdrawable?: bigint;
   /** The most the pool takes in all, in vault token base units. `null`: no cap. */
   supplyCap: bigint | null;
   /** The most the pool lends in all, in vault token base units. `null`: no cap. */
@@ -208,8 +213,6 @@ export interface MmBorrowInput extends MmSupplyInput {
   toChain?: string;
   /** The recipient there; `address` when left out, on `chain` itself or from one EVM chain to another: else required. */
   toAddress?: string;
-  /** The user agreed to a health factor under the warn line: without it, an action that leaves it there is asked first. */
-  acceptLowHealthFactor?: boolean;
 }
 
 /** A withdraw: `amount` may be "max", everything supplied as read at prepare. */
@@ -231,7 +234,7 @@ export interface HealthFactors {
   after: number | null;
 }
 
-/** Why the user must agree again before signing: the action leaves the health factor under the warn line. */
+/** A withdraw or a borrow that leaves the health factor under the warn line: said to the user before signing. */
 export interface MmConfirm {
   reason: "low_health_factor";
   /** The warn line itself. */
@@ -239,8 +242,9 @@ export interface MmConfirm {
   healthFactor: HealthFactors;
 }
 
-/** What a prepared action and the question before one both show the user. */
-interface MmShown {
+/** A prepared action: what the user sees, the steps to sign and the id its track call takes. */
+export interface MmQuote {
+  status: "ready";
   action: MmAction;
   /** The chain the wallet signs on, and its address there. */
   chain: ChainInfo;
@@ -253,6 +257,8 @@ interface MmShown {
   send?: MmLeg;
   /** A withdraw or a borrow: what the recipient gets, and who that is. */
   receive?: MmLeg;
+  /** A borrow with the connection's partner fee: what it takes of the amount borrowed, in the token paid out. */
+  partnerFee?: { amount: string; address: string };
   toAddress?: string;
   /** The amount was "max": what was read at prepare, which interest moves on by the time the hub runs it. */
   max?: true;
@@ -265,11 +271,6 @@ interface MmShown {
   healthFactor?: HealthFactors;
   /** Set when a withdraw or a borrow lowers the health factor to under the warn line. */
   confirm?: MmConfirm;
-}
-
-/** A prepared action: the steps to sign and the id its track call takes. */
-export interface MmQuote extends MmShown {
-  status: "ready";
   actionId: string;
   /** ISO time: send the steps before it. Not an on-chain deadline: a later send lands unchecked, so prepare again. */
   expiresAt: string;
@@ -277,13 +278,4 @@ export interface MmQuote extends MmShown {
   steps: Step[];
   /** From an EVM spoke with an approve: the approve and the deposit as one EIP-5792 batch, for a wallet that batches. */
   batch?: Batch;
-}
-
-/**
- * A withdraw or a borrow the user must agree to first (`confirm`): checked and simulated, with no step built and
- * nothing kept, so nothing can be signed or tracked until the same call comes again with `acceptLowHealthFactor`.
- */
-export interface MmQuestion extends MmShown {
-  status: "confirm";
-  confirm: MmConfirm;
 }

@@ -24,7 +24,7 @@ import {
   checkWithin,
 } from "../../services/moneyMarket/guards.js";
 import { prepareBorrow, prepareSupply, prepareWithdraw } from "../../services/moneyMarket/prepare.js";
-import { listedPayoutRoom, payoutRoom, reserveFor, supplyRoom } from "../../services/moneyMarket/reserves.js";
+import { payoutRoom, reserveFor, supplyRoom } from "../../services/moneyMarket/reserves.js";
 import { ActionError } from "../../services/shared/errors.js";
 import { toChain } from "../../services/shared/resolver.js";
 import { initSodax, walletBalance } from "../../services/sodax.js";
@@ -41,7 +41,6 @@ vi.mock("../../services/moneyMarket/reserves.js", async importOriginal => ({
   reserveFor: vi.fn(),
   supplyRoom: vi.fn(),
   payoutRoom: vi.fn(),
-  listedPayoutRoom: vi.fn(),
 }));
 
 const SUPPLY = "sodax_mm_supply_prepare";
@@ -91,10 +90,6 @@ beforeEach(() => {
   vi.mocked(reserveFor).mockReset().mockResolvedValue(USDC_RESERVE);
   vi.mocked(supplyRoom).mockReset().mockResolvedValue({ supported: true, room: null });
   vi.mocked(payoutRoom).mockReset().mockResolvedValue(room(5000));
-  // What a listing keeps is what the chain reads, unless a test says otherwise.
-  vi.mocked(listedPayoutRoom)
-    .mockReset()
-    .mockImplementation((...args) => payoutRoom(...args));
 });
 
 describe("an amount above a limit offers the amount that fits", () => {
@@ -164,20 +159,17 @@ describe("an amount above a limit offers the amount that fits", () => {
 });
 
 describe("a payout the chain can't make now", () => {
-  it("offers the chains that can pay it out as toChain, then what this chain can pay", async () => {
-    vi.mocked(payoutRoom).mockImplementation(async chainKey => (chainKey === BASE ? room(9000) : room(600)));
-    const { error, decision } = await refused(BORROW, () => checkPayout(SIDE, usdc(700), USDC_RESERVE.vault));
-    expect(error.details).toMatchObject({ reason: "payout_held", payoutChains: [{ key: BASE }] });
-    const options = offered(decision, BORROW);
-    // With the token as Base has it: the one given may be Arbitrum's address.
-    expect(options).toContainEqual(["Base", { toChain: BASE, token: packagedToken(BASE, "USDC").address }]);
-    expect(options.at(-1)).toEqual(["600 USDC on Arbitrum", { amount: "600" }]);
-    expect(decision.nextStep).toContain("700 USDC can be paid out now to");
+  it("offers what this chain can pay, and says where the others are listed", async () => {
+    vi.mocked(payoutRoom).mockResolvedValue(room(600));
+    const { error, decision } = await refused(BORROW, () => checkPayout(SIDE, usdc(700)));
+    expect(error.details).toMatchObject({ reason: "payout_held", maxAmount: "600" });
+    expect(offered(decision, BORROW)).toEqual([["600 USDC", { amount: "600" }]]);
+    expect(decision.nextStep).toContain("sodax_mm_markets with this token and no chain shows what each chain can pay");
   });
 
   it("says when a rate limit refills, and offers what it lets out now", async () => {
     vi.mocked(payoutRoom).mockResolvedValue(room(5000, 100));
-    const { error, decision } = await refused(WITHDRAW, () => checkPayout(SIDE, usdc(160), USDC_RESERVE.vault));
+    const { error, decision } = await refused(WITHDRAW, () => checkPayout(SIDE, usdc(160)));
     expect(error.details).toMatchObject({ reason: "rate_limit", refillSec: 60 });
     expect(decision.nextStep).toContain("rate limit, shared by every user, lets 100 USDC out now");
     expect(decision.nextStep).toContain("It refills: the amount fits in about 1 minutes");
@@ -222,18 +214,6 @@ describe("a reserve that is closed", () => {
     expect(decision.nextStep).toContain("takes no USDC from Arbitrum now");
     expect(decision.nextStep).toContain("sodax_mm_markets with this token and no chain");
     expect(ask(decision).answer?.fields.map(({ name }) => name)).toEqual(["chain", "token"]);
-  });
-
-  it("refuses a borrow of bnUSD by name, without sending the agent to a listing that has it", async () => {
-    const bnusd = packagedToken(ARBITRUM, "bnUSD");
-    vi.mocked(reserveFor).mockResolvedValue(reserve({ vault: bnusd.vault, symbol: "sodabnUSD" }));
-    const { error, decision } = await refused(BORROW, () =>
-      prepareBorrow({ chain: "arbitrum", token: "bnUSD", amount: "1", address: ADDRESS }),
-    );
-    expect(error).toMatchObject({ code: "RESTRICTED_TOKEN", details: { reason: "bnusd" } });
-    expect(decision.nextStep).toContain("sodax_mm_markets lists its reserve as readOnly");
-    expect(decision.nextStep).not.toContain("action:");
-    expect(ask(decision).answer?.fields).toEqual([{ name: "token" }]);
   });
 });
 

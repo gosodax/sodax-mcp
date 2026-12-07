@@ -17,7 +17,7 @@ import { type MmTrack, trackMoneyMarketWaiting } from "../services/moneyMarket/t
 import { ActionError } from "../services/shared/errors.js";
 import { ask, pickOr } from "../services/shared/recovery.js";
 import { mmReserves, mmUserSummary, spokeRateLimit, userHubWallet, vaultShares } from "../services/sodax.js";
-import { MM_ASKED, MM_LOW, MM_READY, ACTION_ID as PREPARED_ID } from "./__fixtures__/moneyMarketResults.js";
+import { MM_LOW, MM_READY, ACTION_ID as PREPARED_ID } from "./__fixtures__/moneyMarketResults.js";
 import { mcpClient } from "./__fixtures__/swapClient.js";
 
 const paysOut = vi.hoisted(() => ({ chains: ["0xa4b1.arbitrum", "0x2105.base"] }));
@@ -180,13 +180,13 @@ describe("sodax_mm_markets", () => {
     expect(vaultShares).not.toHaveBeenCalled();
   });
 
-  it("lists bnUSD's reserve as readOnly, without the figures the pool's read gets wrong", async () => {
+  it("lists bnUSD's reserve with its figures, open to a borrow", async () => {
     const vault = packagedToken(ARBITRUM, "bnUSD").vault;
-    vi.mocked(mmReserves).mockResolvedValue([{ ...RESERVES[0], vault, symbol: "sodabnUSD" }]);
+    vi.mocked(mmReserves).mockResolvedValue([{ ...RESERVES[0], vault, symbol: "sodabnUSD", borrowCap: null }]);
     const [bnUsd] = (await call("sodax_mm_markets", {})).reserves;
-    expect(bnUsd).toMatchObject({ symbol: "sodabnUSD", readOnly: true, onChains: [], supplyCap: "1000000" });
-    for (const wrong of ["liquidity", "supplied", "borrowCap"]) expect(bnUsd).not.toHaveProperty(wrong);
-    expect((await call("sodax_mm_markets", { action: "borrow" })).reserves).toEqual([]);
+    expect(bnUsd).toMatchObject({ symbol: "sodabnUSD", readOnly: false, supplyCap: "1000000", borrowCap: null });
+    expect(bnUsd.onChains).toContain("Arbitrum");
+    expect((await call("sodax_mm_markets", { action: "borrow" })).reserves).toHaveLength(1);
   });
 
   it("gives a chain's supply room and payout for one token, the smaller of the share and the rate limit", async () => {
@@ -286,12 +286,16 @@ describe("sodax_mm_position", () => {
         vault: ARB_USDC.vault,
         supplied: "1000",
         suppliedUsd: "1000.00",
+        // The demo's maths: (1,000 × 0.8 − 400) ÷ 0.8.
+        maxWithdraw: "500",
         borrowed: "400",
         borrowedUsd: "400.00",
         usedAsCollateral: true,
         tokens: expect.arrayContaining([{ symbol: "USDC", address: ARB_USDC.address }]),
       },
     ]);
+    // The collateral's 350 USD left, under the health factor's 400 and the pool's liquidity.
+    expect(out.maxBorrow).toContainEqual({ symbol: "sodaUSDC", vault: ARB_USDC.vault, amount: "350" });
     expect(out.nextAction).toEqual({ type: "done" });
     expect(out.nextStep).toContain("A position belongs to the chain and address it was supplied from");
   });
@@ -374,15 +378,7 @@ describe("the money market toolset", () => {
     }
     for (const action of ["withdraw", "borrow"]) {
       const tool = prepare(action);
-      expect(tool.args).toEqual([
-        "acceptLowHealthFactor",
-        "address",
-        "amount",
-        "chain",
-        "toAddress",
-        "toChain",
-        "token",
-      ]);
+      expect(tool.args).toEqual(["address", "amount", "chain", "toAddress", "toChain", "token"]);
       expect(tool.inputSchema.required).toEqual(expect.arrayContaining(["address", "amount", "chain", "token"]));
       expect(tool.inputSchema.required).not.toContain("toChain");
       expect(tool.description).toContain("one message from the wallet to its SODAX account");
@@ -429,37 +425,27 @@ describe("the prepare tools", () => {
     expect(out.nextStep).toContain("may leave a little dust owed");
   });
 
-  it("pass a payout's chain and recipient on, and the user's yes for the prepare to decide on", async () => {
+  it("pass a payout's chain and recipient on", async () => {
     const to = { toChain: "base", toAddress: USER };
-    await prepared("sodax_mm_withdraw_prepare", { ...ARGS, ...to, acceptLowHealthFactor: true });
-    expect(prepareWithdraw).toHaveBeenCalledExactlyOnceWith({ ...ARGS, ...to, acceptLowHealthFactor: true });
+    await prepared("sodax_mm_withdraw_prepare", { ...ARGS, ...to });
+    expect(prepareWithdraw).toHaveBeenCalledExactlyOnceWith({ ...ARGS, ...to }, undefined);
     const out = await prepared("sodax_mm_borrow_prepare", ARGS);
-    expect(prepareBorrow).toHaveBeenCalledExactlyOnceWith(ARGS);
+    expect(prepareBorrow).toHaveBeenCalledExactlyOnceWith(ARGS, undefined);
     expect(out.nextAction).toMatchObject({ type: "wallet_send", confirm: { kind: "moneyMarket", action: "borrow" } });
   });
 
   it.each(["withdraw", "borrow"] as const)(
-    "ask before a %s that leaves the health factor under 1.5, as the prepare returned it",
+    "return a %s that leaves the health factor under 1.5 ready to sign, with the warning in its wallet send",
     async action => {
-      const tool = `sodax_mm_${action}_prepare`;
-      vi.mocked(action === "withdraw" ? prepareWithdraw : prepareBorrow).mockImplementation(async input =>
-        input.acceptLowHealthFactor ? MM_LOW[action] : MM_ASKED[action],
-      );
-      const asked = await prepared(tool, ARGS);
-      expect(asked).toMatchObject({
-        status: "confirm",
-        action,
-        terminal: false,
+      vi.mocked(action === "withdraw" ? prepareWithdraw : prepareBorrow).mockResolvedValue(MM_LOW[action]);
+      const out = await prepared(`sodax_mm_${action}_prepare`, ARGS);
+      expect(out).toMatchObject({
+        status: "ready",
+        actionId: PREPARED_ID,
         confirm: { reason: "low_health_factor", below: 1.5 },
-        healthFactor: { before: 2, after: 1.499 },
-        nextAction: { type: "ask_user", options: [{ call: { tool, args: { acceptLowHealthFactor: true } } }] },
+        nextAction: { type: "wallet_send", confirm: { warnings: expect.arrayContaining(["low_health_factor"]) } },
       });
-      for (const held of ["steps", "batch", "actionId", "expiresAt"]) expect(asked).not.toHaveProperty(held);
-
-      const [option] = asked.nextAction.options as { call: { args: Record<string, unknown> } }[];
-      const agreed = await prepared(tool, option.call.args);
-      expect(agreed).toMatchObject({ status: "ready", actionId: PREPARED_ID, nextAction: { type: "wallet_send" } });
-      expect(agreed.steps).toHaveLength(1);
+      expect(out.steps).toHaveLength(1);
     },
   );
 

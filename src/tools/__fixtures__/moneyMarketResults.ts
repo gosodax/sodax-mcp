@@ -1,6 +1,6 @@
 /** Prepared money market actions as the service returns them, for decisions and tools to be tested on. Not built. */
 
-import type { MmConfirm, MmQuestion, MmQuote } from "../../services/moneyMarket/types.js";
+import type { MmQuote } from "../../services/moneyMarket/types.js";
 import { ARBITRUM, BASE } from "./trackResults.js";
 
 export const ACTION_ID = "3e1a8620-798c-4dfa-8149-b803fad31f3a";
@@ -84,9 +84,14 @@ export const MM_READY = {
   withdraw: WITHDRAW,
   "withdraw, max": { ...WITHDRAW, receive: onArbitrum, max: true, healthFactor: { before: null, after: null } },
   borrow: BORROW,
+  "borrow, partner fee": {
+    ...BORROW,
+    receive: { ...onArbitrum, amount: "4.95" },
+    partnerFee: { amount: "0.05", address: `0x${"f".repeat(40)}` },
+  },
 } satisfies Record<string, MmQuote>;
 
-/** A withdraw and a borrow that leave the health factor under the warn line, prepared once the user agreed. */
+/** A withdraw and a borrow that leave the health factor under the warn line. */
 export const MM_LOW = {
   withdraw: {
     ...WITHDRAW,
@@ -102,17 +107,6 @@ export const MM_LOW = {
   },
 } satisfies Record<string, MmQuote>;
 
-/** The question the same prepare returns before the user agreed: nothing to sign or track. */
-const asked = (quote: MmQuote & { confirm: MmConfirm }): MmQuestion => {
-  const { steps: _steps, batch: _batch, actionId: _id, expiresAt: _at, expiresInSec: _sec, ...shown } = quote;
-  return { ...shown, status: "confirm" };
-};
-export const MM_ASKED = {
-  withdraw: asked(MM_LOW.withdraw),
-  borrow: asked(MM_LOW.borrow),
-  "withdraw, max": asked(MM_LOW["withdraw, max"]),
-} satisfies Record<keyof typeof MM_LOW, MmQuestion>;
-
 const SOLANA = { key: "solana", name: "Solana" };
 const SOLANA_USER = "7pDfGNrY3Be2yYW496rYzLQHVJzMDUyTWK2eguhZkPAx";
 const onSolana = {
@@ -122,7 +116,14 @@ const onSolana = {
   amount: "5",
 };
 
-/** Off EVM: one raw step for the family's wallet, and a payout whose chain's rate limit can't be read. */
+const NEAR = { key: "near", name: "NEAR" };
+const onNear = { chain: NEAR, symbol: "USDC", address: "usdc.near", amount: "5" };
+const nearTx = (method: string) => ({ signerId: "alice.near", params: { contractId: "c.near", method, args: {} } });
+
+/**
+ * Off EVM: one raw step for the family's wallet, a payout whose chain's rate limit can't be read, and a NEAR payout
+ * whose recipient is registered first.
+ */
 export const MM_NON_EVM = {
   "supply from Solana": {
     ...common,
@@ -137,5 +138,17 @@ export const MM_NON_EVM = {
     receive: onSolana,
     toAddress: SOLANA_USER,
     payoutUnchecked: "rate_limit",
+  },
+  "withdraw on NEAR, registering the recipient": {
+    ...WITHDRAW,
+    chain: NEAR,
+    address: "alice.near",
+    receive: onNear,
+    toAddress: "bob.near",
+    payoutUnchecked: "rate_limit",
+    steps: [
+      { kind: "register", chainKey: "near", chainType: "NEAR", tx: nearTx("storage_deposit") },
+      { kind: "withdraw", chainKey: "near", chainType: "NEAR", tx: nearTx("send_message") },
+    ],
   },
 } satisfies Record<string, MmQuote>;

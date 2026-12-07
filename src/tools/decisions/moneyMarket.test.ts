@@ -4,8 +4,8 @@ import type { Market } from "../../services/moneyMarket/reserves.js";
 import type { MmTrack } from "../../services/moneyMarket/track.js";
 import type { MmAction } from "../../services/moneyMarket/types.js";
 import type { FollowState } from "../../services/shared/states.js";
-import { ACTION_ID, MM_ASKED, MM_LOW, MM_NON_EVM, MM_READY, USER } from "../__fixtures__/moneyMarketResults.js";
-import { asksToResend, callBreaks, contractBreaks } from "../__fixtures__/nextActionChecks.js";
+import { ACTION_ID, MM_LOW, MM_NON_EVM, MM_READY, USER } from "../__fixtures__/moneyMarketResults.js";
+import { asksToResend, contractBreaks } from "../__fixtures__/nextActionChecks.js";
 import {
   BASE,
   HUB_TX,
@@ -185,6 +185,24 @@ describe("a prepared action's decision", () => {
     expect(send(MM_READY.withdraw).nextStep).not.toContain("can't be read here");
   });
 
+  it("says a borrow's partner fee, and puts it in the summary the user confirms", () => {
+    const { action, nextStep } = send(MM_READY["borrow, partner fee"]);
+    expect(nextStep).toContain("get 4.95 USDC once a 0.05 USDC partner fee is taken from the amount borrowed");
+    expect(action.confirm).toMatchObject({
+      receive: { amount: "4.95" },
+      partnerFee: { amount: "0.05", symbol: "USDC" },
+    });
+    expect(send(MM_READY.borrow).action.confirm).not.toHaveProperty("partnerFee");
+  });
+
+  it("has a NEAR wallet register the recipient's storage first, then send the withdraw", () => {
+    const { nextStep } = send(MM_NON_EVM["withdraw on NEAR, registering the recipient"]);
+    expect(nextStep).toContain(
+      "have their NEAR wallet send the steps in order, each landed before the next: first one that registers the recipient's storage for USDC on NEAR",
+    );
+    expect(nextStep).toContain("then the withdraw step. Each is one transaction from signerId");
+  });
+
   it("says a borrow is a debt", () => {
     const { action, nextStep } = send(MM_READY.borrow);
     expect(nextStep).toContain("they borrow 5 USDC against their position, a debt that accrues interest");
@@ -193,43 +211,21 @@ describe("a prepared action's decision", () => {
   });
 
   describe("that leaves the health factor under 1.5", () => {
-    it.each(Object.entries(MM_ASKED))("asks the user before a %s is prepared to sign", (_name, quote) => {
-      const decision = prepareDecision(quote);
-      expect(contractBreaks(decision)).toEqual([]);
-      const { nextAction } = decision;
-      if (nextAction.type !== "ask_user") throw new Error("expected a question");
-      expect(nextAction.question).toBe(
-        `This ${quote.action} leaves the health factor at 1.49, under 1.5: liquidation gets closer as prices move. Do you want to go ahead?`,
-      );
-      const [option] = nextAction.options ?? [];
-      expect(nextAction.options).toHaveLength(1);
-      expect(option.label).toBe(`Yes, prepare the ${quote.action}`);
-      expect(option.call).toEqual({
-        tool: `sodax_mm_${quote.action}_prepare`,
-        args: {
-          chain: TRACKED_CHAIN.key,
-          address: USER,
-          token: quote.receive?.address,
-          amount: "max" in quote ? "max" : "5",
-          toChain: quote.receive?.chain.key,
-          toAddress: USER,
-          acceptLowHealthFactor: true,
-        },
-      });
-      expect(callBreaks(option.call)).toEqual([]);
-      expect(decision.nextStep).toContain("nothing is prepared to sign yet");
-      expect(decision.nextStep).toContain("only if they say yes, make the option's call");
-      expect(decision.nextStep).not.toContain(TRACK);
-    });
+    it.each(Object.entries(MM_LOW))(
+      "has the wallet send a %s with the warning, said before it opens",
+      (_name, quote) => {
+        const { action, nextStep } = send(quote);
+        expect(action.confirm).toMatchObject({ warnings: expect.arrayContaining(["low_health_factor"]) });
+        expect(action.confirm).toMatchObject({ healthFactor: { after: 1.499 } });
+        expect(nextStep).toContain("That is under 1.5, where liquidation gets closer as prices move");
+        expect(nextStep).toContain("make sure the user wants it before their wallet opens");
+      },
+    );
 
-    it("has the wallet send it once the user said yes, with the warning kept", () => {
-      const { action, nextStep } = send(MM_LOW.borrow);
-      expect(action.confirm).toMatchObject({ warnings: ["low_health_factor"], healthFactor: { after: 1.499 } });
-      expect(nextStep).toContain("The user agreed to a health factor of 1.49, under 1.5");
-    });
-
-    it("asks nothing at the line or above it", () => {
-      expect(prepareDecision(MM_READY.borrow).nextAction.type).toBe("wallet_send");
+    it("says nothing of it at the line or above it", () => {
+      const { action, nextStep } = send(MM_READY.borrow);
+      expect(action.confirm).toMatchObject({ warnings: [] });
+      expect(nextStep).not.toContain("under 1.5");
     });
   });
 });

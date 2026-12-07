@@ -82,6 +82,11 @@ const summaryUnion = z.discriminatedUnion("kind", [
         .passthrough()
         .optional()
         .describe("The position's health factor before and after: under 1 it can be liquidated; null with no debt."),
+      partnerFee: fee
+        .optional()
+        .describe(
+          "A borrow's, when the connection charges one: in the token paid out, taken from the amount borrowed.",
+        ),
       approve: approve.optional(),
       warnings: z.array(z.enum(MONEY_MARKET_WARNINGS)),
     })

@@ -21,7 +21,7 @@ import {
   trackedDeposit,
   trackedWithdraw,
 } from "./__fixtures__/leverageResults.js";
-import { MM_ASKED, MM_LOW, MM_NON_EVM, MM_READY } from "./__fixtures__/moneyMarketResults.js";
+import { MM_LOW, MM_NON_EVM, MM_READY } from "./__fixtures__/moneyMarketResults.js";
 import {
   AFTER_SEND_TOOLS,
   SERVED_TOOLS,
@@ -131,13 +131,8 @@ const RESULTS: Case[] = [
     decision: moneyMarket.prepareDecision(quote),
     sends: true,
   })),
-  // Under the warn line the user is asked first; the same call with their yes is what the wallet sends.
-  ...Object.entries(MM_ASKED).map(([name, quote]) => ({
-    name: `money market ${name} prepare, low health factor`,
-    decision: moneyMarket.prepareDecision(quote),
-  })),
   ...Object.entries(MM_LOW).map(([name, quote]) => ({
-    name: `money market ${name} prepare, low health factor accepted`,
+    name: `money market ${name} prepare, low health factor`,
     decision: moneyMarket.prepareDecision(quote),
     sends: true,
   })),

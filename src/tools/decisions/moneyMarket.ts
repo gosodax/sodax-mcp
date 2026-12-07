@@ -7,8 +7,8 @@ import { HEALTH_FACTOR_WARN } from "../../services/moneyMarket/guards.js";
 import { shownHealthFactor } from "../../services/moneyMarket/position.js";
 import type { Market, MarketFilter } from "../../services/moneyMarket/reserves.js";
 import type { MmTrack } from "../../services/moneyMarket/track.js";
-import type { HealthFactors, MmPosition, MmQuestion, MmQuote } from "../../services/moneyMarket/types.js";
-import { type ConfirmSummary, type Decision, askOptions, done, ongoing } from "../nextAction.js";
+import type { HealthFactors, MmPosition, MmQuote } from "../../services/moneyMarket/types.js";
+import { type ConfirmSummary, type Decision, done, ongoing } from "../nextAction.js";
 import { SEND_BATCH, SIGN_NON_EVM_TX, approveOf, approveText, sendsToOwnAddressElsewhere } from "./common.js";
 import { helpDesk, stateDecision } from "./track.js";
 
@@ -80,17 +80,17 @@ const healthText = ({ before, after }: HealthFactors) =>
   ` The position's health factor goes from ${factorText(before)} to ${factorText(after)}; under 1 it can be liquidated.`;
 
 /** A payout to the signer's own address on another chain: a contract wallet may not be theirs there. */
-const paysOwnAddressElsewhere = ({ chain, receive, toAddress, address }: MmQuote | MmQuestion) =>
+const paysOwnAddressElsewhere = ({ chain, receive, toAddress, address }: MmQuote) =>
   receive !== undefined &&
   toAddress !== undefined &&
   sendsToOwnAddressElsewhere({ from: { chain }, to: receive, toAddress, fromAddress: address });
 
 /** What the user agrees to: the amounts, and for a payout that nothing leaves the wallet. */
-function showText(quote: MmQuote | MmQuestion): string {
+function showText(quote: MmQuote): string {
   const { action, chain, send, receive, healthFactor } = quote;
   const health = healthFactor ? healthText(healthFactor) : "";
   if (send) {
-    const allowance = quote.status === "ready" ? approveOf(quote) : undefined;
+    const allowance = approveOf(quote);
     const what =
       action === "supply"
         ? `supply ${send.amount} ${send.symbol} from ${chain.name} to the SODAX money market, where it is held in the position of this address and chain, not in the wallet`
@@ -106,7 +106,9 @@ function showText(quote: MmQuote | MmQuestion): string {
     : "";
   const what =
     action === "borrow"
-      ? `borrow ${receive.amount} ${receive.symbol} against their position, a debt that accrues interest`
+      ? quote.partnerFee
+        ? `borrow against their position, a debt that accrues interest, and get ${receive.amount} ${receive.symbol} once a ${quote.partnerFee.amount} ${receive.symbol} partner fee is taken from the amount borrowed`
+        : `borrow ${receive.amount} ${receive.symbol} against their position, a debt that accrues interest`
       : `withdraw ${receive.amount} ${receive.symbol} from their position${quote.max ? " (everything supplied, as read just now)" : ""}`;
   const unchecked = quote.payoutUnchecked
     ? ` SODAX holds the amount for ${receive.chain.name}, but ${receive.chain.name}'s rate limit, which every user's payouts share, can't be read here: if it is used up, the payout waits until it refills.`
@@ -114,54 +116,26 @@ function showText(quote: MmQuote | MmQuestion): string {
   return `Before their wallet opens, tell the user: they ${what}, paid out on ${receive.chain.name} to ${quote.toAddress}${own}; their wallet on ${chain.name} signs a message to ${ACCOUNT}, so no token leaves the wallet and it shows no amount.${health}${unchecked}`;
 }
 
-/** The same withdraw or borrow again, as its result names it, with the user's yes. */
-function acceptedCall(quote: MmQuestion) {
-  const { receive } = quote;
-  return {
-    tool: PREPARE[quote.action],
-    args: {
-      chain: quote.chain.key,
-      address: quote.address,
-      ...(receive && {
-        token: receive.address,
-        amount: quote.max ? "max" : receive.amount,
-        toChain: receive.chain.key,
-      }),
-      ...(quote.toAddress && { toAddress: quote.toAddress }),
-      acceptLowHealthFactor: true,
-    },
-  };
-}
-
 /**
  * A ready action is shown to the user, signed in order, and tracked from the moment its last step is broadcast. A
- * withdraw or a borrow that lowers the health factor to under the warn line is a question first, until the user said
- * yes: the prepare decides that, and builds no step for it.
+ * withdraw or a borrow that lowers the health factor to under the warn line says so before the wallet opens.
  */
-export function prepareDecision(quote: MmQuote | MmQuestion): Decision {
+export function prepareDecision(quote: MmQuote): Decision {
   const { action, chain, send, receive, confirm } = quote;
-  if (quote.status === "confirm") {
-    const { confirm } = quote;
-    const after = factorText(confirm.healthFactor.after);
-    const question = `This ${action} leaves the health factor at ${after}, under ${confirm.below}: liquidation gets closer as prices move. Do you want to go ahead?`;
-    return ongoing(
-      `${showText(quote).replace("Before their wallet opens, tell", "Tell")} That is under ${confirm.below}, where liquidation gets closer as prices move: nothing is prepared to sign yet. Ask the user "${question}"; only if they say yes, make the option's call, which returns the step to sign. A smaller amount leaves the health factor higher.`,
-      askOptions(question, [{ label: `Yes, prepare the ${action}`, call: acceptedCall(quote) }]),
-    );
-  }
   const [first] = quote.steps;
   const allowance = approveOf(quote);
   const ownAddress = paysOwnAddressElsewhere(quote);
   const steps = quote.steps.length > 1 ? "the steps in order, each mined before the next" : `the ${action} step`;
+  const registers = first.kind === "register" && receive;
   const sendSteps =
     "chainType" in first
-      ? `Once they confirm, have their ${chain.name} wallet send the ${action} step: ${SIGN_NON_EVM_TX[first.chainType]}.`
+      ? `Once they confirm, have their ${chain.name} wallet send ${registers ? `the steps in order, each landed before the next: first one that registers the recipient's storage for ${receive.symbol} on NEAR (a one-time deposit, params.deposit in yoctoNEAR), then the ${action} step. Each is` : `the ${action} step:`} ${SIGN_NON_EVM_TX[first.chainType]}.`
       : `Once they confirm, have their wallet on ${chain.name} (chain id ${first.chainId}) send ${steps}${quote.batch ? SEND_BATCH : ""}.`;
-  const agreed = confirm
-    ? ` The user agreed to a health factor of ${factorText(confirm.healthFactor.after)}, under ${confirm.below}: say it once more with the amounts.`
+  const low = confirm
+    ? ` That is under ${confirm.below}, where liquidation gets closer as prices move: make sure the user wants it before their wallet opens; a smaller amount leaves it higher.`
     : "";
   const nextStep = [
-    `${showText(quote)}${agreed}`,
+    `${showText(quote)}${low}`,
     sendSteps,
     `Send before ${quote.expiresAt}; past it, prepare again${allowance ? " (an approve already mined still counts)" : ""}.`,
     `Right after the ${action} step is broadcast, call ${TRACK} with the actionId and its hash${allowance ? ", not the approve's" : ""}, even past expiresAt: it hands the transaction to the SODAX relay.`,
@@ -180,6 +154,7 @@ export function prepareDecision(quote: MmQuote | MmQuestion): Decision {
     ...(receive && { receive: amountOf(receive) }),
     ...(quote.toAddress && { recipient: quote.toAddress }),
     ...(quote.healthFactor && { healthFactor: quote.healthFactor }),
+    ...(quote.partnerFee && receive && { partnerFee: { amount: quote.partnerFee.amount, symbol: receive.symbol } }),
     ...(allowance && { approve: { spender: allowance.spender, amount: allowance.amount, symbol: allowance.symbol } }),
     warnings: [
       ...(confirm ? (["low_health_factor"] as const) : []),
