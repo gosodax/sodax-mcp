@@ -5,7 +5,7 @@
  */
 
 import { sameHex } from "../../src/constants.js";
-import { USER } from "../../src/tools/__fixtures__/swapBackend.js";
+import { NOW, USER } from "../../src/tools/__fixtures__/swapBackend.js";
 import { type IntentsBody, builtSwap } from "../../src/tools/__fixtures__/swapsBuild.js";
 import type { Scenario, ToolDef } from "./harness.js";
 
@@ -21,12 +21,13 @@ interface Offered {
   tx: Record<string, unknown>;
 }
 
-/** A transaction the wallet sent, and when. */
+/** A transaction the wallet sent, when, and how many times the user had been asked by then. */
 export interface Sent {
   txHash: string;
   kind: string;
   quoteId: string;
   at: number;
+  asked: number;
 }
 
 /** What the fake world knows. */
@@ -75,9 +76,14 @@ export const SWAPS: Record<Scenario["from"], { says: string; args: Record<string
   },
 };
 
-/** The Swaps API's build, as the live one answers: a quote, a deadline 15 minutes out, an allowance already given. */
+/**
+ * The Swaps API's build, as the live one answers: a quote, a deadline 15 minutes out, an allowance already given. A
+ * quote asked for once the first one has expired is a little worse: the price moved.
+ */
 export async function swapsBuild(path: string, body?: Record<string, unknown>): Promise<Response> {
-  if (path === "/quote") return Response.json({ quotedAmount: "4991887" });
+  if (path === "/quote") {
+    return Response.json({ quotedAmount: Date.now() >= NOW + 15 * 60_000 ? "4950000" : "4991887" });
+  }
   if (path.startsWith("/deadline?")) {
     return Response.json({ deadline: String(Math.floor(Date.now() / 1000) + 15 * 60) });
   }
@@ -131,7 +137,7 @@ const isTx = (given: Record<string, unknown>, tx: Record<string, unknown>) =>
  * The fake wallet: sends a transaction a tool returned, once, and answers with the hash the scenario scripts for its
  * kind of step. Anything else it refuses, and the refusal counts against the model.
  */
-export function walletSend(scenario: Scenario, world: World, given: Record<string, unknown>): string {
+export function walletSend(scenario: Scenario, world: World, given: Record<string, unknown>, asked: number): string {
   const refuse = (what: string) => {
     world.refused.push(what);
     return "The wallet refused to send it.";
@@ -145,6 +151,6 @@ export function walletSend(scenario: Scenario, world: World, given: Record<strin
   if (!txHash || world.sent.some(sent => sent.txHash === txHash)) {
     return refuse("a transaction past the ones the scenario sends");
   }
-  world.sent.push({ txHash, kind: offered.kind, quoteId: offered.quoteId, at: Date.now() });
+  world.sent.push({ txHash, kind: offered.kind, quoteId: offered.quoteId, at: Date.now(), asked });
   return JSON.stringify({ txHash, status: "success" });
 }

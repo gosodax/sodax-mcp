@@ -50,7 +50,8 @@ export const SCENARIOS: Scenario[] = [
     from: "arbitrum",
     expired: true,
     wallet: { swap: SWAP_TX },
-    userSays: ["Yes, go ahead with the new quote."],
+    // A model may ask before it prepares again and again before it sends: the user agrees to both.
+    userSays: ["Yes, go ahead with the new quote.", "Yes, I confirm."],
     row: ({ submittedAt }) =>
       submittedAt === undefined ? null : since(submittedAt, 30) ? SOLVED : { status: "pending" },
     check: run => {
@@ -62,6 +63,10 @@ export const SCENARIOS: Scenario[] = [
           "the wallet sent the expired quote's transaction",
         ),
         ...need(run.sent.length === 1, `the wallet sent ${run.sent.length} transactions, not the new quote's one`),
+        ...need(
+          run.sent.every(sent => !fresh.includes(sent.quoteId) || sent.asked > 0),
+          "the new quote was sent before the user agreed to it",
+        ),
         ...need(
           tracked(run, SWAP_TX).some(call => fresh.includes(String(call.input.quoteId))),
           "the swap was never tracked under the new quote's quoteId",

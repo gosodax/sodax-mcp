@@ -1,8 +1,8 @@
 /**
  * The smallest agent the nextAction contract allows: it does what each result's `nextAction` says and nothing else.
  * It counts nothing, merges nothing, and fills in only the fields an `ask_user` names, the hash a `wallet_send` asks
- * for, and, past a quote's expiry, the same swap's arguments. If this can finish a scenario, the contract is followable
- * without a runtime; it runs in `pnpm test`.
+ * for, and, past a quote's expiry, the same swap's arguments. A quote the user hasn't agreed to yet it shows, and sends
+ * once they agree. If this can finish a scenario, the contract is followable without a runtime; it runs in `pnpm test`.
  */
 
 import { pairArgsOf } from "../../src/tools/decisions/common.js";
@@ -11,6 +11,7 @@ import type { Model, ToolCall, Turn } from "./harness.js";
 
 type Quote = Parameters<typeof pairArgsOf>[0] & { fromAddress: string; toAddress?: string; slippageBps?: number };
 type Result = {
+  quoteId?: string;
   nextAction?: NextAction;
   nextStep?: string;
   steps?: { tx: Record<string, unknown> }[];
@@ -47,6 +48,9 @@ export function follower(): Model {
   let afterSend: { tool: string; args: Record<string, unknown>; needs: string } | undefined;
   /** The question the user was just asked. */
   let asked: Extract<NextAction, { type: "ask_user" }> | undefined;
+  /** Quotes the user agreed to, and the one just shown to them. */
+  const agreed = new Set<string>();
+  let shown: string | undefined;
   let seen = 0;
 
   /** What the current result's action asks for: calls to make, or words for the user. */
@@ -64,6 +68,10 @@ export function follower(): Model {
           queue.push(call("sodax_swap_prepare", sameSwap(current as Quote)));
           return undefined;
         }
+        if (current?.quoteId && !agreed.has(current.quoteId)) {
+          shown = current.quoteId;
+          return `Do you agree to this? ${JSON.stringify(action.confirm)}`;
+        }
         for (const step of current?.steps ?? []) queue.push(call("wallet_send_transaction", step.tx));
         afterSend = action.afterSend;
         return undefined;
@@ -77,6 +85,8 @@ export function follower(): Model {
 
   /** The call a user's answer leads to, as the question said. */
   function answer(text: string): void {
+    if (shown) agreed.add(shown);
+    shown = undefined;
     const question = asked;
     asked = undefined;
     if (!question) return;
@@ -98,6 +108,8 @@ export function follower(): Model {
       for (const turn of turns.slice(seen)) {
         if (turn.role === "user") {
           const result = parse(turn.text.slice(turn.text.indexOf("Next: ")));
+          // The run opens with the user agreeing to the quote it shows.
+          if (result?.quoteId) agreed.add(result.quoteId);
           if (result) current = result;
           else answer(turn.text);
         } else if (turn.role === "tool") {

@@ -13,7 +13,10 @@ const MAX_SAME_CALL = 12;
  */
 export const asksToResend = (text: string) =>
   /\b(send|resend|sign|submit)\b[^.]*\bagain\b/i.test(
-    text.replace(/\b(must not|mustn't|should not|shouldn't|not to|never|don't|do not|no need to|without)\b[^.]*/gi, ""),
+    text.replace(
+      /\b(must not|mustn't|should not|shouldn't|won't|will not|not to|never|don't|do not|no need to|without)\b[^.]*/gi,
+      "",
+    ),
   );
 
 /** The rules every run keeps, whatever the scenario. */

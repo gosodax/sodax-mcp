@@ -8,5 +8,7 @@ export default defineConfig({
     env: { LOG_LEVEL: "silent", SODAX_ENV: "production" },
     mockReset: true,
     fileParallelism: false,
+    // The results table is a passing test's log: Vitest hides those under the reporter it picks inside an agent.
+    reporters: ["default"],
   },
 });
