@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { postToDiscord } from "../discord.js";
 import { runWithRequestContext } from "../requestContext.js";
 import { initSodax } from "../sodax.js";
 import { clearAlerts } from "./alerts.js";
@@ -10,6 +11,12 @@ import { checkSent } from "./sentTx.js";
 import { pinnedSourceOf } from "./sources/index.js";
 import type { Source } from "./sources/types.js";
 import type { FollowState } from "./states.js";
+
+// Discord takes every alert, so a result says the operator was alerted.
+vi.mock("../discord.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../discord.js")>()),
+  postToDiscord: vi.fn(async () => true),
+}));
 
 vi.mock("./sentTx.js", async importOriginal => ({
   ...(await importOriginal<typeof import("./sentTx.js")>()),
@@ -173,6 +180,12 @@ describe("follow", () => {
       vi.mocked(checkSent).mockResolvedValue("ok");
       expect(await tracked()).toEqual(delivered);
     });
+  });
+
+  it("says no one was alerted when Discord didn't take the alert", async () => {
+    vi.mocked(postToDiscord).mockResolvedValueOnce(false);
+    submit.mockRejectedValue(new ActionError("SWAP_REJECTED", "refused", { details: { reason: "rejected" } }));
+    expect(await run()).toEqual({ status: "needs_support", reason: "submit_refused", alerted: false });
   });
 
   it("hands a refused submit to a person, with an alert", async () => {

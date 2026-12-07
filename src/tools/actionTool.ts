@@ -99,7 +99,7 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
             : typeof bug;
       // Per chain too: one chain's config or builds going wrong doesn't silence another's.
       const chainKey = failure.details?.chainKey;
-      alertOperator(`${productOf(args)}_error`, {
+      void alertOperator(`${productOf(args)}_error`, {
         tool: name,
         code: failure.code,
         reason,

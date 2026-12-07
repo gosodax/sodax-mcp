@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SODAX_LEVERAGE_BASE_URL } from "../../constants.js";
 import { runWithRequestContext } from "../requestContext.js";
-import { getSubmitTxStatus, submitTx } from "../shared/intent/api.js";
+import { ActionError } from "../shared/errors.js";
+import { clearSubmitMemo } from "../shared/follow.js";
+import { getSubmitTxStatus, relaySpokeTx, submitTx } from "../shared/intent/api.js";
 import { cancelIntent } from "../shared/intent/cancel.js";
 import { sourceOf } from "../shared/intent/records.js";
 import { INTENT_KEEP_MS } from "../shared/intent/state.js";
@@ -19,6 +21,7 @@ vi.mock("../shared/intent/api.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../shared/intent/api.js")>()),
   getSubmitTxStatus: vi.fn(),
   submitTx: vi.fn(),
+  relaySpokeTx: vi.fn(),
 }));
 vi.mock("../shared/sentTx.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../shared/sentTx.js")>()),
@@ -58,6 +61,8 @@ beforeEach(() => {
   leverageRecords.use(new MemoryRecordBackend());
   vi.mocked(getSubmitTxStatus).mockResolvedValue(null);
   vi.mocked(submitTx).mockResolvedValue("inserted");
+  vi.mocked(relaySpokeTx).mockResolvedValue(true);
+  clearSubmitMemo();
   vi.mocked(checkSent).mockResolvedValue("ok");
 });
 
@@ -89,7 +94,38 @@ describe("the leverage flow", () => {
     const result = await asKey(() => cancelIntent(LEVERAGE, { txHash: TX, quoteId: id, cancelTxHash }));
     expect(result).toMatchObject({ status: "not_cancellable", reason: "not_served", operation: "withdraw" });
     expect(submitTx).not.toHaveBeenCalled();
+    expect(relaySpokeTx).not.toHaveBeenCalled();
     expect(await asKey(() => leverageRecords.get(id))).not.toHaveProperty("cancelTxHash");
+  });
+
+  // What the swap service answers for a transaction whose intent it won't take: past the deadline, an expired one.
+  const refused = () =>
+    vi.mocked(submitTx).mockRejectedValue(new ActionError("SWAP_REJECTED", "No.", { details: { reason: "rejected" } }));
+
+  // A withdraw's message is relayed too: left unrelayed it could still be, later, and its intent filled.
+  it.each(["deposit", "withdraw"] as const)(
+    "relays a spoke %s first tracked after its deadline, refused by the service, for its refund",
+    async operation => {
+      const { id } = await prepare(operation);
+      vi.setSystemTime(Number(BUILT.intent.deadline) * 1000 + 60_000);
+      refused();
+      const result = await asKey(() => trackIntent(LEVERAGE, { txHash: TX, quoteId: id }));
+      expect(result).toMatchObject({ status: "failed", funds: "returning", operation });
+      expect(relaySpokeTx).toHaveBeenCalledWith(SODAX_LEVERAGE_BASE_URL, expect.any(String), TX, undefined);
+      // Kept in the vault records: the next call doesn't relay it again.
+      vi.mocked(relaySpokeTx).mockResolvedValue(false);
+      const again = await asKey(() => trackIntent(LEVERAGE, { txHash: TX, quoteId: id }));
+      expect(again).toMatchObject({ status: "failed", funds: "returning" });
+      expect(relaySpokeTx).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("relays nothing for a deposit the service refuses before its deadline: a person looks", async () => {
+    const { id } = await prepare("deposit");
+    refused();
+    const result = await asKey(() => trackIntent(LEVERAGE, { txHash: TX, quoteId: id }));
+    expect(result).toMatchObject({ status: "needs_support", reason: "submit_refused" });
+    expect(relaySpokeTx).not.toHaveBeenCalled();
   });
 
   it("builds a deposit's cancel as the signer's message to its hub wallet", async () => {

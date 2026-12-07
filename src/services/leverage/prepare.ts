@@ -42,7 +42,7 @@ import {
 import { formatUnits, parseUnits } from "../shared/units.js";
 import { usdValue } from "../shared/usd.js";
 import type { ChainInfo } from "../sodaxApi.js";
-import { checkLeverageOn } from "./families.js";
+import { checkWithdrawTo, leverageSource } from "./families.js";
 import { LEVERAGE } from "./flow.js";
 import {
   type DepositRequest,
@@ -146,8 +146,7 @@ export async function quoteDeposit(input: DepositInput, partnerFee?: PartnerFee)
   const vault = resolveVault(input.vault);
   const catalog = await getSwapCatalog();
   const side = resolveSide(catalog, input.fromChain, input.fromToken, "from");
-  const source = sourceFor(catalog, side);
-  checkLeverageOn(source, "deposit");
+  const source = leverageSource(catalog, side, "deposit");
   const from = legOf(side);
   const to = shareLeg(vault, toChain(HUB_CHAIN_KEY));
   const amount = parseUnits(input.amount, from.decimals);
@@ -252,12 +251,10 @@ async function sharesFor(vault: Vault, amount: string, unit: WithdrawUnit): Prom
   const perAsset = await usdValue(vault.asset.address, "1");
   if (perAsset === null || perAsset <= 0) {
     throw new ActionError("INVALID_AMOUNT", `There's no USD price for ${vault.asset.symbol} now to count the shares.`, {
-      explain: `Give the amount in shares or in ${vault.asset.symbol} instead.`,
+      explain: `The amount is needed in shares (unit "shares") or in ${vault.asset.symbol} (unit "asset") instead.`,
       details: { field: "unit" },
-      recovery: pickOr("unit", [
-        { label: "In shares", args: { unit: "shares" } },
-        { label: `In ${vault.asset.symbol}`, args: { unit: "asset" } },
-      ]),
+      // Asked for together: without a price the dollars given can't be turned into either.
+      recovery: ask("amount", { name: "unit", format: '"shares" or "asset"' }),
     });
   }
   const assets = (Number(dollars) / 100 / perAsset).toFixed(Math.min(vault.asset.decimals, 12));
@@ -314,9 +311,9 @@ export async function quoteWithdraw(input: WithdrawInput): Promise<LeverageQuote
   const catalog = await getSwapCatalog();
   const chain = resolveChain(catalog, input.fromChain, true, "fromChain");
   const config = chainConfigOf(catalog, chain.key);
-  const source = sourceFor(catalog, { chain, config });
-  checkLeverageOn(source, "withdraw");
+  const source = leverageSource(catalog, { chain, config }, "withdraw");
   const side = resolveSide(catalog, input.toChain, input.toToken, "to");
+  checkWithdrawTo(side.chain);
   const from = shareLeg(vault, chain);
   const to = legOf(side);
   const { fromAddress, toAddress, missing } = resolveAddresses(input, {
@@ -358,6 +355,8 @@ export async function quoteWithdraw(input: WithdrawInput): Promise<LeverageQuote
     to,
     amount: shares,
     held: holding?.shares,
+    // A suggested amount is in shares, whatever unit this call counted its own in.
+    ...(input.unit !== "shares" && { pickArgs: { unit: "shares" } }),
     quote: () =>
       getWithdrawQuote({
         vault: vault.address,

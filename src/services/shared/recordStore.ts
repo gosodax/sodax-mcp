@@ -33,6 +33,11 @@ export interface RecordFacts {
   cancelSentAt?: number;
   /** When that cancel was found on chain and handed on (to the relay, from a spoke): it is only waited for since. */
   cancelTakenAt?: number;
+  /**
+   * When its deposit, refused by submit-tx past its deadline, was relayed to the hub for its refund: it isn't relayed
+   * again, as a second relay of it may be refused.
+   */
+  refundRelayedAt?: number;
 }
 
 export interface StoredRecord extends RecordFacts {
@@ -149,6 +154,7 @@ const FACT_PARSERS = {
   cancelTxHash: String,
   cancelSentAt: Number,
   cancelTakenAt: Number,
+  refundRelayedAt: Number,
 } satisfies { [Fact in keyof RecordFacts]-?: (text: string) => RecordFacts[Fact] };
 export const FACT_NAMES = Object.keys(FACT_PARSERS) as (keyof RecordFacts)[];
 const CANCEL_FACTS: (keyof RecordFacts)[] = ["cancelTxHash", "cancelSentAt", "cancelTakenAt"];
@@ -232,6 +238,12 @@ export class Records<T extends StoredRecord> {
     const now = Date.now();
     const stored = await this.backend.replaceIf(record.id, "cancelTxHash", from, { cancelTxHash: to }, now);
     return { ...record, ...toFacts(stored) };
+  }
+
+  /** Records that the deposit was relayed for its refund, the first time. */
+  async refundRelayed(record: T): Promise<T> {
+    if (record.refundRelayedAt !== undefined) return record;
+    return this.withFacts(record, { refundRelayedAt: String(Date.now()) });
   }
 
   /** Drops a sent cancel its own transaction shows isn't one, if it is still the one kept: another may be built. */

@@ -60,16 +60,24 @@ const shareBalances = (hubWallets: string[], vaults: readonly Vault[]) =>
     });
   });
 
-async function rowOf(chain: ChainInfo, vault: Vault, shares: bigint): Promise<PositionRow> {
+// Less than a cent is dust a withdraw can't move.
+const DUST_USD = 0.01;
+
+/**
+ * A holding's row, or none for dust: nothing to redeem, or a priced value under a cent, judged before it is rounded.
+ * A price of zero is no price: the holding is shown.
+ */
+async function rowOf(chain: ChainInfo, vault: Vault, shares: bigint): Promise<PositionRow | undefined> {
   const assets = await previewRedeem(vault.address, shares);
   const amount = formatUnits(assets, vault.asset.decimals);
   const usd = await usdValue(vault.asset.address, amount);
+  if (assets === 0n || (usd !== null && usd > 0 && usd < DUST_USD)) return undefined;
   return {
     chain,
     vault: vault.name,
     shares: formatUnits(shares, vault.shareDecimals),
     asset: { amount, symbol: vault.asset.symbol },
-    usd: usd?.toFixed(2) ?? null,
+    usd: usd !== null && usd > 0 ? usd.toFixed(2) : null,
   };
 }
 
@@ -104,9 +112,8 @@ export async function positions(given: string, chain?: string, only?: Vault): Pr
   const held = chainsRead.flatMap((read, i) =>
     vaults.flatMap((vault, j) => (balances[i][j] > 0n ? [{ chain: read, vault, shares: balances[i][j] }] : [])),
   );
-  // Less than a cent is dust a withdraw can't move: left out.
   const rows = (await Promise.all(held.map(({ chain: read, vault, shares }) => rowOf(read, vault, shares)))).filter(
-    row => row.usd === null || Number(row.usd) >= 0.01,
+    row => row !== undefined,
   );
   return { address, chainsRead, rows };
 }

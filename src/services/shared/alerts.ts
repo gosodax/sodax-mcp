@@ -6,7 +6,7 @@
  */
 
 import { SODAX_ENV } from "../../constants.js";
-import { COLOR, postToDiscord, truncate } from "../discord.js";
+import { COLOR, isDiscordConfigured, postToDiscord, truncate } from "../discord.js";
 import { logger, redact } from "../logger.js";
 import { callerKeyHash, callerKeyTag } from "../requestContext.js";
 import type { Product } from "./errors.js";
@@ -40,8 +40,18 @@ type Budget = keyof typeof POSTS_PER_HOUR;
 const emptyHour = (): Record<Budget, number> => ({ submits: 0, tools: 0 });
 const noneHeld = (): Record<Budget, string[]> => ({ submits: [], tools: [] });
 
-// Insertion order is age order; a repeat moves to the end. `reached`: posted or held, not only logged.
-const sent = new Map<string, { at: number; reached: boolean }>();
+/**
+ * An alert raised, not raised again for `keepMs`: a day once posted or held for the hour's post, an hour when it
+ * reached only the log or Discord didn't take it. `posted`: whether Discord took it, once known.
+ */
+interface Raised {
+  at: number;
+  keepMs: number;
+  posted: Promise<boolean>;
+}
+
+// Insertion order is age order; a repeat moves to the end.
+const sent = new Map<string, Raised>();
 let hourStart = Number.NEGATIVE_INFINITY;
 let postsThisHour = emptyHour();
 let held = noneHeld();
@@ -72,10 +82,10 @@ const LOG_NAMES: Record<keyof AlertFields, string> = {
 };
 
 /**
- * Logs the alert and posts it, or holds it for the hourly post when its budget is spent. False when it was neither
- * posted nor held (that post is full): only the log has it.
+ * Logs the alert and posts it, or holds it for the hourly post when its budget is spent. True only once Discord took
+ * the post: held for the hour's post, only logged (that post is full, or no webhook is set) or refused, false.
  */
-export function alertOperator(kind: AlertKind, fields: AlertFields): boolean {
+export async function alertOperator(kind: AlertKind, fields: AlertFields): Promise<boolean> {
   // A refused transaction is one alert whatever id it's tracked under; a tool error, per tool, code, reason and chain.
   const key = JSON.stringify(
     isToolError(kind)
@@ -84,8 +94,7 @@ export function alertOperator(kind: AlertKind, fields: AlertFields): boolean {
   );
   const now = Date.now();
   const last = sent.get(key);
-  // One that reached only the log is tried again after the hour, when the budget is new.
-  if (last && now - last.at < (last.reached ? DEDUPE_MS : HOUR_MS)) return last.reached;
+  if (last && now - last.at < last.keepMs) return last.posted;
 
   // Enough to tell callers apart, not to look a key up.
   const tagged = { ...fields, keyHash: callerKeyHash().slice(0, 12) };
@@ -93,9 +102,11 @@ export function alertOperator(kind: AlertKind, fields: AlertFields): boolean {
   logger.error({ alert: kind, ...Object.fromEntries(named), "caller.key_hash": callerKeyTag() }, TITLES[kind]);
   const budget: Budget = isToolError(kind) ? "tools" : "submits";
   const verdict = spend(budget, now);
+  // One that reached only the log is tried again after the hour, when the budget is new.
+  const raised: Raised = { at: now, keepMs: verdict === "drop" ? HOUR_MS : DEDUPE_MS, posted: Promise.resolve(false) };
   sent.delete(key);
   if (sent.size >= MAX_ENTRIES) sent.delete(sent.keys().next().value ?? "");
-  sent.set(key, { at: now, reached: verdict !== "drop" });
+  sent.set(key, raised);
   if (verdict === "drop") return false;
   if (verdict === "hold") {
     const parts = isToolError(kind)
@@ -103,7 +114,8 @@ export function alertOperator(kind: AlertKind, fields: AlertFields): boolean {
       : [kind, fields.product, fields.chainKey, fields.txHash, fields.id, fields.reason];
     // As the embed fields: a slip can't put a URL or a wall of text in the post.
     held[budget].push(truncate(redact(parts.filter(Boolean).join(" · ")), FIELD_VALUE_MAX));
-    return true;
+    // Posted with the hour's end, not yet.
+    return false;
   }
   const embedFields = Object.entries({ env: SODAX_ENV, ...tagged })
     .filter(([, value]) => value !== undefined)
@@ -113,8 +125,12 @@ export function alertOperator(kind: AlertKind, fields: AlertFields): boolean {
       value: truncate(redact(String(value)), FIELD_VALUE_MAX),
       inline: name !== "txHash",
     }));
-  post(`🚨 ${TITLES[kind]}`, embedFields);
-  return true;
+  raised.posted = post(`🚨 ${TITLES[kind]}`, embedFields).then(posted => {
+    // Refused by Discord (not unset): tried again after the hour, as one that reached only the log is.
+    if (!posted && isDiscordConfigured()) raised.keepMs = HOUR_MS;
+    return posted;
+  });
+  return raised.posted;
 }
 
 function spend(budget: Budget, now: number): "post" | "hold" | "drop" {
@@ -137,7 +153,7 @@ function postHeld(): void {
   logger.error({ held: lines.length, dropped }, "Swap and bridge alerts over the hourly budget");
   const count = lines.length + dropped;
   if (dropped > 0) lines.push(`${dropped} more only in the logs (alert: <kind>)`);
-  post(
+  void post(
     `🚨 ${count} more swap and bridge alerts in the last hour, held back by the hourly cap`,
     [{ name: "env", value: SODAX_ENV, inline: true }],
     truncate(lines.join("\n"), HELD_TEXT_MAX),
@@ -147,8 +163,13 @@ function postHeld(): void {
   summary = undefined;
 }
 
-function post(title: string, fields: { name: string; value: string; inline: boolean }[], description?: string): void {
-  void postToDiscord({
+/** Whether Discord took the post. */
+function post(
+  title: string,
+  fields: { name: string; value: string; inline: boolean }[],
+  description?: string,
+): Promise<boolean> {
+  return postToDiscord({
     embeds: [{ title, description, color: COLOR.red, fields, timestamp: new Date().toISOString() }],
   });
 }

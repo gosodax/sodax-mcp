@@ -20,25 +20,44 @@ const USUAL_MIN_USD = 1.5;
 /** The least the intent lets a solver deliver: the quoted amount less the slippage. */
 export const minimumOf = (quoted: bigint, slippageBps: number) => (quoted * BigInt(10_000 - slippageBps)) / 10_000n;
 
+/** What a suggestion of another amount goes by, beside the amount itself. */
+export interface SuggestOptions {
+  /** What the user does with the amount: swap, deposit, withdraw. */
+  verb?: string;
+  /** What the sender holds of the token, when read: no suggestion names more. */
+  held?: bigint;
+  /** Arguments the suggested amount's pick sets with it: the unit it is counted in, say. */
+  pickArgs?: Record<string, string>;
+}
+
 /**
  * AMOUNT_TOO_LOW names an amount of the token worth about USUAL_MIN_USD, offered to the user as the one choice, so
  * the agent asks once instead of guessing. Unpriced, or already worth that much, it stays the plain ask for an amount.
- * `verb` is what the user does with it: swap, deposit. With `held` (what the sender holds, when read) it never names
- * more: all of it is the most it offers, and holding less than the usual least ends the flow.
+ * With `held` it never names more: all of it is the most it offers, and all of it worth less than the usual least ends
+ * the flow. All of it asked for and unpriced, nothing says why it is too little: the same call is retried, which a
+ * price once read answers either way (an ask for an amount would loop, any larger one being more than held).
  */
 export function suggestAmount(
   error: ActionError,
   token: { decimals: number; symbol: string },
   amount: bigint,
   usd: number | null,
-  verb = "swap",
-  held?: bigint,
+  { verb = "swap", held, pickArgs }: SuggestOptions = {},
 ): ActionError {
-  if (usd === null || usd <= 0 || usd >= USUAL_MIN_USD) return error;
+  const all = formatUnits(held ?? 0n, token.decimals);
+  if (usd === null || usd <= 0) {
+    if (held === undefined || amount < held) return error;
+    return new ActionError("AMOUNT_TOO_LOW", error.message, {
+      explain: `All ${all} ${token.symbol} held quotes too little now, and with no USD price for it yet, nothing says whether it is worth too little to ${verb}.`,
+      details: { held: all, symbol: token.symbol },
+      retryable: true,
+      recovery: { kind: "retry" },
+    });
+  }
+  if (usd >= USUAL_MIN_USD) return error;
   const base = BigInt(Math.ceil((USUAL_MIN_USD / usd) * Number(amount)));
   const usual = `The swap service usually quotes swaps worth about $${USUAL_MIN_USD} or more`;
   if (held !== undefined && held < base) {
-    const all = formatUnits(held, token.decimals);
     return new ActionError("AMOUNT_TOO_LOW", error.message, {
       explain: `${usual}, and all ${all} ${token.symbol} held is worth less: too little to ${verb} on its own.`,
       details: { held: all, symbol: token.symbol },
@@ -54,7 +73,7 @@ export function suggestAmount(
     details: { suggestedAmount, symbol: token.symbol },
     recovery: pickOr(
       "amount",
-      [{ label, args: { amount: suggestedAmount } }],
+      [{ label, args: { amount: suggestedAmount, ...pickArgs } }],
       `Do you want to ${verb} ${label} instead?`,
     ),
   });
@@ -90,18 +109,19 @@ export function tooShort(error: unknown, deadlineMinutes: number | undefined): u
 
 /**
  * Refuses an output worth far less than the input (net of the partner fee), where both have a USD price. The solver's
- * amount passes through the swap service unchecked: this is the one check of it. `log` names the pair for the record.
+ * amount passes through the swap service unchecked: this is the one check of it. `log` names the pair for the record,
+ * `verb` what the user was doing.
  */
 export function checkMarket(
   { usdIn, usdOut, feeBps = 0 }: { usdIn: number | null; usdOut: number | null; feeBps?: number },
   log: { "chain.key": string; "dst_chain.key": string; "token.address": string; "dst_token.address": string },
+  verb = "swap",
 ): void {
   const usdNet = usdIn === null ? null : usdIn * (1 - feeBps / 10_000);
   if (usdNet === null || usdOut === null || usdOut >= usdNet * MIN_MARKET_SHARE) return;
-  logger.warn(log, "A swap quote is off market");
+  logger.warn(log, `A ${verb} quote is off market`);
   throw new ActionError("PRICE_OFF_MARKET", "The quoted amount is worth far less than the amount sent.", {
-    explain:
-      "So the swap wasn't prepared (error.usdValue sent, error.usdOut received). On a small swap, fixed fees (to Bitcoin, for one) can cost this much: a larger amount may quote fairly, or a later try.",
+    explain: `So the ${verb} wasn't prepared (error.usdValue sent, error.usdOut received). On a small ${verb}, fixed fees (to Bitcoin, for one) can cost this much: a larger amount may quote fairly, or a later try.`,
     details: { field: "amount", chainKey: log["chain.key"], usdValue: usdIn?.toFixed(2), usdOut: usdOut.toFixed(2) },
     recovery: ask("amount"),
   });

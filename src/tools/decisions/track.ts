@@ -136,6 +136,13 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
           "refunding",
         );
       }
+      // Its cancel isn't served: as the cancel tool says, unfilled it is refunded after its deadline on its own.
+      if (words.cancellable === false) {
+        return done(
+          `The SODAX ${service} service couldn't complete this ${what}. Its funds wait in its open intent on the SODAX hub until its deadline, then are refunded to ${returnsTo} on their own. If they aren't back ${LAST_HOP_MINUTES} minutes after the deadline, tell the user to ${helpDesk(txHash)}. ${noResend}`,
+          "refunding",
+        );
+      }
       // Only a product with a cancel can act on this: a bridge never reports it, and is handed off if it does.
       if (!cancel) {
         return done(

@@ -365,11 +365,12 @@ don't swap.
 
 A deposit swaps a token into a vault's shares, which the user's hub wallet (their SODAX account on Sonic) holds, not
 their wallet; a withdraw swaps them back out to a token on any chain. Both are intents on the leverage-yield API
-(`/v1/leverage-yield`), tracked and cancelled as a swap is. Deposits and withdraws start from EVM chains and Sonic.
+(`/v1/leverage-yield`), tracked as a swap is; a deposit is cancelled as a swap is. Deposits and withdraws start from
+EVM chains and Sonic.
 
 | Tool | Description |
 |------|-------------|
-| `sodax_leverage_vaults` | Each vault's asset, net yield a year (supply less borrow, which can be negative) and its parts, its leverage, and what it holds in all |
+| `sodax_leverage_vaults` | Each vault's asset, net yield a year (`netAprPercent`: the effective net APR of the leveraged position, staking yield included, less what it pays to borrow; it can be negative) and its parts, its leverage, and what it holds in all |
 | `sodax_leverage_position` | The shares an address holds in each vault through each chain it could have deposited from, what they redeem for now and their USD value |
 | `sodax_leverage_quote` | Price a deposit (in the token sent) or a withdraw (in shares, the vault's asset, USD, or `"max"`); builds and holds nothing |
 | `sodax_leverage_deposit_prepare` | Prepare a deposit: approve if needed and the deposit, the intent checked field by field against the quote, and its quoteId |
@@ -378,7 +379,7 @@ their wallet; a withdraw swaps them back out to a token on any chain. Both are i
 | `sodax_leverage_cancel` | Cancel a submitted deposit that hasn't been filled: the cancel message to sign, then the swap service's status of it. One cancel per deposit. A withdraw's cancel isn't served yet: an unfilled withdraw is refunded to the hub wallet after its deadline |
 
 `sodax_get_balance` and `sodax_resolve_token` serve the leverage tools as they do the swap tools: a deposit takes any
-token a swap does.
+token a swap does on the chains it starts from.
 
 ### Cross-Chain SDK Documentation (dynamic)
 

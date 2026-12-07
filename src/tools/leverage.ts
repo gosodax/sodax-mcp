@@ -27,6 +27,7 @@ import {
   trackDecision,
   vaultsDecision,
 } from "./decisions/leverage.js";
+import { PRODUCT_TOOLS } from "./decisions/products.js";
 import {
   addressArg,
   amountArg,
@@ -66,19 +67,40 @@ const followArgs = {
   txHash: txHashArg().describe(
     "Hash of the deposit's or withdraw's transaction on the chain it was signed on, as the wallet shows it (EVM: 0x and 64 hex characters), not the approve's.",
   ),
-  quoteId: quoteIdArg().describe(
+  quoteId: quoteIdArg(PRODUCT_TOOLS.leverage.track).describe(
     "The quoteId from sodax_leverage_deposit_prepare or sodax_leverage_withdraw_prepare: it is followed with what that call kept.",
   ),
 };
 
-/** A quote's argument its action needs, refused when absent with the question for it. */
-function needed<T>(value: T | undefined, field: string, action: string): T {
-  if (value !== undefined) return value;
-  throw new ActionError("INVALID_AMOUNT", `A ${action} quote needs ${field}.`, {
-    details: { field },
-    recovery: ask(field),
-  });
+/** The arguments a quote's action needs: those absent are asked for together, as a token or a chain not named. */
+function needed<Field extends string>(
+  args: Partial<Record<Field, string>>,
+  fields: readonly Field[],
+  action: string,
+): Record<Field, string> {
+  const missing = fields.filter(field => args[field] === undefined);
+  const [first, ...more] = missing;
+  if (first) {
+    const code = missing.some(field => field.endsWith("Token")) ? "UNKNOWN_TOKEN" : "UNSUPPORTED_CHAIN";
+    throw new ActionError(code, `A ${action} quote needs ${missing.join(" and ")}.`, {
+      details: { field: first, missing },
+      recovery: ask(first, ...more),
+    });
+  }
+  return Object.fromEntries(fields.map(field => [field, args[field]])) as Record<Field, string>;
 }
+
+/** A deposit's amount is in its token: another unit is refused, never read as that many tokens. */
+const depositUnit = () =>
+  new ActionError("INVALID_AMOUNT", "A deposit's amount is counted in the token deposited: unit is a withdraw's.", {
+    details: { field: "unit" },
+    recovery: {
+      kind: "pick",
+      field: "unit",
+      question: "A deposit's amount is in the token you deposit, not in USD or shares. Is your amount in that token?",
+      choices: [{ label: "Yes, it is in the token deposited", change: { omit: ["unit"] } }],
+    },
+  });
 
 export function registerLeverageTools(server: McpServer): void {
   registerActionTool(
@@ -88,8 +110,13 @@ export function registerLeverageTools(server: McpServer): void {
     {},
     READ,
     async () => {
-      const vaults = await Promise.all(VAULTS.map(vaultFacts));
-      return { status: "ok", vaults, ...vaultsDecision(vaults) };
+      // One vault's failed read leaves the others listed, and is named; none read is the failure itself.
+      const reads = await Promise.allSettled(VAULTS.map(vaultFacts));
+      const vaults = reads.flatMap(read => (read.status === "fulfilled" ? [read.value] : []));
+      const failed = reads.find(read => read.status === "rejected");
+      if (failed && vaults.length === 0) throw failed.reason;
+      const unread = VAULTS.filter((_, i) => reads[i].status === "rejected").map(vault => vault.name);
+      return { status: "ok", vaults, ...(unread.length > 0 && { unread }), ...vaultsDecision(vaults, unread) };
     },
     LEVERAGE_MODULE,
   );
@@ -124,8 +151,10 @@ export function registerLeverageTools(server: McpServer): void {
       amount: amountArg("A deposit's amount in its token; a withdraw's in unit, or \"max\""),
       unit: z
         .enum(["shares", "asset", "usd"])
-        .default("shares")
-        .describe("How a withdraw's amount is counted: in shares, in the vault's asset, or in USD."),
+        .optional()
+        .describe(
+          "How a withdraw's amount is counted: in shares (the default), in the vault's asset, or in USD. Leave it out for a deposit, whose amount is in its token.",
+        ),
       toChain: chainArg().optional().describe("A withdraw's destination chain."),
       toToken: tokenArg().optional().describe('A withdraw\'s token to receive: symbol, contract address, or "native".'),
       fromAddress: addressArg().describe('The wallet that deposited: a withdraw of "max" reads what it holds.'),
@@ -141,18 +170,16 @@ export function registerLeverageTools(server: McpServer): void {
         fromAddress: args.fromAddress,
         mode: "price" as const,
       };
+      // Any unit named, shares included: a deposit's amount is never read as other than its token.
+      if (args.action === "deposit" && args.unit !== undefined) throw depositUnit();
       const quote =
         args.action === "deposit"
-          ? await quoteDeposit(
-              { ...common, fromToken: needed(args.fromToken, "fromToken", "deposit"), amount },
-              partnerFee,
-            )
+          ? await quoteDeposit({ ...common, ...needed(args, ["fromToken"], "deposit"), amount }, partnerFee)
           : await quoteWithdraw({
               ...common,
               amount,
-              unit: args.unit,
-              toChain: needed(args.toChain, "toChain", "withdraw"),
-              toToken: needed(args.toToken, "toToken", "withdraw"),
+              unit: args.unit ?? "shares",
+              ...needed(args, ["toChain", "toToken"], "withdraw"),
               toAddress: args.toAddress,
             });
       const decision = quoteDecision(quote);

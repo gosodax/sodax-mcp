@@ -244,7 +244,7 @@ async function read<T extends StoredRecord, Row>(
     const way = await of.refused?.(sent, now);
     if (way) return way;
     const differently = error.details?.reason === "submitted_differently";
-    const alerted = alertOperator("submit_refused", {
+    const alerted = await alertOperator("submit_refused", {
       product,
       chainKey: source.chain.key,
       txHash,

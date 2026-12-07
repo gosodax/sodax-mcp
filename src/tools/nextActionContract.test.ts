@@ -31,7 +31,7 @@ import {
 } from "./__fixtures__/nextActionChecks.js";
 import { ARBITRUM, PRICE, READY, SUI } from "./__fixtures__/swapResults.js";
 import { decideError } from "./__fixtures__/toolInputs.js";
-import { CANCEL_RESULTS, STATES, trackedBridge, trackedSwap } from "./__fixtures__/trackResults.js";
+import { BASE, CANCEL_RESULTS, STATES, trackedBridge, trackedSwap } from "./__fixtures__/trackResults.js";
 import { destinationsDecision, pairsDecision, prepareDecision, previewDecision } from "./decisions/bridge.js";
 import { balanceDecision, resolveDecision } from "./decisions/common.js";
 import * as leverage from "./decisions/leverage.js";
@@ -151,7 +151,7 @@ const TRACKED: Case[] = [
     from: "sodax_leverage_submit_and_track",
   },
   ...LEVERAGE_CANCELS.map(result => ({
-    name: `leverage cancel ${result.status}${"reason" in result ? ` ${result.reason}` : ""}`,
+    name: `leverage ${result.operation} cancel ${result.status}${"reason" in result ? ` ${result.reason}` : ""}`,
     decision: leverage.cancelDecision(result),
     from: "sodax_leverage_cancel" as const,
     sends: result.status === "ready",
@@ -166,10 +166,14 @@ const PAIR_TOOLS: ActionToolName[] = [
   "sodax_bridge_prepare",
 ];
 const PREPARES: ActionToolName[] = ["sodax_swap_prepare", "sodax_bridge_prepare"];
+// The leverage tools take a pair's arguments in part: a deposit names no destination, a withdraw no token sent.
+const LEVERAGE_WITHDRAWS: ActionToolName[] = ["sodax_leverage_quote", "sodax_leverage_withdraw_prepare"];
+const LEVERAGE_QUOTES: ActionToolName[] = [...LEVERAGE_WITHDRAWS, "sodax_leverage_deposit_prepare"];
+const LEVERAGE_PREPARES: ActionToolName[] = ["sodax_leverage_deposit_prepare", "sodax_leverage_withdraw_prepare"];
 const SPECIAL: [name: string, on: ActionToolName[], error: () => ActionError][] = [
   [
     "a source to pick",
-    PAIR_TOOLS,
+    [...PAIR_TOOLS, ...LEVERAGE_QUOTES],
     () =>
       new ActionError("UNSUPPORTED_SOURCE", "No.", {
         details: { field: "fromChain" },
@@ -178,7 +182,7 @@ const SPECIAL: [name: string, on: ActionToolName[], error: () => ActionError][] 
   ],
   [
     "a token to pick",
-    PAIR_TOOLS,
+    [...PAIR_TOOLS, ...LEVERAGE_WITHDRAWS],
     () =>
       new ActionError("UNKNOWN_TOKEN", "No.", {
         details: { field: "toToken", side: "to" },
@@ -196,7 +200,7 @@ const SPECIAL: [name: string, on: ActionToolName[], error: () => ActionError][] 
   ],
   [
     "missing addresses",
-    PREPARES,
+    [...PREPARES, ...LEVERAGE_PREPARES],
     () =>
       new ActionError("INVALID_ADDRESS", "No.", {
         details: { field: "fromAddress", missing: ["fromAddress"] },
@@ -205,7 +209,7 @@ const SPECIAL: [name: string, on: ActionToolName[], error: () => ActionError][] 
   ],
   [
     "a suggested amount",
-    PAIR_TOOLS,
+    [...PAIR_TOOLS, ...LEVERAGE_QUOTES],
     () =>
       new ActionError("AMOUNT_TOO_LOW", "No.", {
         details: { suggestedAmount: "1.5", symbol: "USDC" },
@@ -223,7 +227,7 @@ const SPECIAL: [name: string, on: ActionToolName[], error: () => ActionError][] 
   ],
   [
     "a cancel hash that isn't a cancel",
-    ["sodax_swap_cancel"],
+    ["sodax_swap_cancel", "sodax_leverage_cancel"],
     () =>
       new ActionError("INVALID_TX_HASH", "No.", {
         details: { field: "cancelTxHash", reason: "no_log" },
@@ -232,7 +236,7 @@ const SPECIAL: [name: string, on: ActionToolName[], error: () => ActionError][] 
   ],
   [
     "a wallet that can't build",
-    PREPARES,
+    [...PREPARES, "sodax_leverage_deposit_prepare"],
     () =>
       new ActionError("SWAP_REJECTED", "No.", {
         details: { reason: "wallet_cannot_build" },
@@ -258,9 +262,88 @@ const SPECIAL: [name: string, on: ActionToolName[], error: () => ActionError][] 
   ]),
   [
     "a pasted secret",
-    PREPARES,
+    [...PREPARES, ...LEVERAGE_PREPARES],
     () =>
       new ActionError("SECRET_REJECTED", "No.", { details: { field: "fromAddress" }, recovery: ask("fromAddress") }),
+  ],
+  // The leverage tools' own recoveries.
+  [
+    "a vault to pick",
+    LEVERAGE_QUOTES,
+    () =>
+      new ActionError("UNKNOWN_VAULT", "No.", {
+        details: { field: "vault", vaults: ["lsodaWEETH"] },
+        recovery: pickOr("vault", [{ label: "lsodaWEETH (weETH)", args: { vault: "lsodaWEETH" } }]),
+      }),
+  ],
+  [
+    "no shares there, held through another chain",
+    LEVERAGE_WITHDRAWS,
+    () =>
+      new ActionError("NO_SHARES", "No.", {
+        details: { field: "fromChain", heldOn: [{ chain: BASE.key, shares: "2" }] },
+        recovery: pickOr("fromChain", [{ label: "Base: 2 lsodaWEETH", args: { fromChain: BASE.key } }]),
+      }),
+  ],
+  [
+    "no shares there, the other chains unread",
+    LEVERAGE_WITHDRAWS,
+    () => new ActionError("NO_SHARES", "No.", { details: { field: "fromChain" }, recovery: ask("fromChain") }),
+  ],
+  [
+    "no shares through any chain",
+    LEVERAGE_WITHDRAWS,
+    () => new ActionError("NO_SHARES", "No.", { details: { field: "fromChain" }, recovery: { kind: "end" } }),
+  ],
+  [
+    "more shares than are held",
+    LEVERAGE_WITHDRAWS,
+    () =>
+      new ActionError("INVALID_AMOUNT", "No.", {
+        details: { field: "amount", held: "2" },
+        recovery: pickOr("amount", [{ label: "All 2 lsodaWEETH", args: { amount: "max" } }]),
+      }),
+  ],
+  [
+    "a suggested amount in shares",
+    ["sodax_leverage_quote"],
+    () =>
+      new ActionError("AMOUNT_TOO_LOW", "No.", {
+        details: { suggestedAmount: "1.5", symbol: "lsodaWEETH" },
+        recovery: pickOr("amount", [{ label: "1.5 lsodaWEETH", args: { amount: "1.5", unit: "shares" } }]),
+      }),
+  ],
+  [
+    "an amount in USD with no price",
+    ["sodax_leverage_quote"],
+    () =>
+      new ActionError("INVALID_AMOUNT", "No.", {
+        details: { field: "unit" },
+        recovery: ask("amount", { name: "unit", format: '"shares" or "asset"' }),
+      }),
+  ],
+  [
+    "a deposit with a unit",
+    ["sodax_leverage_quote"],
+    () =>
+      new ActionError("INVALID_AMOUNT", "No.", {
+        details: { field: "unit" },
+        recovery: {
+          kind: "pick",
+          field: "unit",
+          question: "Is your amount in that token?",
+          choices: [{ label: "Yes", change: { omit: ["unit"] } }],
+        },
+      }),
+  ],
+  [
+    "a quote's arguments left out",
+    ["sodax_leverage_quote"],
+    () =>
+      new ActionError("UNKNOWN_TOKEN", "No.", {
+        details: { field: "toChain", missing: ["toChain", "toToken"] },
+        recovery: ask("toChain", "toToken"),
+      }),
   ],
 ];
 
@@ -331,6 +414,19 @@ describe("every decision the tools can return", () => {
     }
     // Over for these tools is never silent about the funds.
     if (decision.terminal) expect(decision.outcome).toBeDefined();
+  });
+
+  // A toolset's results name its own tools and the token tools every toolset has: on a connection without the other
+  // toolsets, another's tool isn't there to call. A result is its toolset's by the tool or the name it came from.
+  const OWN = /^(?:sodax_)?(swap|bridge|leverage)(?![a-z])/;
+  const owned = ALL.flatMap(c => {
+    const product = OWN.exec(c.from ?? c.name)?.[1];
+    return product ? [[c.name, c, product] as const] : [];
+  });
+  it.each(owned)("%s names no other toolset's tool", (_name, { decision }, product) => {
+    const others = new RegExp(`sodax_(?!${product}_)(swap|bridge|leverage)_`);
+    for (const { call } of callsOf(decision.nextAction)) expect(call.tool).not.toMatch(others);
+    expect(decision.nextStep).not.toMatch(others);
   });
 
   it.each(named(SENT.filter(c => c.decision.nextAction.type === "call_tool")))(

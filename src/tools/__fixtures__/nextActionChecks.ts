@@ -100,6 +100,7 @@ const PLACEHOLDERS: Record<string, unknown> = {
   quoteId: ID,
   bridgeId: ID,
   amount: "1",
+  unit: "shares",
   fromAddress: WALLET,
   toAddress: WALLET,
   address: WALLET,

@@ -6,6 +6,7 @@
 
 import { LsodaTokens, SodaTokens, leverageYieldVaults } from "@sodax/types";
 import { sameHex as same } from "../../constants.js";
+import { logger } from "../logger.js";
 import { ActionError } from "../shared/errors.js";
 import { ask, pickOr } from "../shared/recovery.js";
 import { formatUnits } from "../shared/units.js";
@@ -23,21 +24,26 @@ export interface Vault {
   asset: { address: string; symbol: string; decimals: number };
 }
 
-const assetOf = (address: string): Vault["asset"] => {
+const assetOf = (address: string): Vault["asset"] | undefined => {
   const token = Object.values(SodaTokens).find(soda => same(soda.address, address));
-  if (!token) throw new Error(`a packaged vault's asset isn't a packaged token: ${address}`);
-  return { address: token.address, symbol: token.symbol, decimals: token.decimals };
+  return token && { address: token.address, symbol: token.symbol, decimals: token.decimals };
 };
 
 const shareDecimalsOf = (address: string) =>
-  Object.values(LsodaTokens).find(share => same(share.address, address))?.decimals ?? 18;
+  Object.values(LsodaTokens).find(share => same(share.address, address))?.decimals;
 
-export const VAULTS: readonly Vault[] = leverageYieldVaults.map(vault => ({
-  name: vault.name,
-  address: vault.vault,
-  shareDecimals: shareDecimalsOf(vault.vault),
-  asset: assetOf(vault.asset),
-}));
+// A packaged vault whose asset or share token isn't packaged is left out and logged: one bad vault turns off that
+// vault, never the server, and its decimals are never guessed.
+export const VAULTS: readonly Vault[] = leverageYieldVaults.flatMap(vault => {
+  const asset = assetOf(vault.asset);
+  const shareDecimals = shareDecimalsOf(vault.vault);
+  if (asset && shareDecimals !== undefined) return [{ name: vault.name, address: vault.vault, shareDecimals, asset }];
+  logger.error(
+    { "vault.name": vault.name, "vault.address": vault.vault, missing: asset ? "share token" : "asset" },
+    "A packaged leverage vault is skipped: its token isn't packaged",
+  );
+  return [];
+});
 
 /** A vault by its name (`lsodaWEETH`), its address, or its asset's symbol (`weETH`); UNKNOWN_VAULT otherwise. */
 export function resolveVault(query: string): Vault {
@@ -84,6 +90,11 @@ export interface VaultFacts {
 }
 
 const factsCache = new TtlCache(60_000);
+
+/** Test only. */
+export function clearVaultFacts(): void {
+  factsCache.clear();
+}
 
 function toFacts(vault: Vault, apr: EffectiveApr, totalAssets: bigint, usd: number | null): VaultFacts {
   return {

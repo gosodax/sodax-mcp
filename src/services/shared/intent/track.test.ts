@@ -16,6 +16,12 @@ import { INTENT_GRACE_MS, INTENT_KEEP_MS } from "./state.js";
 import { trackIntent } from "./track.js";
 import type { BuiltIntent } from "./types.js";
 
+// Discord takes every alert, so a result says the operator was alerted.
+vi.mock("../../discord.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../../discord.js")>()),
+  postToDiscord: vi.fn(async () => true),
+}));
+
 vi.mock("./api.js", async importOriginal => ({
   ...(await importOriginal<typeof import("./api.js")>()),
   getSubmitTxStatus: vi.fn(),
@@ -152,6 +158,15 @@ describe("trackIntent", () => {
         TX,
         undefined,
       );
+    });
+
+    it("relays a deposit once: a later call answers from that, without relaying again", async () => {
+      const { id } = await prepare();
+      expect(await track(id)).toMatchObject({ status: "failed", funds: "returning" });
+      // A second relay of it may be refused, which would read as a refusal of the intent.
+      vi.mocked(relaySpokeTx).mockResolvedValue(false);
+      expect(await track(id)).toMatchObject({ status: "failed", funds: "returning" });
+      expect(relaySpokeTx).toHaveBeenCalledTimes(1);
     });
 
     it("sends the relay data with a deposit whose chain commits only its hash", async () => {

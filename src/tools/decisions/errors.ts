@@ -239,7 +239,7 @@ function render(
       const also = optional.length > 0 ? ` (and ${optional.join(" and ")}, if they name one)` : "";
       return ongoing(
         `${facts} Ask the user for ${needed.join(" and ")}${also}, then call ${tool} again with ${them}.${noResend}`,
-        askAnswer(fieldsQuestion(resolved.fields), resolved.fields, resolved.call),
+        askAnswer(fieldsQuestion(resolved.fields, resolved.call), resolved.fields, resolved.call),
       );
     }
     case "pick":

@@ -87,6 +87,16 @@ describe("cancelIntent", () => {
     expect(buildCancel).not.toHaveBeenCalled();
   });
 
+  it("builds no cancel for a deposit this server relayed for its refund, which the swap service has no row for", async () => {
+    const { id } = await prepare();
+    const record = await asKey("sodax_a", () => swapRecords.get(id));
+    if (!record || record === "key_mismatch") throw new Error("no record");
+    await swapRecords.refundRelayed(record);
+    vi.mocked(getSubmitTxStatus).mockResolvedValue(null);
+    expect(await cancel(id)).toMatchObject({ status: "not_cancellable", reason: "refunding" });
+    expect(buildCancel).not.toHaveBeenCalled();
+  });
+
   it.each<[string, SubmitTxStatus | null, string]>([
     ["never submitted", null, "not_submitted"],
     ["not on the hub yet", { status: "relaying" }, "not_on_hub_yet"],
