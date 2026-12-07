@@ -35,14 +35,14 @@ export type TrackInput = { txHash: string; quoteId: string };
 /**
  * Past its deadline a deposit the swap service refused is relayed to the hub all the same: the intent that creates
  * there is expired, so the service refunds it. From the hub the intent exists already and is refunded without a relay.
- * Before the deadline a refusal is of the swap itself, and no relay would help.
+ * Before the deadline a refusal is of the swap itself, and no relay would help. Relayed once, it isn't again.
  */
 async function refundExpired(
   { record, source, txHash }: Sent<SwapRecord>,
   now: number,
 ): Promise<FollowState | undefined> {
   if (now < deadlineMs(record)) return undefined;
-  if (source.kind === "hub") return { status: "failed", funds: "returning" };
+  if (source.kind === "hub" || record.refundRelayedAt !== undefined) return { status: "failed", funds: "returning" };
   const data = source.adapter.commitsHash ? record.relayData : undefined;
   const relayed = await relaySpokeTx(record.intent.srcChain, txHash, data).catch(error => {
     // Past the swap's send, a key refusal is retried like an outage; a refusal of the relay is the operator's, with
@@ -52,6 +52,7 @@ async function refundExpired(
     return false;
   });
   if (!relayed) return undefined;
+  await swapRecords.refundRelayed(record);
   logger.info({ "chain.key": source.chain.key, "quote.id": record.id }, "Relayed an expired swap deposit for refund");
   return { status: "failed", funds: "returning" };
 }

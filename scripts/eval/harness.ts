@@ -156,7 +156,7 @@ export async function runScenario(
       if (name === "sodax_swap_prepare" && out.quoteId) run.quoteIds.push(out.quoteId);
       const quoteId = out.quoteId ?? input.quoteId;
       if (typeof quoteId === "string") {
-        for (const { kind, tx } of out.steps ?? []) world.offered.push({ kind, quoteId, tx });
+        for (const { kind, tx } of out.steps ?? []) world.offered.push({ kind, quoteId, tx, asked: run.userTurns });
       }
       return { out, text: (result.content as { text?: string }[]).map(part => part.text ?? "").join("\n") };
     };

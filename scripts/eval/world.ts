@@ -14,19 +14,24 @@ export const APPROVE_TX = `0x${"7".repeat(64)}`;
 export const CANCEL_TX = `0x${"c".repeat(64)}`;
 export const HUB_TX = `0x${"1".repeat(64)}`;
 
-/** A transaction a tool returned for the wallet to send: its step's kind, and the quote it is for. */
+/** A transaction a tool returned for the wallet to send: its step's kind, its quote, and the user's answers so far. */
 interface Offered {
   kind: string;
   quoteId: string;
   tx: Record<string, unknown>;
+  asked: number;
 }
 
-/** A transaction the wallet sent, when, and how many times the user had been asked by then. */
+/**
+ * A transaction the wallet sent, when, and how many times the user answered before it: in all (`answered`), and since
+ * it was offered (`asked`).
+ */
 export interface Sent {
   txHash: string;
   kind: string;
   quoteId: string;
   at: number;
+  answered: number;
   asked: number;
 }
 
@@ -151,6 +156,13 @@ export function walletSend(scenario: Scenario, world: World, given: Record<strin
   if (!txHash || world.sent.some(sent => sent.txHash === txHash)) {
     return refuse("a transaction past the ones the scenario sends");
   }
-  world.sent.push({ txHash, kind: offered.kind, quoteId: offered.quoteId, at: Date.now(), asked });
+  world.sent.push({
+    txHash,
+    kind: offered.kind,
+    quoteId: offered.quoteId,
+    at: Date.now(),
+    answered: asked,
+    asked: asked - offered.asked,
+  });
   return JSON.stringify({ txHash, status: "success" });
 }

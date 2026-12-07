@@ -3,9 +3,9 @@
 Every swap and bridge tool result, errors included, carries one `nextAction`: what happens next and who does it.
 `nextStep` says the same as an instruction in a sentence; both come from one decision, so they don't disagree.
 `terminal` is true exactly when the action is `done`, and `outcome` then says where the funds ended up: `succeeded`,
-`sent` (on their way to the recipient, by a last step this server can't see), `cancelled`, `refunding`, `failed`
-(nothing was swapped or bridged), `held` (not lost, and SODAX's team recovers them) or `unknown`. Each type's fields
-are in the JSON Schema served as the MCP resource `sodax://next-action/schema`.
+`sent` (on their way to the recipient, by a last step this server can't see), `cancelled`, `refunding`, `held` (not
+lost, and SODAX's team recovers them) or `unknown`. Each type's fields are in the JSON Schema served as the MCP
+resource `sodax://next-action/schema`.
 
 There are four types. None contains another action, and every call is given with its arguments in full.
 
@@ -23,7 +23,7 @@ What to keep to:
 - **Waiting.** Nothing here is counted. While a swap or bridge waits, the result is a `call_tool` of the same tool;
   the server knows how long it has waited and answers `needs_support` once that is too long. A failure that may pass
   is a `call_tool` of the same call; the server ends it with a `done` once it has kept failing too long (a few
-  minutes before anything was sent, the swap's or bridge's own wait after).
+  minutes before anything was sent; after, half an hour, or sooner once the swap's or bridge's own wait is over).
 - **Sending.** Don't start a `wallet_send` past its `expiresAt`: prepare again. Save `afterSend`'s arguments and the
   hash the moment the last step is broadcast, and make that call even if the quote has just expired or the receipt
   then fails: it is the call that hands the transaction to SODAX. A wallet that batches (EIP-5792) may send the
@@ -32,7 +32,8 @@ What to keep to:
   transaction hash `wallet_getCallsStatus` reports, never the batch id.
 - **Never send again.** After a `wallet_send`, no result asks for the swap or the bridge to be sent a second time,
   and none should be: a result that can't say where the funds are sends the user to SODAX's help desk with the
-  transaction hash and the result's `requestId`.
+  transaction hash and the result's `requestId`. The one exception is a result that says the transaction itself
+  failed on chain: it moved nothing, and only that result may let the user prepare again.
 - **Cancels.** One cancel is taken per swap: once a sent cancel's hash was given, every later answer follows it and
   no other is built, even when a call leaves the hash out. A cancel that failed on chain cancelled nothing, and its
   result says to build another.

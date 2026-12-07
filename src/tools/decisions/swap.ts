@@ -171,7 +171,15 @@ export function cancelDecision(result: CancelResult): Decision {
   const noResend = "The user must not send the swap again.";
   switch (result.status) {
     case "not_found":
-      return stateDecision({ ...swapWords(quoteId), tool: CANCEL }, { ...result, status: "not_found" });
+      // A cancel the wallet already sent goes with the corrected id: without it another would be built.
+      return stateDecision(
+        {
+          ...swapWords(quoteId),
+          tool: CANCEL,
+          ...(result.cancelTxHash && { keep: { cancelTxHash: result.cancelTxHash } }),
+        },
+        { ...result, status: "not_found" },
+      );
     case "not_cancellable":
       if (result.reason === "not_submitted") {
         return ongoing(

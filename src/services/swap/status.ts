@@ -23,9 +23,13 @@ export type NotCancellable = "not_submitted" | "solved" | "cancelled" | "refundi
 /**
  * Why a submitted swap can't be cancelled, or `undefined` if it can: only an intent on the hub that isn't solved,
  * cancelled or being refunded. A cancel and a fill exclude each other on chain.
+ * With no row, a deposit this server relayed for its refund (`refundRelayedAt`) is being refunded.
  */
-export function whyNotCancellable(row: SubmitTxStatus | null): NotCancellable | undefined {
-  if (!row) return "not_submitted";
+export function whyNotCancellable(
+  row: SubmitTxStatus | null,
+  record?: { refundRelayedAt?: number },
+): NotCancellable | undefined {
+  if (!row) return record?.refundRelayedAt === undefined ? "not_submitted" : "refunding";
   if (row.status === "solved") return "solved";
   if (row.intentCancelled) return "cancelled";
   if (row.relayedForRefundAt) return "refunding";

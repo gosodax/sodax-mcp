@@ -1,6 +1,6 @@
 /**
- * Records in Redis (`REDIS_URL`), so a restart or a second server keeps them. Each record is a hash that expires by
- * itself; a sorted set of ids by expiry counts them. Plain commands in transactions, and two scripts (EVAL) to replace or clear a sent
+ * Records in Redis (`REDIS_URL`), so a restart keeps them. Each record is a hash that expires by itself; a sorted set
+ * of ids by expiry counts them. Plain commands in transactions, and two scripts (EVAL) to replace or clear a sent
  * cancel only while it is still the one kept.
  */
 
@@ -11,20 +11,18 @@ import { FACT_NAMES, type FactFields, type RecordBackend, type RecordFacts } fro
 // expiry by the caller's clock.
 const EXPIRY_SLACK_MS = 60 * 1000;
 
-// ARGV: prefix, clock, id, the fact, the value it must hold, then the facts to set, as name and value. Returns the hash.
+// KEYS: the record. ARGV: the fact, the value it must hold, then the facts to set, as name and value. Returns the hash.
 const REPLACE_IF = `
-local key = ARGV[1] .. 'r:' .. ARGV[3]
-if redis.call('HGET', key, ARGV[4]) == ARGV[5] then
-  for i = 6, #ARGV, 2 do redis.call('HSET', key, ARGV[i], ARGV[i + 1]) end
+if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then
+  for i = 3, #ARGV, 2 do redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1]) end
 end
-return redis.call('HGETALL', key)
+return redis.call('HGETALL', KEYS[1])
 `;
 
-// ARGV: prefix, clock, id, the fact, the value it must hold, then the facts to clear.
+// KEYS: the record. ARGV: the fact, the value it must hold, then the facts to clear.
 const UNSET_IF = `
-local key = ARGV[1] .. 'r:' .. ARGV[3]
-if redis.call('HGET', key, ARGV[4]) ~= ARGV[5] then return 0 end
-return redis.call('HDEL', key, unpack(ARGV, 6))
+if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+return redis.call('HDEL', KEYS[1], unpack(ARGV, 3))
 `;
 
 const factsOf = (hash: Record<string, string>): FactFields =>
@@ -32,10 +30,6 @@ const factsOf = (hash: Record<string, string>): FactFields =>
 
 export class RedisRecordBackend extends RedisStore implements RecordBackend {
   private last?: { kept: number; until: number };
-
-  constructor(client: RedisClient, prefix: string, name: string) {
-    super(client, prefix, name, []);
-  }
 
   private key(id: string): string {
     return `${this.prefix}r:${id}`;
@@ -82,7 +76,7 @@ export class RedisRecordBackend extends RedisStore implements RecordBackend {
   }
 
   async unsetIf(id: string, fact: keyof RecordFacts, value: string, facts: (keyof RecordFacts)[]): Promise<void> {
-    await this.run(UNSET_IF, Date.now(), [id, fact, value, ...facts]);
+    await this.run(UNSET_IF, [this.key(id)], [fact, value, ...facts]);
   }
 
   async replaceIf(
@@ -93,7 +87,7 @@ export class RedisRecordBackend extends RedisStore implements RecordBackend {
     now: number,
   ): Promise<FactFields> {
     const pairs = Object.entries(facts).flatMap(([name, text]) => (text === undefined ? [] : [name, text]));
-    const flat = (await this.run(REPLACE_IF, now, [id, fact, value, ...pairs])) as string[];
+    const flat = (await this.run(REPLACE_IF, [this.key(id)], [fact, value, ...pairs])) as string[];
     const hash = Object.fromEntries(flat.flatMap((entry, i) => (i % 2 === 0 ? [[entry, flat[i + 1]]] : [])));
     return hash.data && Number(hash.expiresAt) > now ? factsOf(hash) : {};
   }

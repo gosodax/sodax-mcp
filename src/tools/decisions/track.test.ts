@@ -4,6 +4,7 @@ import { asksToResend, contractBreaks } from "../__fixtures__/nextActionChecks.j
 import {
   ARBITRUM,
   CANCEL_RESULTS,
+  CANCEL_TX,
   HUB_TX,
   ID,
   STATES,
@@ -120,6 +121,15 @@ describe("what follows a tracked bridge", () => {
 
 describe("what follows a cancel", () => {
   const RESULTS = CANCEL_RESULTS;
+  const SENT = ["cancelling", "cancelled", "cancel_unconfirmed"];
+  /** The one result of that status (and, not cancellable, of that reason). */
+  const one = (status: string, reason?: string) => {
+    const found = RESULTS.find(
+      each => each.status === status && (!reason || ("reason" in each && each.reason === reason)),
+    );
+    if (!found) throw new Error(`no ${status} result`);
+    return found;
+  };
 
   it.each(RESULTS.map(result => [JSON.stringify(result).slice(0, 90), result] as const))("%s", (_name, result) => {
     const decision = cancelDecision(result);
@@ -128,8 +138,16 @@ describe("what follows a cancel", () => {
     if (decision.terminal) expect(decision.outcome).toBeDefined();
   });
 
+  it("keeps a sent cancel's hash in the call that asks for the right quoteId", () => {
+    const decision = cancelDecision({ txHash: TX, quoteId: ID, status: "not_found", cancelTxHash: CANCEL_TX });
+    expect(decision.nextAction).toMatchObject({
+      type: "ask_user",
+      answer: { call: { tool: "sodax_swap_cancel", args: { txHash: TX, cancelTxHash: CANCEL_TX } } },
+    });
+  });
+
   it("has the wallet send the cancel, then comes back with its hash", () => {
-    expect(cancelDecision(RESULTS[6])).toMatchObject({
+    expect(cancelDecision(one("ready"))).toMatchObject({
       terminal: false,
       nextAction: {
         type: "wallet_send",
@@ -141,16 +159,16 @@ describe("what follows a cancel", () => {
   });
 
   it("submits a swap the service doesn't have before anything can be cancelled", () => {
-    expect(cancelDecision(RESULTS[1])).toMatchObject({
+    expect(cancelDecision(one("not_cancellable", "not_submitted"))).toMatchObject({
       nextAction: { type: "call_tool", tool: "sodax_swap_submit_and_track", args: { txHash: TX, quoteId: ID } },
     });
   });
 
   it("never builds another cancel once one was sent", () => {
-    for (const result of RESULTS.slice(7)) {
+    for (const result of RESULTS.filter(each => SENT.includes(each.status))) {
       const { nextAction } = cancelDecision(result);
       expect(nextAction.type).not.toBe("wallet_send");
     }
-    expect(cancelDecision(RESULTS[9])).toMatchObject({ terminal: true, outcome: "unknown" });
+    expect(cancelDecision(one("cancel_unconfirmed"))).toMatchObject({ terminal: true, outcome: "unknown" });
   });
 });

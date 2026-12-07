@@ -86,8 +86,12 @@ describe("alertOperator", () => {
     vi.stubEnv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook");
     vi.useFakeTimers({ now: Date.parse("2026-10-26T12:00:00Z"), toFake: ["Date", "setTimeout", "clearTimeout"] });
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
-    for (let i = 0; i < 6; i++) expect(alertOperator("submit_refused", { ...FIELDS, txHash: `0x${i}` })).toBe(true);
+    const results = Array.from({ length: 6 }, (_, i) =>
+      alertOperator("submit_refused", { ...FIELDS, txHash: `0x${i}` }),
+    );
     expect(fetch).toHaveBeenCalledTimes(5);
+    // Held for the hour's post: not posted yet.
+    expect(await Promise.all(results)).toEqual([true, true, true, true, true, false]);
 
     vi.advanceTimersByTime(60 * 60 * 1000);
     expect(fetch).toHaveBeenCalledTimes(6);
@@ -117,34 +121,56 @@ describe("alertOperator", () => {
     expect(post).not.toContain("secret-key");
   });
 
-  it("keeps posting tool errors after refused submits fill their cap, and says when an alert reached only the log", () => {
+  it("keeps posting tool errors after refused submits fill their cap, and says which were posted", async () => {
     vi.stubEnv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook");
     vi.useFakeTimers({ now: Date.parse("2026-10-26T12:00:00Z"), toFake: ["Date", "setTimeout", "clearTimeout"] });
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
     const results = Array.from({ length: 30 }, (_, i) =>
       alertOperator("submit_refused", { ...FIELDS, txHash: `0x${i}` }),
     );
-    expect(results.filter(Boolean)).toHaveLength(5 + 12);
-    expect(results.at(-1)).toBe(false);
+    expect((await Promise.all(results)).filter(Boolean)).toHaveLength(5);
 
-    expect(alertOperator("bridge_error", TOOL_ERROR)).toBe(true);
+    expect(await alertOperator("bridge_error", TOOL_ERROR)).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(6);
     expect(String(fetch.mock.calls[5][1]?.body)).toContain("Bridge tool error");
   });
 
-  it("counts an alert that reached only the log once, and keeps saying so when it comes again", () => {
+  it("counts an alert that reached only the log once, and keeps saying so when it comes again", async () => {
     vi.stubEnv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook");
     vi.useFakeTimers({ now: Date.parse("2026-10-26T12:00:00Z"), toFake: ["Date", "setTimeout", "clearTimeout"] });
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
     for (let i = 0; i < 17; i++) alertOperator("submit_refused", { ...FIELDS, txHash: `0x${i}` });
     const dropped = { ...FIELDS, txHash: "0xdropped" };
-    for (let i = 0; i < 5; i++) expect(alertOperator("submit_refused", dropped)).toBe(false);
+    for (let i = 0; i < 5; i++) expect(await alertOperator("submit_refused", dropped)).toBe(false);
     expect(logger.error).toHaveBeenCalledTimes(18);
 
     vi.advanceTimersByTime(60 * 60 * 1000);
     expect(String(fetch.mock.calls.at(-1)?.[1]?.body)).toContain("13 more swap and bridge alerts");
     // A new hour, a new budget: tried again.
-    expect(alertOperator("submit_refused", dropped)).toBe(true);
+    expect(await alertOperator("submit_refused", dropped)).toBe(true);
+  });
+
+  it("says it alerted only once Discord took the post, and tries one it refused again after the hour", async () => {
+    vi.stubEnv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook");
+    vi.useFakeTimers({ now: Date.parse("2026-10-26T12:00:00Z"), toFake: ["Date"] });
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 500 }));
+    expect(await alertOperator("submit_refused", FIELDS)).toBe(false);
+    // The same alert within the hour answers as the first did, without posting again.
+    expect(await alertOperator("submit_refused", FIELDS)).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    fetch.mockResolvedValue(new Response(null, { status: 204 }));
+    vi.setSystemTime(Date.parse("2026-10-26T13:00:01Z"));
+    expect(await alertOperator("submit_refused", FIELDS)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers a repeat sent while the first is still posting as that post does", async () => {
+    vi.stubEnv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook");
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+    const both = await Promise.all([alertOperator("submit_refused", FIELDS), alertOperator("submit_refused", FIELDS)]);
+    expect(both).toEqual([true, true]);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("gives tool errors their own hourly budget, so they and the refused submits can't crowd each other out", () => {
@@ -191,10 +217,14 @@ describe("alertOperator", () => {
     expect(reason.length).toBeLessThanOrEqual(256);
   });
 
-  it("only logs without a webhook", () => {
+  it("only logs without a webhook, once a day, and says it alerted no one", async () => {
     vi.stubEnv("DISCORD_WEBHOOK_URL", "");
+    vi.useFakeTimers({ now: Date.parse("2026-10-26T12:00:00Z"), toFake: ["Date"] });
     const fetch = vi.spyOn(globalThis, "fetch");
-    alertOperator("submit_refused", { ...FIELDS, reason: "submitted with other data" });
+    expect(await alertOperator("submit_refused", { ...FIELDS, reason: "submitted with other data" })).toBe(false);
+    vi.setSystemTime(Date.parse("2026-10-26T13:00:01Z"));
+    expect(await alertOperator("submit_refused", { ...FIELDS, reason: "submitted with other data" })).toBe(false);
+    expect(logger.error).toHaveBeenCalledTimes(1);
     expect(fetch).not.toHaveBeenCalled();
     expect(logger.error).toHaveBeenCalledWith(
       expect.objectContaining({ alert: "submit_refused", "tx.hash": TX, reason: "submitted with other data" }),

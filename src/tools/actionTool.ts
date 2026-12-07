@@ -33,8 +33,9 @@ export interface ActionModule {
 const SWAP_MODULE: ActionModule = { module: "swap" };
 
 // When each caller's call, by tool and arguments, first failed in a way that is retried: its decision ends the
-// retries past a bound (`errorDecision`). A success clears it; a restart only retries a few minutes more.
-const failingSince = new TtlCache(60 * 60 * 1000, 10_000);
+// retries past a bound (`errorDecision`). A success clears it; a restart retries for that bound once more. Kept a
+// little past the longest wait a failure may name (an hour), so the call that comes back after it finds its clock.
+const failingSince = new TtlCache(70 * 60 * 1000, 10_000);
 
 /** Test only. */
 export function clearFailingSince(): void {
@@ -98,7 +99,7 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
       const chainKey = failure.details?.chainKey;
       // The token tools serve both: their `for` says which.
       const product = (args as Record<string, unknown>).for === "bridge" ? "bridge" : module;
-      alertOperator(`${product}_error`, {
+      void alertOperator(`${product}_error`, {
         tool: name,
         code: failure.code,
         reason,
