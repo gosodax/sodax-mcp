@@ -83,7 +83,9 @@ const SWAP_INSTRUCTIONS = [
   "the swap, so call it at least once. Every swap tool result, errors included, carries nextAction: follow it until the",
   "result is terminal (its afterSec says when the next call is due), or read its nextStep;",
   `the \`${NEXT_ACTION_URI}\` resource says how to run it.`,
-  "Never resend a swap the tracker hasn't reported as failed at the source. To cancel a submitted swap, use `sodax_swap_cancel`.",
+  "Never send the same swap again, except as its result says once its own transaction failed on chain (that moved",
+  "nothing). A `failed` status is not that: its `funds` say where they are, and with `cancel_to_recover` they wait in",
+  "the swap's open intent until `sodax_swap_cancel` returns them. To cancel a submitted swap, use `sodax_swap_cancel`.",
   SWAP_HELP,
 ].join(" ");
 
@@ -97,7 +99,8 @@ const BRIDGE_INSTRUCTIONS = [
   "balance. If a pair can't be bridged, it names the tokens that can. If it returns UNKNOWN_TOKEN, resolve that side",
   "with `sodax_resolve_token` with for: bridge and ask the user; never guess a token or an address.",
   "After the user's wallet sends the bridge, call `sodax_bridge_submit_and_track` with the bridgeId and the bridge",
-  "transaction's hash: it submits the bridge, so call it at least once, and never resend a bridge it hasn't reported failed.",
+  "transaction's hash: it submits the bridge, so call it at least once, and never send the same bridge again, except",
+  "as its result says once its own transaction failed on chain (that moved nothing).",
   "Every bridge tool result, errors included, carries nextAction: follow it until the result is terminal, or read its nextStep;",
   `the \`${NEXT_ACTION_URI}\` resource says how to run it.`,
   BRIDGE_HELP,
