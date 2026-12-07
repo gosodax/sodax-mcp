@@ -96,14 +96,14 @@ export const MM_LOW = {
   withdraw: {
     ...WITHDRAW,
     healthFactor: LOW,
-    confirm: { reason: "low_health_factor", below: 1.5, healthFactor: LOW },
+    lowHealthFactor: true,
   },
-  borrow: { ...BORROW, healthFactor: LOW, confirm: { reason: "low_health_factor", below: 1.5, healthFactor: LOW } },
+  borrow: { ...BORROW, healthFactor: LOW, lowHealthFactor: true },
   "withdraw, max": {
     ...WITHDRAW,
     max: true,
     healthFactor: LOW,
-    confirm: { reason: "low_health_factor", below: 1.5, healthFactor: LOW },
+    lowHealthFactor: true,
   },
 } satisfies Record<string, MmQuote>;
 

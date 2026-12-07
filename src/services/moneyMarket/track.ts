@@ -26,7 +26,7 @@ import { encodeRecipient, getEvmReceipt, hubBalances, intentChainId, isHubChain,
 import type { ChainInfo } from "../sodaxApi.js";
 import { TtlCache } from "../ttlCache.js";
 import { getMoneyMarketCatalog } from "./catalog.js";
-import { poolEvent } from "./events.js";
+import { hasPoolEvent } from "./events.js";
 import { MM_WAIT_MS, mmRecords } from "./records.js";
 import type { MmAction, MmRecord } from "./types.js";
 
@@ -142,7 +142,8 @@ const MONEY_MARKET: Followed<MmRecord, RelayPacketData> = {
     );
     const fields = { "chain.key": source.chain.key, "record.id": record.id, "tx.hash": txHash };
     if (!answer.success) {
-      // Why isn't told apart here: the transaction was read on its chain as this record's, so it is tried again.
+      // Why isn't told apart here, so it is tried again until the wait ends with a person. An EVM transaction was read
+      // on its chain as this record's; another family's wasn't, and a wrong hash ends there too.
       logger.warn(fields, "The relay didn't take a money market transaction");
       throw relayDown();
     }
@@ -170,7 +171,7 @@ async function hubRan(
     const receipt = await chainRead(toChain(HUB_CHAIN_KEY), () => getEvmReceipt(HUB_CHAIN_KEY, hubTxHash));
     // The relay saw the hub transaction before this server's node did.
     if (!receipt) return relaying(hubTxHash);
-    if (!poolEvent(receipt, record.action, record.hubWallet)) {
+    if (!hasPoolEvent(receipt, record.action, record.hubWallet)) {
       logger.warn(
         { "chain.key": source.chain.key, "record.id": record.id, "tx.hash": txHash, "hub.tx.hash": hubTxHash },
         `The hub ran a money market ${record.action} without the pool's event`,

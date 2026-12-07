@@ -442,7 +442,7 @@ describe("the prepare tools", () => {
       expect(out).toMatchObject({
         status: "ready",
         actionId: PREPARED_ID,
-        confirm: { reason: "low_health_factor", below: 1.5 },
+        lowHealthFactor: true,
         nextAction: { type: "wallet_send", confirm: { warnings: expect.arrayContaining(["low_health_factor"]) } },
       });
       expect(out.steps).toHaveLength(1);

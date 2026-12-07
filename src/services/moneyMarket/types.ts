@@ -234,14 +234,6 @@ export interface HealthFactors {
   after: number | null;
 }
 
-/** A withdraw or a borrow that leaves the health factor under the warn line: said to the user before signing. */
-export interface MmConfirm {
-  reason: "low_health_factor";
-  /** The warn line itself. */
-  below: number;
-  healthFactor: HealthFactors;
-}
-
 /** A prepared action: what the user sees, the steps to sign and the id its track call takes. */
 export interface MmQuote {
   status: "ready";
@@ -269,8 +261,8 @@ export interface MmQuote {
   payoutUnchecked?: "rate_limit";
   /** On a withdraw, a borrow and a repay. */
   healthFactor?: HealthFactors;
-  /** Set when a withdraw or a borrow lowers the health factor to under the warn line. */
-  confirm?: MmConfirm;
+  /** A withdraw or a borrow that lowers the health factor to under the warn line: said to the user before signing. */
+  lowHealthFactor?: true;
   actionId: string;
   /** ISO time: send the steps before it. Not an on-chain deadline: a later send lands unchecked, so prepare again. */
   expiresAt: string;

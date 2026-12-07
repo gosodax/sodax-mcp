@@ -176,13 +176,15 @@ describe("a payout the chain can't make now", () => {
     expect(offered(decision, WITHDRAW)).toEqual([["100 USDC", { amount: "100" }]]);
   });
 
-  it("offers the payout chains for one nothing is paid out to", async () => {
+  it("offers the payout chains that list the token for one nothing is paid out to", async () => {
     const { error, decision } = await refused(WITHDRAW, () =>
       prepareWithdraw({ chain: "arbitrum", token: "S", amount: "1", address: ADDRESS, toChain: "sonic" }),
     );
     expect(error).toMatchObject({ code: "UNSUPPORTED_CHAIN", details: { field: "toChain" } });
     const options = offered(decision, WITHDRAW);
-    expect(options).toContainEqual(["Arbitrum", { toChain: ARBITRUM }]);
+    // The S reserve has a token on LightLink, none on Arbitrum.
+    expect(options).toContainEqual(["LightLink", { toChain: "lightlink" }]);
+    expect(options).not.toContainEqual(["Arbitrum", { toChain: ARBITRUM }]);
     // Never the chain the position is on: that would name another position.
     for (const [, set] of options) expect(Object.keys(set as object)).toEqual(["toChain"]);
   });

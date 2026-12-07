@@ -355,7 +355,7 @@ describe("the money market profile", () => {
   it("is off unless its switch is on", () => {
     expect(refusal("moneyMarket", { ...keyed, ...on })).toMatchObject({
       httpStatus: 400,
-      code: "MONEYMARKET_PROFILE_OFF",
+      code: "MONEY_MARKET_PROFILE_OFF",
     });
   });
 

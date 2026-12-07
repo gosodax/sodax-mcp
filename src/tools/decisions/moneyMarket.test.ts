@@ -198,9 +198,9 @@ describe("a prepared action's decision", () => {
   it("has a NEAR wallet register the recipient's storage first, then send the withdraw", () => {
     const { nextStep } = send(MM_NON_EVM["withdraw on NEAR, registering the recipient"]);
     expect(nextStep).toContain(
-      "have their NEAR wallet send the steps in order, each landed before the next: first one that registers the recipient's storage for USDC on NEAR",
+      "have their NEAR wallet send the steps in order, each mined before the next. Each is one transaction from signerId",
     );
-    expect(nextStep).toContain("then the withdraw step. Each is one transaction from signerId");
+    expect(nextStep).toContain("The first registers the recipient's storage for USDC on NEAR: a one-time deposit");
   });
 
   it("says a borrow is a debt", () => {

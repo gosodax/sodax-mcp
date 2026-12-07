@@ -110,6 +110,8 @@ export type ConfirmSummary =
       recipient?: string;
       /** The position's health factor around the action: `null` where it has no debt. */
       healthFactor?: HealthFactors;
+      /** A borrow's, taken from what is paid out. */
+      partnerFee?: PartnerFeeAmount;
       approve?: { spender: string; amount: string; symbol: string };
       warnings: (typeof MONEY_MARKET_WARNINGS)[number][];
     }

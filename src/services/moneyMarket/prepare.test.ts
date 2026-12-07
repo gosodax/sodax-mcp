@@ -152,7 +152,7 @@ describe("a supply", () => {
       send: { chain: { key: ARBITRUM }, symbol: "USDC", address: ARB_USDC.address, amount: "1" },
       batch: { replaces: ["approve", "supply"], method: "wallet_sendCalls" },
     });
-    expect(quote.receive ?? quote.healthFactor ?? quote.confirm ?? quote.max).toBeUndefined();
+    expect(quote.receive ?? quote.healthFactor ?? quote.lowHealthFactor ?? quote.max).toBeUndefined();
     const [approve, deposit] = evm(quote);
     expect(quote.steps).toHaveLength(2);
     expect(approve).toMatchObject({
@@ -300,7 +300,7 @@ describe("a repay", () => {
       batch: { replaces: ["approve", "repay"] },
     });
     expect(quote.healthFactor?.after).toBeCloseTo(800 / 397.5, 9);
-    expect(quote.confirm ?? quote.max).toBeUndefined();
+    expect(quote.lowHealthFactor ?? quote.max).toBeUndefined();
     expect(evm(quote).map(({ kind }) => kind)).toEqual(["approve", "repay"]);
     expect(lower(evm(quote)[1].tx.to)).toBe(lower(ASSET_MANAGER));
     expect((await kept(quote)).relayData).toEqual({ address: HUB_WALLET, payload });
@@ -378,7 +378,7 @@ describe("a withdraw", () => {
       healthFactor: { before: 2 },
     });
     expect(quote.healthFactor?.after).toBeCloseTo(1.8, 9);
-    expect(quote.send ?? quote.batch ?? quote.confirm ?? quote.max).toBeUndefined();
+    expect(quote.send ?? quote.batch ?? quote.lowHealthFactor ?? quote.max).toBeUndefined();
     expect(quote.steps).toHaveLength(1);
     const [step] = evm(quote);
     expect(step).toMatchObject({ kind: "withdraw", chainId: 42161, tx: { from: ADDRESS, value: "0x0" } });
@@ -432,7 +432,7 @@ describe("a withdraw", () => {
       receive: { amount: "1000" },
       healthFactor: { before: null, after: null },
     });
-    expect(quote.confirm).toBeUndefined();
+    expect(quote.lowHealthFactor).toBeUndefined();
     expect((await kept(quote)).amount).toBe("1000000000");
   });
 
@@ -449,11 +449,11 @@ describe("a withdraw", () => {
   it("warns under 1.5, and not at or above it, with the step to sign either way", async () => {
     const calm = await withdraw({ amount: "245" });
     expect(calm.healthFactor?.after).toBeCloseTo(1.51, 9);
-    expect(calm.confirm).toBeUndefined();
+    expect(calm.lowHealthFactor).toBeUndefined();
     const low = await withdraw({ amount: "255" });
     expect(low.healthFactor?.after).toBeCloseTo(1.49, 9);
-    expect(low.confirm).toEqual({ reason: "low_health_factor", below: 1.5, healthFactor: low.healthFactor });
-    expect(low.confirm?.healthFactor.before).toBe(2);
+    expect(low.lowHealthFactor).toBe(true);
+    expect(low.healthFactor?.before).toBe(2);
     expect(low.steps).toHaveLength(1);
     expect((await kept(low)).action).toBe("withdraw");
   });
@@ -470,7 +470,7 @@ describe("a withdraw", () => {
     );
     const quote = await withdraw({ amount: "100" });
     expect(quote.healthFactor).toEqual({ before: 0.4, after: 0.4 });
-    expect(quote.confirm).toBeUndefined();
+    expect(quote.lowHealthFactor).toBeUndefined();
   });
 
   it("refuses one that leaves the health factor under 1, with the largest that passes", async () => {
@@ -540,7 +540,7 @@ describe("a borrow", () => {
       toAddress: ADDRESS,
       healthFactor: { before: 2, after: 1.6 },
     });
-    expect(quote.confirm).toBeUndefined();
+    expect(quote.lowHealthFactor).toBeUndefined();
     const [step] = evm(quote);
     expect(step.kind).toBe("borrow");
     expect(lower(decodeSendMessage(step.tx.data)?.payload ?? "")).toBe(lower(payload));
@@ -549,9 +549,9 @@ describe("a borrow", () => {
 
   // 800 over 400 + 130 is 1.509; over 400 + 140 it is 1.481.
   it("warns under 1.5, with the step to sign", async () => {
-    expect((await borrow({ amount: "130" })).confirm).toBeUndefined();
+    expect((await borrow({ amount: "130" })).lowHealthFactor).toBeUndefined();
     const low = await borrow({ amount: "140", toChain: "base" });
-    expect(low.confirm).toMatchObject({ reason: "low_health_factor", below: 1.5, healthFactor: { before: 2 } });
+    expect(low).toMatchObject({ lowHealthFactor: true, healthFactor: { before: 2 } });
     expect(low.receive).toMatchObject({ chain: { key: BASE }, address: BASE_USDC.address });
     expect(low.steps).toHaveLength(1);
   });

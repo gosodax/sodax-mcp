@@ -10,6 +10,7 @@
 import { ZERO_ADDRESS_PATTERN, chainDisplayName } from "../../constants.js";
 import { encodeRecipient } from "../sodax.js";
 import { type ChainInfo, resolveChainKey } from "../sodaxApi.js";
+import { toolsetLabel } from "../toolsets.js";
 import { ActionError, type ErrorOption, type Product } from "./errors.js";
 import { ask, pickOr } from "./recovery.js";
 import { rejectHex64, rejectHex64Account } from "./secrets.js";
@@ -63,15 +64,19 @@ export function resolveChain(
   const supported = catalogChains(catalog, sourcesOnly);
   const near = nearestChains(supported, chainQuery);
   const names = near.map(chain => chain.name).join(" or ");
-  throw new ActionError("UNSUPPORTED_CHAIN", `No SODAX ${catalog.product} chain matches that name, key or chain id.`, {
-    details: { field, supportedChains: supported, ...(near.length > 0 && { didYouMean: near }) },
-    ...(near.length > 0 && { explain: `The nearest are ${names}; error.supportedChains lists them all.` }),
-    // The close matches first, then every other chain.
-    recovery: pickOr(
-      field,
-      chainOptions([...near, ...supported.filter(chain => !near.some(n => n.key === chain.key))], field),
-    ),
-  });
+  throw new ActionError(
+    "UNSUPPORTED_CHAIN",
+    `No SODAX ${toolsetLabel(catalog.product)} chain matches that name, key or chain id.`,
+    {
+      details: { field, supportedChains: supported, ...(near.length > 0 && { didYouMean: near }) },
+      ...(near.length > 0 && { explain: `The nearest are ${names}; error.supportedChains lists them all.` }),
+      // The close matches first, then every other chain.
+      recovery: pickOr(
+        field,
+        chainOptions([...near, ...supported.filter(chain => !near.some(n => n.key === chain.key))], field),
+      ),
+    },
+  );
 }
 
 /** A chain a swap can start from: a source in the SDK config, of the family the live catalog says (`sourceChainFor`). */
@@ -119,11 +124,15 @@ export function resolveExactly(
       side === "to"
         ? canUseAs(token, side)
         : token.chainKey === resolution.chain.key && (!side || canUseAs(token, side));
-    throw new ActionError("UNKNOWN_TOKEN", `That token doesn't resolve to exactly one ${catalog.product} token.`, {
-      details: { field, ...(side && { side }) },
-      explain: `sodax_resolve_token${catalog.product === "swap" ? "" : ` with for: ${catalog.product}`} lists the candidates.`,
-      recovery: pickOr(field, resolutionOptions(resolution, { token: field, chain: chainField }, usable)),
-    });
+    throw new ActionError(
+      "UNKNOWN_TOKEN",
+      `That token doesn't resolve to exactly one ${toolsetLabel(catalog.product)} token.`,
+      {
+        details: { field, ...(side && { side }) },
+        explain: `sodax_resolve_token${catalog.product === "swap" ? "" : ` with for: ${catalog.product}`} lists the candidates.`,
+        recovery: pickOr(field, resolutionOptions(resolution, { token: field, chain: chainField }, usable)),
+      },
+    );
   }
   return resolution;
 }

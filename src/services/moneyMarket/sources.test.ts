@@ -21,6 +21,7 @@ type Refusal = {
   message: string;
   explain: string;
   details: { field: string; sourceChains: { key: string }[] };
+  recovery?: { kind: string };
 };
 const refusalOf = (run: () => unknown): Refusal => {
   try {
@@ -59,9 +60,16 @@ describe("where a money market action starts", () => {
       const keys = refusal.details.sourceChains.map(({ key }) => key);
       expect(keys).toEqual(expect.arrayContaining([ARBITRUM, ...NON_EVM]));
       expect(keys).not.toContain(SUI);
-      expect(refusal.explain).toContain("Solana");
-      expect(refusal.explain).not.toContain("Sui");
     }
+    // Only a supply is offered another chain: a repay's chain is its position's.
+    const supply = refusalOf(() => mmSourceFor(toChain(SUI), "supply"));
+    expect(supply.explain).toContain("Solana");
+    expect(supply.recovery).toMatchObject({ kind: "pick" });
+    const repay = refusalOf(() => mmSourceFor(toChain(SUI), "repay"));
+    expect(repay.explain).toBe(
+      "A repay acts on the position of the chain it is signed on, and these tools can't sign one on Sui yet.",
+    );
+    expect(repay.recovery).toBeUndefined();
   });
 
   it("refuses the hub, naming the chains that work", () => {

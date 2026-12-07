@@ -169,7 +169,7 @@ export function selectToolsets(requested: unknown, opts: SelectOptions): ToolSel
   if (keyedProfile && !opts.switches[keyedProfile]) {
     throw new ConnectionError(
       400,
-      `${keyedProfile.toUpperCase()}_PROFILE_OFF`,
+      `${toolsetLabel(keyedProfile).replaceAll(" ", "_").toUpperCase()}_PROFILE_OFF`,
       `The ${keyedProfile} profile is turned off on this server. Use builder or all.`,
     );
   }

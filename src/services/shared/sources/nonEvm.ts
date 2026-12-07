@@ -96,8 +96,8 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
       });
       return stepOf(family, source, message.kind, finish(raw));
     },
-    depositStep: <K extends DepositKind = "bridge">(source: Source, raw: unknown, expected?: unknown, kind?: K) =>
-      stepOf(family, source, kind ?? ("bridge" as K), finish(raw), expected),
+    depositStep: (source: Source, raw: unknown, expected?: unknown, kind: DepositKind = "bridge") =>
+      stepOf(family, source, kind, finish(raw), expected),
   };
 }
 

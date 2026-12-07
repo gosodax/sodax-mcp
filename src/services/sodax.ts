@@ -536,10 +536,6 @@ export function stellarRecipientCheckable(token: string): boolean {
 }
 
 /**
- * Whether a NEAR account has storage for the token, or a Stellar account a trustline for the amount. A
- * Stellar account that doesn't exist yet can't receive XLM or a trustline token.
- */
-/**
  * A NEP-141 `storage_deposit` that registers `accountId` on the NEAR `token`, sent by `signer`: the SDK's raw build
  * (`registerStorage`, with the bond it attaches by default), from the signer's account. No read.
  */
@@ -554,6 +550,10 @@ export async function nearStorageTx(token: string, accountId: string, signer: st
   return { ...raw, signerId: signer };
 }
 
+/**
+ * Whether a NEAR account has storage for the token, or a Stellar account a trustline for the amount. A
+ * Stellar account that doesn't exist yet can't receive XLM or a trustline token.
+ */
 export function recipientReady(
   chainType: "NEAR" | "STELLAR",
   token: string,
@@ -1257,25 +1257,6 @@ export interface MmOutParams {
   amount: bigint;
   /** A borrow's: the connection's, taken out of what is paid out. */
   partnerFee?: { address: string; bps: number };
-}
-
-/**
- * What a borrow of `amount` pays out, in the token's base units on `dstChainKey`, once the partner fee is taken: the
- * SDK's own maths in `buildBorrowData` (into the vault's units, the fee off there, then out). Config only, no read.
- */
-export function mmBorrowReceived(
-  dstChainKey: string,
-  token: string,
-  amount: bigint,
-  partnerFee?: { address: string; bps: number },
-): bigint {
-  const { sdk: lib, sodax } = sdk();
-  const fee = sdkPartnerFee(partnerFee);
-  const hubToken = sodax.config.getSpokeTokenFromOriginalAssetAddress(dstChainKey as SpokeChainKey, token);
-  if (!fee || !hubToken) return amount;
-  const { translateIncomingDecimals, translateOutgoingDecimals } = lib.EvmVaultTokenService;
-  const inVault = translateIncomingDecimals(hubToken.decimals, amount);
-  return translateOutgoingDecimals(hubToken.decimals, inVault - lib.calculateFeeAmount(inVault, fee));
 }
 
 /**

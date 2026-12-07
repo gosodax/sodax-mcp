@@ -17,7 +17,7 @@ import { ActionError } from "../shared/errors.js";
 import { type EvmTx, asEvmTx } from "../shared/evmTx.js";
 import { ask } from "../shared/recovery.js";
 import { toChain } from "../shared/resolver.js";
-import { approveBatch, approveTxs, approvesExactly, chainIdOf, toStepTx } from "../shared/sources/evm.js";
+import { approveBatch, approveSteps, approveTxs, approvesExactly, chainIdOf, toStepTx } from "../shared/sources/evm.js";
 import { TRUSTLINE_QUESTION } from "../shared/sources/stellar.js";
 import type { Batch, EvmStep, NonEvmStep, Source } from "../shared/sources/types.js";
 import type { CatalogToken } from "../shared/tokens.js";
@@ -71,14 +71,7 @@ export async function buildEvmBridge(
   const chainId = chainIdOf(source);
   // Each approve's calldata was just matched byte for byte to `approve(spender, amount)`: what the wallet signs.
   const steps: EvmStep[] = [
-    ...approvals.map(
-      ({ kind, tx, amount }): EvmStep => ({
-        kind,
-        chainId,
-        tx: toStepTx(tx, chainId),
-        approves: { token: tx.to, symbol: token.symbol, spender, amount: formatUnits(amount, token.decimals) },
-      }),
-    ),
+    ...approveSteps(approvals, chainId, { symbol: token.symbol, decimals: token.decimals, spender }),
     { kind: "bridge", chainId, tx: toStepTx(deposit, chainId) },
   ];
   // A batch sends the deposit from the wallet's own code, in a tx a relayer or bundler may send. From Sonic the deposit

@@ -13,10 +13,10 @@ import { ActionError } from "../shared/errors.js";
 import { ask, pickOr } from "../shared/recovery.js";
 import { toChain } from "../shared/resolver.js";
 import { formatUnits, rescale } from "../shared/units.js";
-import { mmReserves, walletBalance } from "../sodax.js";
+import { walletBalance } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
-import { healthFactorAfter, largestSafe, toBase } from "./position.js";
-import { type PayoutRoom, isBnUsd, payoutRoom, supplyRoom, tokensOf } from "./reserves.js";
+import { eModeBarring, healthFactorAfter, largestSafe, toBase } from "./position.js";
+import { type PayoutRoom, isBnUsd, liquidityFor, payoutRoom, reserveRoom, supplyRoom } from "./reserves.js";
 import type { HealthFactors, MmAction, MmOutAction, MmReserve, MmUserSummary } from "./types.js";
 
 /** Under it after a withdraw or a borrow, the action is refused: the position could be liquidated at once. */
@@ -178,12 +178,8 @@ export function checkReserve(reserve: MmReserve, action: MmAction, amount: bigin
   }
 }
 
-/** What a withdraw or a borrow of the reserve draws on, in its vault token base units. */
-const liquidityFor = (reserve: MmReserve, action: MmAction) =>
-  action === "withdraw" ? (reserve.withdrawable ?? reserve.availableLiquidity) : reserve.availableLiquidity;
-
 /** A supply or a repay from `side`: the vault takes its chain's token and has room for `amount`. A repay is a deposit too. */
-export async function checkSupplyRoom(side: ChainSide, amount: bigint): Promise<void> {
+export async function checkSupplyRoom(side: ChainSide, amount: bigint, action: MmAction = "supply"): Promise<void> {
   const { chain, token } = side;
   const { supported, room } = await reading(toChain(HUB_CHAIN_KEY), () => supplyRoom(chain.key, token.address));
   if (!supported) {
@@ -194,7 +190,8 @@ export async function checkSupplyRoom(side: ChainSide, amount: bigint): Promise<
         explain:
           "sodax_mm_markets with this token and no chain shows each chain it can be supplied from (supply.supported).",
         details: { reason: "vault_unsupported" satisfies MmRefusal, field: "token" },
-        recovery: ask("chain", "token"),
+        // A repay pays the debt of this chain's position: only the token may change.
+        recovery: action === "supply" ? ask("chain", "token") : ask("token"),
       },
     );
   }
@@ -216,9 +213,13 @@ const PAYOUT_ELSEWHERE =
  * lets it out now, where it can be read (`rateLimitUnchecked` on the room returned says it wasn't). The bucket is every
  * user's: it can be used up between this check and the last hop, which then waits for the refill.
  */
-export async function checkPayout(side: ChainSide, amount: bigint): Promise<PayoutRoom> {
+export async function checkPayout(
+  side: ChainSide,
+  amount: bigint,
+  read = reading(side.chain, () => payoutRoom(side.chain.key, side.token.address)),
+): Promise<PayoutRoom> {
   const { chain, token } = side;
-  const room = await reading(chain, () => payoutRoom(chain.key, token.address));
+  const room = await read;
   const { held, rateLimit, available } = room;
   if (amount <= available) return room;
   const overHeld = amount > held;
@@ -305,11 +306,23 @@ export function checkWithin(action: "withdraw" | "repay", side: ChainSide, amoun
  * refuses more, well before the health factor reaches 1. A reserve with no price is left to the health factor's check.
  */
 export function checkBorrowPower(summary: MmUserSummary, reserve: MmReserve, side: ChainSide, amount: bigint): void {
-  if (reserve.priceUsd === null || !(reserve.priceUsd > 0)) return;
+  const barring = eModeBarring(reserve, summary.eModeCategoryId);
+  if (barring) {
+    throw new ActionError(
+      "RESTRICTED_TOKEN",
+      `The position is in e-mode (${barring.label}), where the lending pool doesn't lend ${side.token.symbol}.`,
+      {
+        explain: "In e-mode a position borrows only what its category lends, and these tools don't change e-mode.",
+        details: { reason: "borrowing_off" satisfies MmRefusal, field: "token" },
+        recovery: ask("token"),
+      },
+    );
+  }
+  if (reserve.priceUsd === null) return;
   const usd = Number(formatUnits(amount, side.token.decimals)) * reserve.priceUsd;
   // The two sides are floats of the same figures: a borrow of exactly what is left passes.
   if (usd <= summary.availableToBorrowUsd * (1 + 1e-9)) return;
-  const most = toBase(summary.availableToBorrowUsd / reserve.priceUsd, side.token.decimals);
+  const most = borrowPower(summary, reserve, side.token.decimals);
   if (most === null) throw unbounded("borrow_power", "That is more than the position's collateral lets it borrow.");
   throw tooLarge("borrow_power", side, most, {
     some: left => `The position's collateral lets it borrow ${left} more.`,
@@ -317,6 +330,10 @@ export function checkBorrowPower(summary: MmUserSummary, reserve: MmReserve, sid
     explain: "A borrow draws on what the same chain and address supplied as collateral.",
   });
 }
+
+/** What the collateral still lets the position borrow of the reserve, in base units of `decimals`; `null` unpriced. */
+const borrowPower = (summary: MmUserSummary, reserve: MmReserve, decimals: number) =>
+  reserve.priceUsd === null ? null : toBase(summary.availableToBorrowUsd / reserve.priceUsd, decimals);
 
 /**
  * Whether a withdraw or a borrow leaves the health factor (`after`) lower than it is. What it is comes from the same
@@ -376,52 +393,16 @@ export function checkHealthFactor(
 
 /**
  * The most a withdraw or a borrow of `reserve` can be now, in its vault token base units, by the bounds the guards
- * check: the reserve's state, cap and liquidity, what is supplied, what the collateral lets it borrow, and a health
- * factor of at least `HEALTH_FACTOR_MIN`. The payout chain's own bound (`checkPayout`) depends on the chain paid out
- * to and is left out. `null` where the pool gives no price the maths need, or they give no finite amount.
+ * check: the reserve's room (`reserveRoom`), what is supplied, what the collateral lets it borrow, and a health factor
+ * of at least `HEALTH_FACTOR_MIN`. The payout chain's own bound (`checkPayout`) depends on the chain paid out to and
+ * is left out. `null` where the pool gives no price the maths need, or they give no finite amount.
  */
 export function mostOut(summary: MmUserSummary, reserve: MmReserve, action: MmOutAction): bigint | null {
-  if (!reserve.active || reserve.paused) return 0n;
-  if (action === "borrow" && (reserve.frozen || !reserve.borrowingEnabled)) return 0n;
-  let safe: bigint | null;
-  try {
-    safe = largestSafe(summary, reserve, action, HEALTH_FACTOR_MIN);
-  } catch (error) {
-    if (error instanceof ActionError) return null;
-    throw error;
-  }
-  if (safe === null) return null;
-  const bounds = [safe, liquidityFor(reserve, action)];
-  if (action === "borrow") {
-    if (reserve.borrowCap !== null) bounds.push(reserve.borrowCap - reserve.totalBorrowed);
-    // Priced: the health factor's maths above needed it.
-    const power = toBase(summary.availableToBorrowUsd / (reserve.priceUsd ?? 1), reserve.decimals);
-    if (power === null) return null;
-    bounds.push(power);
-  }
-  const most = bounds.reduce((least, bound) => (bound < least ? bound : least));
+  const room = reserveRoom(reserve, action);
+  if (room === 0n || (action === "borrow" && eModeBarring(reserve, summary.eModeCategoryId))) return 0n;
+  const safe = largestSafe(summary, reserve, action, HEALTH_FACTOR_MIN);
+  const power = action === "borrow" ? borrowPower(summary, reserve, reserve.decimals) : undefined;
+  if (safe === null || power === null) return null;
+  const most = [room, power].reduce<bigint>((least, bound) => (bound != null && bound < least ? bound : least), safe);
   return most > 0n ? most : 0n;
-}
-
-/** What a position can still take out now, per reserve, in vault token base units (`mostOut`). */
-export interface PositionMaxima {
-  /** By the vault of each reserve the position supplied to, lowercased. */
-  withdraw: Map<string, bigint | null>;
-  /** Each reserve a borrow can be made from now, and its most: none of 0 or unknown. */
-  borrow: { reserve: MmReserve; most: bigint }[];
-}
-
-/** `mostOut` for each reserve the position supplied to, and for each reserve these tools act on. */
-export async function positionMaxima(summary: MmUserSummary): Promise<PositionMaxima> {
-  const reserves = await mmReserves();
-  const withdraw = new Map<string, bigint | null>();
-  for (const row of summary.rows) {
-    const reserve = reserves.find(candidate => sameHex(candidate.vault, row.vault));
-    if (reserve && row.supplied > 0n) withdraw.set(row.vault.toLowerCase(), mostOut(summary, reserve, "withdraw"));
-  }
-  const borrow = reserves.flatMap(reserve => {
-    const most = tokensOf(reserve.vault).length > 0 ? mostOut(summary, reserve, "borrow") : null;
-    return most ? [{ reserve, most }] : [];
-  });
-  return { withdraw, borrow };
 }

@@ -8,7 +8,8 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { HUB_CHAIN_KEY } from "@sodax/types";
 import { z } from "zod";
-import { type PositionMaxima, positionMaxima } from "../services/moneyMarket/guards.js";
+import { sameHex } from "../constants.js";
+import { mostOut } from "../services/moneyMarket/guards.js";
 import { positionOf, shownHealthFactor, shownRows } from "../services/moneyMarket/position.js";
 import { prepareBorrow, prepareRepay, prepareSupply, prepareWithdraw } from "../services/moneyMarket/prepare.js";
 import { SIGN_WINDOW_TEXT } from "../services/moneyMarket/records.js";
@@ -24,6 +25,7 @@ import type { MmReserve, MmUserRow } from "../services/moneyMarket/types.js";
 import { getRequestContext } from "../services/requestContext.js";
 import { ActionError } from "../services/shared/errors.js";
 import { amountText, formatUnits } from "../services/shared/units.js";
+import { mmReserves } from "../services/sodax.js";
 import { registerActionTool } from "./actionTool.js";
 import { marketsDecision, positionDecision, prepareDecision, trackDecision } from "./decisions/moneyMarket.js";
 import { addressArg, amountArg, chainArg, screened, textArg, tokenArg, txHashArg } from "./swap.js";
@@ -149,14 +151,12 @@ function marketOut({ reserve, readOnly, chains }: Market, narrowed: boolean) {
  * A row in token units, with the reserve's tokens on the position's chain: what a withdraw or a repay there names. Where
  * it supplied, `maxWithdraw` (`null`: it can't be worked out now).
  */
-const rowOut = (row: MmUserRow, chainKey: string, { withdraw }: PositionMaxima) => ({
+const rowOut = (row: MmUserRow, chainKey: string, maxWithdraw: bigint | null | undefined) => ({
   symbol: row.symbol,
   vault: row.vault,
   supplied: formatUnits(row.supplied, row.decimals),
   suppliedUsd: usdText(row.suppliedUsd),
-  ...(withdraw.has(row.vault.toLowerCase()) && {
-    maxWithdraw: unitsOrNull(withdraw.get(row.vault.toLowerCase()) ?? null, row.decimals),
-  }),
+  ...(maxWithdraw !== undefined && { maxWithdraw: unitsOrNull(maxWithdraw, row.decimals) }),
   borrowed: formatUnits(row.borrowed, row.decimals),
   borrowedUsd: usdText(row.borrowedUsd),
   usedAsCollateral: row.usedAsCollateral,
@@ -215,10 +215,16 @@ export function registerMoneyMarketTools(server: McpServer): void {
     },
     READ,
     async args => {
+      // Read beside the position, of the same snapshot, and awaited after it: a refusal of the position stands.
+      const reading = mmReserves();
+      reading.catch(() => {});
       const position = await positionOf(args.chain, args.address);
       const { chain, address, summary } = position;
-      const maxima = await positionMaxima(summary).catch(hubUnavailable);
-      const rows = shownRows(summary).map(row => rowOut(row, chain.key, maxima));
+      const reserves = await reading.catch(hubUnavailable);
+      const rows = shownRows(summary).map(row => {
+        const reserve = row.supplied > 0n ? reserves.find(({ vault }) => sameHex(vault, row.vault)) : undefined;
+        return rowOut(row, chain.key, reserve && mostOut(summary, reserve, "withdraw"));
+      });
       return {
         status: "ok",
         chain,
@@ -232,11 +238,12 @@ export function registerMoneyMarketTools(server: McpServer): void {
         liquidationThresholdPercent: percentOf(Math.round(summary.liquidationThreshold * 10_000)),
         eModeCategoryId: summary.eModeCategoryId,
         rows,
-        maxBorrow: maxima.borrow.map(({ reserve, most }) => ({
-          symbol: reserve.symbol,
-          vault: reserve.vault,
-          amount: formatUnits(most, reserve.decimals),
-        })),
+        maxBorrow: reserves.flatMap(reserve => {
+          const most = tokensOf(reserve.vault).length > 0 ? mostOut(summary, reserve, "borrow") : null;
+          return most
+            ? [{ symbol: reserve.symbol, vault: reserve.vault, amount: formatUnits(most, reserve.decimals) }]
+            : [];
+        }),
         ...positionDecision(position, rows.length),
       };
     },

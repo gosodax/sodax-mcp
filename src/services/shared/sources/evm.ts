@@ -87,17 +87,10 @@ async function prepareEvmSwap(
   if (mismatch) throw swapMismatch(request, mismatch, tx);
   const chainId = chainIdOf(source);
   // Each approve's calldata was just matched byte for byte to `approve(swapContract, amount)`: what the wallet signs.
-  const approveSteps = approvals.map(
-    ({ kind, tx: approveTx, amount }): EvmStep => ({
-      kind,
-      chainId,
-      tx: toStepTx(approveTx, chainId),
-      approves: { token: approveTx.to, symbol, spender: source.swapContract, amount: formatUnits(amount, decimals) },
-    }),
-  );
+  const approves = approveSteps(approvals, chainId, { symbol, decimals, spender: source.swapContract });
   const step: Step = { kind, chainId, tx: toStepTx(tx, chainId) };
-  if (approveSteps.length === 0) return { steps: [step] };
-  return { steps: [...approveSteps, step], batch: approveBatch(chainId, request.srcAddress, kind) };
+  if (approves.length === 0) return { steps: [step] };
+  return { steps: [...approves, step], batch: approveBatch(chainId, request.srcAddress, kind) };
 }
 
 /** An approve tx and the amount it must set. */
@@ -106,6 +99,19 @@ export interface ApproveTx {
   tx: EvmTx;
   amount: bigint;
 }
+
+/** The approves as steps, each saying what it lets `spender` take of the token. */
+export const approveSteps = (
+  approvals: ApproveTx[],
+  chainId: number,
+  { symbol, decimals, spender }: { symbol: string; decimals: number; spender: string },
+): EvmStep[] =>
+  approvals.map(({ kind, tx, amount }) => ({
+    kind,
+    chainId,
+    tx: toStepTx(tx, chainId),
+    approves: { token: tx.to, symbol, spender, amount: formatUnits(amount, decimals) },
+  }));
 
 /** An approval's txs in the order they're sent: any reset, to zero, then the approve of the input amount. */
 export function approveTxs(approval: Approval, inputAmount: bigint): ApproveTx[] {

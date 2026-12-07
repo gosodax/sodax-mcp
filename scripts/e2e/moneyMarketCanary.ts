@@ -120,22 +120,25 @@ const refusal = ({ status, error }: Failed) =>
 
 /**
  * The server builds what the key signs, so the shape is checked first: every step on Arbitrum with no ETH; a supply
- * or a repay an approve of exactly the amount to the asset manager (when the allowance is short) and then one call of
- * the asset manager; a withdraw or a borrow one call of the chain's connection. Names the first field that differs.
+ * or a repay an approve of exactly the amount to the asset manager (when the allowance is short, after a reset to 0
+ * when it isn't 0) and then one call of the asset manager; a withdraw or a borrow one call of the chain's connection.
+ * Names the first field that differs.
  */
 function stepMismatch(action: MmAction, steps: EvmStep[], amount: bigint): string | undefined {
   const sendsIn = action === "supply" || action === "repay";
   const kinds = steps.map(({ kind }) => kind).join(",");
-  if (kinds !== action && !(sendsIn && kinds === `approve,${action}`)) return `steps: ${kinds}`;
-  const approve = encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [ASSET_MANAGER, amount] });
+  const approves = sendsIn && (kinds === `approve,${action}` || kinds === `reset_approve,approve,${action}`);
+  if (kinds !== action && !approves) return `steps: ${kinds}`;
+  const approveOf = (value: bigint) =>
+    encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [ASSET_MANAGER, value] });
   for (const [i, { kind, chainId, tx }] of steps.entries()) {
     const checks: [string, boolean][] = [
       ["chainId", chainId === arbitrum.id],
       ["tx.value", BigInt(tx.value) === 0n],
-      kind === "approve"
+      kind === "approve" || kind === "reset_approve"
         ? ["tx.to", sameHex(tx.to, USDC.address)]
         : ["tx.to", sameHex(tx.to, sendsIn ? ASSET_MANAGER : CONNECTION)],
-      ["tx.data", kind !== "approve" || sameHex(tx.data, approve)],
+      ["tx.data", kind === action || sameHex(tx.data, approveOf(kind === "approve" ? amount : 0n))],
     ];
     const field = checks.find(([, ok]) => !ok)?.[0];
     if (field) return `step ${i + 1} (${kind}) ${field}`;
@@ -146,7 +149,7 @@ function stepMismatch(action: MmAction, steps: EvmStep[], amount: bigint): strin
 async function prepare(env: Env, action: MmAction, args: Record<string, unknown>) {
   const out = await callTool<Prepared>(env, `sodax_mm_${action}_prepare`, args);
   // This run agrees to nothing on its own: a health factor under the warn line stops it.
-  expect(out.confirm === undefined, `${action} prepare warns of a low health factor`);
+  expect(out.lowHealthFactor === undefined, `${action} prepare warns of a low health factor`);
   if (out.status !== "ready") return { refused: out };
   const next = out.nextAction;
   expect(next?.type === "wallet_send", `${action} prepare: a ready result without a wallet_send`);

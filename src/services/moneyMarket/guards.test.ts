@@ -332,6 +332,25 @@ describe("the health factor", () => {
     expect(health.details).not.toHaveProperty("maxAmount");
     expect(health.recovery).toEqual({ kind: "ask", fields: [expect.objectContaining({ name: "amount" })] });
   });
+
+  it("refuses a borrow the wallet's e-mode category doesn't lend, whatever the amount", async () => {
+    const eMode = {
+      categoryId: 1,
+      label: "ETH Staking",
+      ltvBps: 9000,
+      liquidationThresholdBps: 9300,
+      collateral: true,
+    };
+    const inCategory = summary({ eModeCategoryId: 1 });
+    const lent = reserve({ eModes: [{ ...eMode, borrowable: true }] });
+    expect(() => checkBorrowPower(inCategory, lent, SIDE, usdc(1))).not.toThrow();
+    for (const barred of [reserve({ eModes: [{ ...eMode, borrowable: false }] }), reserve()]) {
+      const refusal = await refusalOf(() => checkBorrowPower(inCategory, barred, SIDE, usdc(1)));
+      expect(refusal).toMatchObject({ code: "RESTRICTED_TOKEN", details: { reason: "borrowing_off" } });
+      expect(mostOut(inCategory, barred, "borrow")).toBe(0n);
+    }
+    expect(mostOut(inCategory, reserve(), "withdraw")).toBe(units(500));
+  });
 });
 
 describe("a read", () => {

@@ -9,13 +9,13 @@ import { HUB_CHAIN_KEY } from "@sodax/types";
 import { sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
-import { type Recipient, checkRecipient } from "../shared/destination.js";
+import { type Recipient, checkRecipient, readRecipient } from "../shared/destination.js";
 import { ActionError, SOURCE_WORDS } from "../shared/errors.js";
 import { hubWalletOf } from "../shared/intent/prepare.js";
 import { ask, pickOr } from "../shared/recovery.js";
 import { chainOptions, checkAddress, resolveChain, resolveExactly, toChain } from "../shared/resolver.js";
 import { EVM_BURN_ADDRESS, addressesNeeded } from "../shared/sides.js";
-import { approveBatch, approveTxs, approvesExactly, chainIdOf, toStepTx } from "../shared/sources/evm.js";
+import { approveBatch, approveSteps, approveTxs, chainIdOf, toStepTx } from "../shared/sources/evm.js";
 import { toNonEvmStep } from "../shared/sources/nonEvm.js";
 import type { Batch, EvmStep, NonEvmStep, Source, Step } from "../shared/sources/types.js";
 import type { CatalogToken } from "../shared/tokens.js";
@@ -23,9 +23,9 @@ import { formatUnits, parseUnits } from "../shared/units.js";
 import {
   type MmDepositParams,
   approveCalldata,
+  bridgeAmounts,
   buildMmDeposit,
   buildNonEvmDeposit,
-  mmBorrowReceived,
   mmPayload,
   nearStorageTx,
   simulateMmDeposit,
@@ -51,7 +51,7 @@ import {
 } from "./guards.js";
 import { positionOf } from "./position.js";
 import { MM_KEEP_MS, SIGN_WINDOW_MS, mmRecords } from "./records.js";
-import { reserveFor } from "./reserves.js";
+import { payoutRoom, reserveFor, tokensOf, vaultOf } from "./reserves.js";
 import { mmSourceFor, payoutChains } from "./sources.js";
 import type {
   MmAction,
@@ -88,10 +88,15 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
   const { source, address } = senderOf(action, chain, input.address);
   const asked = askedAmount(input.amount, token, action === "repay");
   await mmRecords.checkRoom();
+  // A repay's debt is read before anything is asked of the chain: "max" is that debt. Read beside the reserve, and
+  // awaited after it: a refusal of the reserve stands.
+  const owner =
+    action === "repay"
+      ? positionOf(chain.key, address).then(({ summary }) => ({ position: summary, hubWallet: summary.hubWallet }))
+      : hubWalletOf(chain.key, address).then(hubWallet => ({ position: undefined, hubWallet }));
+  owner.catch(() => {});
   const reserve = await reserveOf(side);
-  // A repay's debt is read before anything is asked of the chain: "max" is that debt.
-  const position = action === "repay" ? (await positionOf(chain.key, address)).summary : undefined;
-  const hubWallet = position?.hubWallet ?? (await hubWalletOf(chain.key, address));
+  const { position, hubWallet } = await owner;
   const debt = position && positionAmount(position, reserve, side, "borrowed");
   const amount = asked ?? debt ?? 0n;
   const max = asked === undefined;
@@ -101,13 +106,14 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
   // handled.
   const balance = checkBalance(side, address, amount);
   balance.catch(() => {});
-  await checkSupplyRoom(side, amount);
+  await checkSupplyRoom(side, amount, action);
   if (debt !== undefined) checkWithin("repay", side, amount, debt);
   await balance;
   // A repay's health factor is only shown: where the pool gives no price to work it out, it is left out.
-  const priced = reserve.priceUsd !== null && reserve.priceUsd > 0;
   const healthFactor =
-    position && priced ? checkHealthFactor(position, reserve, side, { action: "repay", amount }) : undefined;
+    position && reserve.priceUsd !== null
+      ? checkHealthFactor(position, reserve, side, { action: "repay", amount })
+      : undefined;
 
   const payload = mmPayload(action, { srcChainKey: chain.key, token: token.address, amount, hubWallet });
   if (!payload) throw notBuilt(action, chain);
@@ -166,15 +172,22 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
   const toAddress = recipientOf(input, { chain, source, address }, side.chain, toType);
   const asked = askedAmount(input.amount, token, action === "withdraw");
   await mmRecords.checkRoom();
+  // Read together, and awaited in the guards' order: an earlier refusal stands.
+  const position = positionOf(chain.key, address);
+  const payout = reading(side.chain, () => payoutRoom(side.chain.key, token.address));
+  for (const read of [position, payout]) read.catch(() => {});
   const reserve = await reserveOf(side);
-  const { summary } = await positionOf(chain.key, address);
+  const { summary } = await position;
   const { hubWallet } = summary;
   const supplied = action === "withdraw" ? positionAmount(summary, reserve, side, "supplied") : undefined;
   const amount = asked ?? supplied ?? 0n;
   const max = asked === undefined;
+  const dstToken = { chainKey: side.chain.key, address: token.address };
+  // What the recipient gets: a borrow pays the partner fee out of the amount, as the SDK takes a bridge's.
+  const received = partnerFee ? bridgeAmounts(amount, dstToken, dstToken, partnerFee).delivered : amount;
 
   checkReserve(reserve, action, amount, side);
-  const room = await checkPayout(side, amount);
+  const room = await checkPayout(side, received, payout);
   if (supplied !== undefined) checkWithin("withdraw", side, amount, supplied);
   else checkBorrowPower(summary, reserve, side, amount);
   const healthFactor = checkHealthFactor(summary, reserve, side, { action, amount });
@@ -186,16 +199,21 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
       chainName: side.chain.name,
       token,
       address: toAddress,
-      amount,
+      amount: received,
     },
     source,
     address,
   );
 
-  const out = { hubWallet, dstChainKey: side.chain.key, dstAddress: toAddress, token: token.address, amount };
-  const payload = mmPayload(action, { ...out, ...(partnerFee && { partnerFee }) });
+  const payload = mmPayload(action, {
+    hubWallet,
+    dstChainKey: dstToken.chainKey,
+    dstAddress: toAddress,
+    token: token.address,
+    amount,
+    partnerFee,
+  });
   if (!payload) throw notBuilt(action, chain);
-  const received = partnerFee ? mmBorrowReceived(side.chain.key, token.address, amount, partnerFee) : amount;
   const [ran] = await Promise.all([
     reading(HUB, () => simulateMmMessage({ srcChainKey: chain.key, srcAddress: address, hubWallet, payload })),
     probed(source),
@@ -230,7 +248,7 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
       ...(max && { max }),
       ...(room.rateLimitUnchecked && { payoutUnchecked: "rate_limit" as const }),
       healthFactor,
-      ...(low && { confirm: { reason: "low_health_factor" as const, below: HEALTH_FACTOR_WARN, healthFactor } }),
+      ...(low && { lowHealthFactor: true as const }),
       steps: register ? [register, step] : [step],
     },
   );
@@ -241,13 +259,11 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
  * before the message where the user's wallet is a NEAR one, which can send it; from any other family it is refused.
  */
 async function registerStep(recipient: Recipient, source: Source, sender: string): Promise<NonEvmStep | undefined> {
-  try {
+  if (recipient.chainType !== "NEAR" || source.adapter.family !== "NEAR") {
     await checkRecipient(recipient);
     return undefined;
-  } catch (error) {
-    const near = recipient.chainType === "NEAR" && source.adapter.family === "NEAR";
-    if (!near || !(error instanceof ActionError) || error.code !== "DESTINATION_NOT_READY") throw error;
   }
+  if ((await readRecipient(recipient)) !== "not_ready") return undefined;
   const tx = await reading(source.chain, () => nearStorageTx(recipient.token.address, recipient.address, sender));
   return toNonEvmStep("register", "NEAR", source.chain.key, tx);
 }
@@ -298,8 +314,10 @@ function recipientOf(
 
 /** A payout goes only to a spoke a source is pinned for, where the vault's share can be read: the refusal names those. */
 function checkPayoutChain(action: MmOutAction, { chain, token }: ChainSide, field: string): void {
-  const payouts = payoutChains();
-  if (payouts.includes(chain.key)) return;
+  if (payoutChains().includes(chain.key)) return;
+  // Only where the reserve has a token: one picked elsewhere wouldn't resolve.
+  const vault = vaultOf(chain.key, token.address);
+  const payouts = payoutChains().filter(key => !vault || tokensOf(vault, key).length > 0);
   const names = payouts.map(key => toChain(key).name).join(", ");
   throw new ActionError("UNSUPPORTED_CHAIN", `A ${action} can't be paid out to ${chain.name} here yet.`, {
     explain: `${token.symbol} from a ${action} can be paid out to one of ${names}, where the money market lists it.`,
@@ -352,7 +370,6 @@ async function depositSteps(
   if (!tx || !same(tx.to, spender) || (token.isNative ? tx.value === 0n : tx.value !== 0n)) {
     throw notBuilt(kind, source.chain);
   }
-  const approval = { from, token: token.address, spender };
   const approveOf = (value: bigint) => ({
     from,
     to: token.address,
@@ -365,22 +382,9 @@ async function depositSteps(
     allowance >= amount
       ? []
       : approveTxs({ tx: approveOf(amount), ...(allowance > 0n && { resetTx: approveOf(0n) }) }, amount);
-  if (!approvals.every(step => approvesExactly(step, approval))) throw notBuilt(kind, source.chain);
   const chainId = chainIdOf(source);
   const steps: EvmStep[] = [
-    ...approvals.map(
-      ({ kind: approve, tx: approveTx, amount: approved }): EvmStep => ({
-        kind: approve,
-        chainId,
-        tx: toStepTx(approveTx, chainId),
-        approves: {
-          token: token.address,
-          symbol: token.symbol,
-          spender,
-          amount: formatUnits(approved, token.decimals),
-        },
-      }),
-    ),
+    ...approveSteps(approvals, chainId, { symbol: token.symbol, decimals: token.decimals, spender }),
     { kind, chainId, tx: toStepTx({ from, to: tx.to, value: tx.value.toString(), data: tx.data }, chainId) },
   ];
   return { steps, ...(approvals.length > 0 && { batch: approveBatch(chainId, from, kind) }) };
@@ -435,18 +439,9 @@ async function ready(
     payload: string;
     reserve: MmReserve;
   },
-  shown: Pick<
+  shown: Omit<
     MmQuote,
-    | "chain"
-    | "send"
-    | "receive"
-    | "toAddress"
-    | "max"
-    | "payoutUnchecked"
-    | "healthFactor"
-    | "confirm"
-    | "steps"
-    | "batch"
+    "status" | "action" | "actionId" | "expiresAt" | "expiresInSec" | "address" | "hubWallet" | "reserve"
   >,
 ): Promise<MmQuote> {
   const { amount, payload, reserve, ...record } = built;

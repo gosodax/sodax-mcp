@@ -23,11 +23,11 @@ import type { MmInAction, MmOutAction } from "./moneyMarket/types.js";
 import {
   type MmInParams,
   type MmOutParams,
+  bridgeAmounts,
   buildMmDeposit,
   clearReservesSnapshot,
   encodeRecipient,
   initSodax,
-  mmBorrowReceived,
   mmPayload,
   mmReserves,
   mmUserSummary,
@@ -668,8 +668,9 @@ describe("mmPayload", () => {
       "10000000000000000",
     ]);
     expect(calls[3].args).toEqual([USDC.hubAsset, USER.toLowerCase(), "990000", "0x"]);
-    expect(mmBorrowReceived(ARBITRUM, USDC.address, 1_000_000n, partnerFee)).toBe(990_000n);
-    expect(mmBorrowReceived(ARBITRUM, USDC.address, 1_000_000n)).toBe(1_000_000n);
+    // What prepare says is received: the bridge's maths give the payout the call list makes.
+    const paidOut = { chainKey: ARBITRUM, address: USDC.address };
+    expect(bridgeAmounts(1_000_000n, paidOut, paidOut, partnerFee).delivered).toBe(990_000n);
     // A withdraw takes no fee, whatever it is given.
     expect(mmPayload("withdraw", params)).toBe(mmPayload("withdraw", outParams(cases[4])));
   });

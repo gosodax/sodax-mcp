@@ -165,10 +165,5 @@ export interface SourceAdapter {
    * (`callsPinned`, against `expected`, the Bridge API's own build's target), then readied (`finish`). `kind` names a
    * deposit that isn't a bridge's: a money market supply or repay.
    */
-  depositStep?<K extends DepositKind = "bridge">(
-    source: Source,
-    raw: unknown,
-    expected?: unknown,
-    kind?: K,
-  ): NonEvmStep & { kind: K };
+  depositStep?(source: Source, raw: unknown, expected?: unknown, kind?: DepositKind): NonEvmStep;
 }

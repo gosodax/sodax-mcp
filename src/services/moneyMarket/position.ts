@@ -54,6 +54,16 @@ function figuresOf(reserve: MmReserve, eModeCategoryId: number): { threshold: nu
     : { threshold: reserve.liquidationThresholdBps / 10_000, collateral: reserve.collateral };
 }
 
+/**
+ * The e-mode category a wallet in one borrows `reserve` under, or `undefined` where it is in none or the category lets
+ * it borrow the reserve. The pool refuses any other borrow while the wallet is in the category.
+ */
+export function eModeBarring(reserve: MmReserve, eModeCategoryId: number): { label: string } | undefined {
+  if (eModeCategoryId === 0) return undefined;
+  const eMode = reserve.eModes.find(mode => mode.categoryId === eModeCategoryId);
+  return eMode?.borrowable ? undefined : { label: eMode?.label ?? `category ${eModeCategoryId}` };
+}
+
 /** What the health factor is made of: collateral at its liquidation threshold, over debt, both in USD. */
 interface Parts {
   weighted: number;
@@ -84,7 +94,7 @@ const tokensOf = (amount: bigint, decimals: number) => Number(formatUnits(amount
 
 /** A price the maths need and the pool doesn't give: the answer would be a guess. */
 function priced(reserve: MmReserve): number {
-  if (reserve.priceUsd !== null && reserve.priceUsd > 0) return reserve.priceUsd;
+  if (reserve.priceUsd !== null) return reserve.priceUsd;
   throw new ActionError(
     "UPSTREAM_UNAVAILABLE",
     `The lending pool gives no price for ${reserve.symbol} right now, so the health factor can't be worked out.`,
@@ -129,7 +139,8 @@ export function toBase(tokens: number, decimals: number): bigint | null {
 /**
  * The largest withdraw or borrow of a reserve that leaves the health factor at `floor` or above, in the reserve's
  * vault token base units: 0 when none does. Bounded by what is supplied (a withdraw) only: the pool's liquidity and
- * the chain's share are other guards'. `null` where the maths give no finite amount (`toBase`).
+ * the chain's share are other guards'. `null` where the maths need a price the pool doesn't give, or give no finite
+ * amount (`toBase`).
  */
 export function largestSafe(
   summary: MmUserSummary,
@@ -140,16 +151,17 @@ export function largestSafe(
   const { weighted, debt } = partsOf(summary);
   const { row, threshold } = reserveIn(summary, reserve);
   const supplied = row?.supplied ?? 0n;
+  if (action === "withdraw" && (threshold === 0 || debt <= NO_DEBT_USD)) return supplied;
+  const price = reserve.priceUsd;
+  if (price === null) return null;
   let amount: bigint;
   if (action === "borrow") {
-    const most = toBase((weighted / floor - debt) / priced(reserve), reserve.decimals);
+    const most = toBase((weighted / floor - debt) / price, reserve.decimals);
     if (most === null) return null;
     amount = most;
-  } else if (threshold === 0 || debt <= NO_DEBT_USD) {
-    return supplied;
   } else {
     // More than is supplied, however much more, is bounded by what is supplied.
-    const most = toBase((weighted - floor * debt) / threshold / priced(reserve), reserve.decimals);
+    const most = toBase((weighted - floor * debt) / threshold / price, reserve.decimals);
     amount = most === null || most >= supplied ? supplied : most;
   }
   // Float maths can land a hair under the floor: step down, by the last digit worked out, until the answer passes

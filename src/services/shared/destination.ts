@@ -33,17 +33,21 @@ const NOT_READY = {
   }),
 };
 
-export async function checkRecipient(recipient: Recipient): Promise<RecipientCheck> {
+/** Whether the recipient can hold the token now, as a value; a read that fails is `UPSTREAM_UNAVAILABLE`. */
+export async function readRecipient(recipient: Recipient): Promise<RecipientCheck | "not_ready"> {
   const { chainType, chainName, token, address, amount } = recipient;
   if (chainType !== "NEAR" && chainType !== "STELLAR") return "not_needed";
-  let ready: boolean;
   try {
-    ready = await recipientReady(chainType, token.address, address, amount);
+    return (await recipientReady(chainType, token.address, address, amount)) ? "ok" : "not_ready";
   } catch {
     logger.warn({ "dst_chain.key": recipient.chainKey }, "Couldn't check the recipient");
     throw new ActionError("UPSTREAM_UNAVAILABLE", `Couldn't check the recipient on ${chainName}.`);
   }
-  if (ready) return "ok";
-  const { message, explain } = NOT_READY[chainType](token.symbol);
+}
+
+export async function checkRecipient(recipient: Recipient): Promise<RecipientCheck> {
+  const check = await readRecipient(recipient);
+  if (check !== "not_ready") return check;
+  const { message, explain } = NOT_READY[recipient.chainType as keyof typeof NOT_READY](recipient.token.symbol);
   throw new ActionError("DESTINATION_NOT_READY", message, { explain });
 }

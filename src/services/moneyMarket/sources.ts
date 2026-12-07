@@ -40,13 +40,22 @@ function chainsWhere(on: (source: SourceChain) => boolean): ChainInfo[] {
     .map(toChain);
 }
 
+/**
+ * Only a supply may move to another chain: a withdraw, a borrow or a repay acts on the position of the chain it is
+ * signed on, and the same address has another position on each other chain.
+ */
 function unsupported(chain: ChainInfo, action: MmAction): ActionError {
   const sources = chainsWhere(source => startsHere(source, action));
   const names = sources.map(({ name }) => name).join(", ");
+  const supply = action === "supply";
   return new ActionError("UNSUPPORTED_SOURCE", `A ${action} can't start from ${chain.name} here yet.`, {
-    ...(names && { explain: `A ${action} can start only from ${names}.` }),
+    ...(names && {
+      explain: supply
+        ? `A supply can start only from ${names}.`
+        : `A ${action} acts on the position of the chain it is signed on, and these tools can't sign one on ${chain.name} yet.`,
+    }),
     details: { field: "chain", ...(sources.length > 0 && { sourceChains: sources }) },
-    recovery: pickOr("chain", chainOptions(sources, "chain")),
+    ...(supply && { recovery: pickOr("chain", chainOptions(sources, "chain")) }),
   });
 }
 

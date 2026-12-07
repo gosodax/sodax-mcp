@@ -15,7 +15,7 @@ import type { ChainInfo } from "../sodaxApi.js";
 import { TtlCache } from "../ttlCache.js";
 import { getMoneyMarketCatalog } from "./catalog.js";
 import { payoutChains, rateLimitReadable } from "./sources.js";
-import type { MmReserve, RateLimit, VaultShare } from "./types.js";
+import type { MmAction, MmReserve, RateLimit, VaultShare } from "./types.js";
 
 /** Which reserves a listing keeps. `action`: only those open for it now. */
 export interface MarketFilter {
@@ -125,6 +125,12 @@ export function tokensOf(vault: string, chainKey?: string): CatalogToken[] {
     .map(entry => entry.token);
 }
 
+/** The vault a chain's token maps to, where the money market lists it. */
+export function vaultOf(chainKey: string, address: string): string | undefined {
+  const token = findToken(getMoneyMarketCatalog(), chainKey, address);
+  return token && listedTokens().find(entry => entry.token === token)?.vault;
+}
+
 function listedToken(chainKey: string, address: string): Listed {
   const token = findToken(getMoneyMarketCatalog(), chainKey, address);
   const found = token && listedTokens().find(entry => entry.token === token);
@@ -166,15 +172,31 @@ function payoutOf(shares: VaultShare[], token: CatalogToken, rateLimit: RateLimi
   };
 }
 
-/** Open for a new supply or borrow now. A reserve no token maps to is never: nothing here acts on it. */
+/** What a withdraw or a borrow of the reserve draws on, in its vault token base units. */
+export const liquidityFor = (reserve: MmReserve, action: MmAction) =>
+  action === "withdraw" ? (reserve.withdrawable ?? reserve.availableLiquidity) : reserve.availableLiquidity;
+
+/**
+ * How much `action` can still move through the reserve by its state, cap and liquidity, in its vault token base
+ * units: 0 where its state shuts the action, `null` where nothing bounds it. A frozen reserve still takes a withdraw
+ * or a repay.
+ */
+export function reserveRoom(reserve: MmReserve, action: MmAction): bigint | null {
+  if (!reserve.active || reserve.paused) return 0n;
+  if ((action === "supply" || action === "borrow") && reserve.frozen) return 0n;
+  const left = (cap: bigint | null, used: bigint) => (cap === null ? null : cap > used ? cap - used : 0n);
+  if (action === "supply") return left(reserve.supplyCap, reserve.totalSupplied);
+  if (action === "withdraw") return liquidityFor(reserve, action);
+  if (action === "repay") return null;
+  if (!reserve.borrowingEnabled) return 0n;
+  const cap = left(reserve.borrowCap, reserve.totalBorrowed);
+  return cap !== null && cap < reserve.availableLiquidity ? cap : reserve.availableLiquidity;
+}
+
+/** Open for a new supply or borrow now. */
 function openFor(reserve: MmReserve, action: "supply" | "borrow"): boolean {
-  if (!reserve.active || reserve.frozen || reserve.paused) return false;
-  if (action === "supply") return reserve.supplyCap === null || reserve.totalSupplied < reserve.supplyCap;
-  return (
-    reserve.borrowingEnabled &&
-    reserve.availableLiquidity > 0n &&
-    (reserve.borrowCap === null || reserve.totalBorrowed < reserve.borrowCap)
-  );
+  const room = reserveRoom(reserve, action);
+  return room === null || room > 0n;
 }
 
 const names = (token: CatalogToken, query: string) =>

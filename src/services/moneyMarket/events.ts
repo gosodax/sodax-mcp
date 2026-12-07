@@ -23,14 +23,6 @@ export const POOL_EVENT_TOPICS: Record<MmAction, string> = {
 /** Which data word holds the amount: `Supply` and `Borrow` put the unindexed `user` before it. */
 const AMOUNT_WORD: Record<MmAction, number> = { supply: 1, borrow: 1, withdraw: 0, repay: 0 };
 
-/** The pool's event for an action, as far as its topics and its amount say. */
-export interface PoolEvent {
-  /** The pool reserve it names (topic 1): for bnUSD, the debt token's reserve, not the vault. */
-  reserve: string;
-  /** The event's amount, in that reserve's base units. */
-  amount: bigint;
-}
-
 const WORD = /^[0-9a-f]{64}$/i;
 
 /** An address as a topic holds it: left-padded to 32 bytes. `undefined` for anything that isn't 20 bytes of hex. */
@@ -40,23 +32,23 @@ function addressTopic(address: string): string | undefined {
 }
 
 /**
- * The pool's event for `action` naming `hubWallet` in a hub receipt, or `undefined` when it carries none: the hub ran
- * the packet and the pool did not do the action. The hub wallet is topic 2 of all four: whom a supply or a borrow is
- * on behalf of, and the `user` whose position a withdraw or a repay changes. Only the pool's own logs count.
+ * Whether a hub receipt carries the pool's event for `action` naming `hubWallet`: without it the hub ran the packet
+ * and the pool did not do the action. The hub wallet is topic 2 of all four: whom a supply or a borrow is on behalf
+ * of, and the `user` whose position a withdraw or a repay changes. Only the pool's own logs count.
  */
-export function poolEvent(receipt: EvmReceipt, action: MmAction, hubWallet: string): PoolEvent | undefined {
+export function hasPoolEvent(receipt: EvmReceipt, action: MmAction, hubWallet: string): boolean {
   const wallet = addressTopic(hubWallet);
-  if (!wallet || receipt.reverted) return undefined;
-  for (const { address, topics, data } of receipt.logs) {
+  if (!wallet || receipt.reverted) return false;
+  return receipt.logs.some(({ address, topics, data }) => {
     const [signature, reserve, named] = topics;
-    if (!signature || !reserve || !named) continue;
-    if (!sameHex(address, moneyMarketConfig.lendingPool) || !sameHex(signature, POOL_EVENT_TOPICS[action])) continue;
-    if (!sameHex(named, wallet)) continue;
+    if (!signature || !reserve || !named) return false;
     const start = 2 + AMOUNT_WORD[action] * 64;
-    const amount = data.slice(start, start + 64);
-    // An event of that signature whose data isn't laid out as Aave's is not the pool's own.
-    if (!WORD.test(amount)) continue;
-    return { reserve: `0x${reserve.slice(-40)}`, amount: BigInt(`0x${amount}`) };
-  }
-  return undefined;
+    return (
+      sameHex(address, moneyMarketConfig.lendingPool) &&
+      sameHex(signature, POOL_EVENT_TOPICS[action]) &&
+      sameHex(named, wallet) &&
+      // An event of that signature whose data isn't laid out as Aave's is not the pool's own.
+      WORD.test(data.slice(start, start + 64))
+    );
+  });
 }

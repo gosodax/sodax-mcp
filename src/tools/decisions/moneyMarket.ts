@@ -121,18 +121,21 @@ function showText(quote: MmQuote): string {
  * withdraw or a borrow that lowers the health factor to under the warn line says so before the wallet opens.
  */
 export function prepareDecision(quote: MmQuote): Decision {
-  const { action, chain, send, receive, confirm } = quote;
+  const { action, chain, send, receive, lowHealthFactor } = quote;
   const [first] = quote.steps;
   const allowance = approveOf(quote);
   const ownAddress = paysOwnAddressElsewhere(quote);
   const steps = quote.steps.length > 1 ? "the steps in order, each mined before the next" : `the ${action} step`;
-  const registers = first.kind === "register" && receive;
+  const register =
+    first.kind === "register" && receive
+      ? ` The first registers the recipient's storage for ${receive.symbol} on NEAR: a one-time deposit, params.deposit in yoctoNEAR.`
+      : "";
   const sendSteps =
     "chainType" in first
-      ? `Once they confirm, have their ${chain.name} wallet send ${registers ? `the steps in order, each landed before the next: first one that registers the recipient's storage for ${receive.symbol} on NEAR (a one-time deposit, params.deposit in yoctoNEAR), then the ${action} step. Each is` : `the ${action} step:`} ${SIGN_NON_EVM_TX[first.chainType]}.`
+      ? `Once they confirm, have their ${chain.name} wallet send ${steps}${quote.steps.length > 1 ? ". Each is" : ":"} ${SIGN_NON_EVM_TX[first.chainType]}.${register}`
       : `Once they confirm, have their wallet on ${chain.name} (chain id ${first.chainId}) send ${steps}${quote.batch ? SEND_BATCH : ""}.`;
-  const low = confirm
-    ? ` That is under ${confirm.below}, where liquidation gets closer as prices move: make sure the user wants it before their wallet opens; a smaller amount leaves it higher.`
+  const low = lowHealthFactor
+    ? ` That is under ${HEALTH_FACTOR_WARN}, where liquidation gets closer as prices move: make sure the user wants it before their wallet opens; a smaller amount leaves it higher.`
     : "";
   const nextStep = [
     `${showText(quote)}${low}`,
@@ -157,7 +160,7 @@ export function prepareDecision(quote: MmQuote): Decision {
     ...(quote.partnerFee && receive && { partnerFee: { amount: quote.partnerFee.amount, symbol: receive.symbol } }),
     ...(allowance && { approve: { spender: allowance.spender, amount: allowance.amount, symbol: allowance.symbol } }),
     warnings: [
-      ...(confirm ? (["low_health_factor"] as const) : []),
+      ...(lowHealthFactor ? (["low_health_factor"] as const) : []),
       ...(ownAddress ? (["own_address_other_chain"] as const) : []),
       ...(quote.max ? (["max_as_read"] as const) : []),
     ],
