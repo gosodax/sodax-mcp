@@ -261,7 +261,7 @@ The swap tools never sign or move funds. They also:
 - refuse inputs that look like a private key, seed phrase or API key, and say so without echoing them;
 - rebuild every swap, bridge, approve and cancel with the pinned SDK and refuse one that differs, before anyone signs;
 - submit a sent transaction only with the data kept when it was prepared, and only for the API key that prepared it;
-- never tell the user to send a swap or a bridge a second time once one was sent, and take one cancel per swap;
+- never tell the user to send a swap or a bridge a second time once one was sent, unless its own transaction failed on chain and moved nothing, and take one cancel per swap;
 - reject slippage and deadlines outside their bounds instead of clamping them;
 - warn, never block, when a quote is worth more than `SODAX_SWAP_USD_WARN` USD;
 - refuse a quote whose output is worth under 90% of the amount sent (net of any partner fee) at the oracle's prices,
@@ -366,11 +366,12 @@ don't swap.
 
 A deposit swaps a token into a vault's shares, which the user's hub wallet (their SODAX account on Sonic) holds, not
 their wallet; a withdraw swaps them back out to a token on any chain. Both are intents on the leverage-yield API
-(`/v1/leverage-yield`), tracked and cancelled as a swap is. Deposits and withdraws start from EVM chains and Sonic.
+(`/v1/leverage-yield`), tracked as a swap is; a deposit is cancelled as a swap is. Deposits and withdraws start from
+EVM chains and Sonic.
 
 | Tool | Description |
 |------|-------------|
-| `sodax_leverage_vaults` | Each vault's asset, net yield a year (supply less borrow, which can be negative) and its parts, its leverage, and what it holds in all |
+| `sodax_leverage_vaults` | Each vault's asset, net yield a year (`netAprPercent`: the effective net APR of the leveraged position, staking yield included, less what it pays to borrow; it can be negative) and its parts, its leverage, and what it holds in all |
 | `sodax_leverage_position` | The shares an address holds in each vault through each chain it could have deposited from, what they redeem for now and their USD value |
 | `sodax_leverage_quote` | Price a deposit (in the token sent) or a withdraw (in shares, the vault's asset, USD, or `"max"`); builds and holds nothing |
 | `sodax_leverage_deposit_prepare` | Prepare a deposit: approve if needed and the deposit, the intent checked field by field against the quote, and its quoteId |
@@ -379,7 +380,7 @@ their wallet; a withdraw swaps them back out to a token on any chain. Both are i
 | `sodax_leverage_cancel` | Cancel a submitted deposit that hasn't been filled: the cancel message to sign, then the swap service's status of it. One cancel per deposit. A withdraw's cancel isn't served yet: an unfilled withdraw is refunded to the hub wallet after its deadline |
 
 `sodax_get_balance` and `sodax_resolve_token` serve the leverage tools as they do the swap tools: a deposit takes any
-token a swap does.
+token a swap does on the chains it starts from.
 
 ### Money market (need an API key; off unless `SODAX_MONEY_MARKET_TOOLS_ENABLED=true`)
 
@@ -580,7 +581,7 @@ Coolify injects these directly into the process environment.
 | `API_AUTH_POLL_INTERVAL_MS` | `15000` | How often the keyset is polled; also how long a revoked key keeps working while polls succeed. |
 | `API_AUTH_POLL_TIMEOUT_MS` | `5000` | The timeout of one keyset poll. |
 | `SODAX_SWAP_USD_WARN` | `10000` | A quote worth more than this many USD (solver oracle price) tells the agent to confirm the amount with the user. It never blocks. A positive number; anything else stops the server at startup. |
-| `RPC_CONFIG` | SDK defaults | The RPCs the swap tools read chains through (track, cancel, balances, the quote's NEAR storage and Stellar trustline checks, and the swap tx it builds on a non-EVM chain), in the SODAX backend's format, so the backend's value works as is: a JSON object keyed by chain key, in the SDK's field names (in a `.env` file, wrap it in single quotes): `{"sonic":{"rpcUrl":"https://…"},"0x89.polygon":{"rpcUrl":"https://…"},"sui":{"grpc_url":"https://…"},"stellar":{"horizonRpcUrl":"https://…","sorobanRpcUrl":"https://…"}}`. A chain or field it leaves out keeps the SDK's public default. Sonic's entry also carries the hub reads; Bitcoin's is an Esplora-style API such as mempool.space, not a node; Injective's is taken but has no effect (the SDK uses fixed endpoints). Public nodes keep only recent txs, so a swap from a non-EVM chain tracked late may read as not found; an archival endpoint avoids that. Set Polygon, Ethereum and Hedera in production: their public defaults are unreliable. URLs are `https://` only. The server never stops over this value: it skips what it can't apply (an unknown chain or field, a URL that isn't `https://`) with one warning naming it, never its value. The old `SODAX_RPC_URL_*` variables are no longer read, and a warning names any still set. Tools never take an RPC URL as input. |
+| `RPC_CONFIG` | SDK defaults | The RPCs the swap tools read chains through (track, cancel, balances, the quote's NEAR storage and Stellar trustline checks, and the swap tx it builds on a non-EVM chain), in the SODAX backend's format, so the backend's value works as is: a JSON object keyed by chain key, in the SDK's field names (in a `.env` file, wrap it in single quotes): `{"sonic":{"rpcUrl":"https://…"},"0x89.polygon":{"rpcUrl":"https://…"},"sui":{"grpc_url":"https://…"},"stellar":{"horizonRpcUrl":"https://…","sorobanRpcUrl":"https://…"}}`. A chain or field it leaves out keeps the SDK's public default. Sonic's entry also carries the hub reads; Bitcoin's is an Esplora-style API such as mempool.space, not a node; Injective's is taken but has no effect (the SDK uses fixed endpoints). A non-EVM transaction isn't read back on its chain when tracked: only the swap or bridge service checks it. Set Polygon, Ethereum and Hedera in production: their public defaults are unreliable. URLs are `https://` only. The server never stops over this value: it skips what it can't apply (an unknown chain or field, a URL that isn't `https://`) with one warning naming it, never its value. The old `SODAX_RPC_URL_*` variables are no longer read, and a warning names any still set. Tools never take an RPC URL as input. |
 | `REDIS_URL` | - | Keeps the records of prepared swaps and bridges in Redis, so a restart or a deploy keeps them (see [Operating the swap tools](#operating-the-swap-tools)): `redis://[user:password@]host:port[/db]`, or `rediss://` for TLS. Unset, they're kept in memory. Read only while the swap or bridge tools are on. Anything but a `redis://` or `rediss://` URL stops the server at startup. Secret: it holds the Redis password, and the server never logs it. |
 | `SODAX_PARTNER_FEE_ADDRESS`, `SODAX_PARTNER_FEE_BPS` | - | stdio only: the partner fee on swaps and bridges (see [Partner fee](#partner-fee)). Ignored over HTTP. |
 | `NODE_ENV` | - | Set to `production` for deployment |

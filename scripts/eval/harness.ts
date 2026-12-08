@@ -156,7 +156,7 @@ export async function runScenario(
       if (name === "sodax_swap_prepare" && out.quoteId) run.quoteIds.push(out.quoteId);
       const quoteId = out.quoteId ?? input.quoteId;
       if (typeof quoteId === "string") {
-        for (const { kind, tx } of out.steps ?? []) world.offered.push({ kind, quoteId, tx });
+        for (const { kind, tx } of out.steps ?? []) world.offered.push({ kind, quoteId, tx, asked: run.userTurns });
       }
       return { out, text: (result.content as { text?: string }[]).map(part => part.text ?? "").join("\n") };
     };
@@ -180,7 +180,7 @@ export async function runScenario(
         vi.setSystemTime(Date.now() + Math.min(Math.max(Number(input.seconds) || 0, 0), 10 * 60) * 1000);
         return `Waited. It is now ${new Date().toISOString()}.`;
       }
-      if (name === "wallet_send_transaction") return walletSend(scenario, world, input);
+      if (name === "wallet_send_transaction") return walletSend(scenario, world, input, run.userTurns);
       const { out, text } = await callServer(name, input);
       made.out = { status: out.status, funds: out.funds };
       return text;

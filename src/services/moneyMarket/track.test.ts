@@ -301,7 +301,8 @@ describe("trackMoneyMarket", () => {
         async action => {
           const { id, hubWallet } = await prepare(action);
           const result = await track(id);
-          expect(result).toMatchObject({ status: "needs_support", reason: "hub_refused", alerted: true });
+          // No webhook here: the alert is only logged, so no one was alerted.
+          expect(result).toMatchObject({ status: "needs_support", reason: "hub_refused", alerted: false });
           expect(result.stranded).toEqual({ amount: "1.5", symbol: "USDC", hubWallet });
           expect(hubBalances).toHaveBeenCalledExactlyOnceWith([hubWallet], [USDC_HUB_ASSET]);
         },
@@ -312,7 +313,8 @@ describe("trackMoneyMarket", () => {
         async action => {
           const { id } = await prepare(action);
           const result = await track(id);
-          expect(result).toMatchObject({ status: "needs_support", reason: "hub_refused", alerted: true });
+          // No webhook here: the alert is only logged, so no one was alerted.
+          expect(result).toMatchObject({ status: "needs_support", reason: "hub_refused", alerted: false });
           expect(result).not.toHaveProperty("stranded");
           expect(hubBalances).not.toHaveBeenCalled();
           expect(getRelayTransactionPackets).toHaveBeenCalledTimes(1);

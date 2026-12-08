@@ -10,7 +10,7 @@ import { z } from "zod";
 import { HttpError, fetchJson, fetchJsonOrNull, routeOf } from "../../http.js";
 import { logger, redact } from "../../logger.js";
 import type { PartnerFee } from "../../partnerFee.js";
-import { ActionError, type ActionErrorCode } from "../errors.js";
+import { ActionError, type ActionErrorCode, NOUN, type Product } from "../errors.js";
 import { withoutIds } from "../evmTx.js";
 import { type Recovery, ask } from "../recovery.js";
 import type { IntentOperation } from "./records.js";
@@ -23,8 +23,8 @@ const MAX_CLOCK_SKEW_SEC = 300;
 // However the clocks differ, the user needs at least this long to sign and send.
 const MIN_TIME_TO_SEND_SEC = 120;
 
-/** A deadline `offsetSeconds` from now on the hub clock (unix seconds). */
-export async function getDeadline(base: string, offsetSeconds: number): Promise<string> {
+/** A deadline `offsetSeconds` from now on the hub clock (unix seconds), refused in `product`'s words. */
+export async function getDeadline(base: string, offsetSeconds: number, product: Product = "swap"): Promise<string> {
   const { deadline } = await call(
     base,
     z.object({ deadline: z.string().regex(UINT) }),
@@ -35,7 +35,7 @@ export async function getDeadline(base: string, offsetSeconds: number): Promise<
     throw new ActionError("UPSTREAM_UNAVAILABLE", "The swap service returned an unusable deadline.");
   }
   if (!leavesTimeToSend(deadline)) {
-    throw new ActionError("DEADLINE_TOO_SHORT", "That deadline leaves too little time to send the swap.");
+    throw new ActionError("DEADLINE_TOO_SHORT", `That deadline leaves too little time to send the ${NOUN[product]}.`);
   }
   return deadline;
 }
@@ -81,7 +81,8 @@ export async function quoteCall(
 
 /**
  * A build-family call (the intent, its allowance, its approve). One that can't build from this wallet points at the
- * read of its balance (`balance`: the source chain, the sender, the token sent); any other refusal is `askingAgain`'s.
+ * read of its balance (`balance`: the source chain, the sender, the token sent), named as `product` calls what it
+ * builds; any other refusal is `askingAgain`'s.
  */
 export async function buildCall<T>(
   base: string,
@@ -89,13 +90,14 @@ export async function buildCall<T>(
   path: string,
   body: Record<string, unknown>,
   balance: { chain: string; address: string; token: string },
+  product: Product = "swap",
 ): Promise<T> {
   try {
     return await call(base, schema, path, body);
   } catch (error) {
     if (!(error instanceof ActionError) || error.details?.reason !== "wallet_cannot_build") throw askingAgain(error);
-    const { code, message, explain, details, retryable } = error;
-    throw new ActionError(code, message, {
+    const { code, explain, details, retryable } = error;
+    throw new ActionError(code, cannotBuild(product), {
       explain,
       details,
       retryable,
@@ -224,6 +226,8 @@ interface Refusal {
   reason?: "no_route" | "no_liquidity" | "amount_too_large" | "wallet_cannot_build";
 }
 
+const cannotBuild = (product: Product) => `The swap service couldn't build this ${NOUN[product]} from that wallet.`;
+
 /** A refusal a smaller amount or another token may get past. */
 const tryOther = (message: string, reason: NonNullable<Refusal["reason"]>): Refusal => ({
   code: "SWAP_REJECTED",
@@ -251,7 +255,7 @@ const REFUSALS = new Map<number | string, Refusal>([
     "INTENT_CREATION_FAILED",
     {
       code: "SWAP_REJECTED",
-      message: "The swap service couldn't build this swap from that wallet.",
+      message: cannotBuild("swap"),
       reason: "wallet_cannot_build",
       explain: "The wallet must hold the amount plus fees on the source chain.",
     },

@@ -217,6 +217,19 @@ describe("registerActionTool", () => {
     }
   });
 
+  it("still ends a call that comes back after the longest wait a failure may name", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const busy = () =>
+        callFailingTool(new ActionError("RATE_LIMITED", "Busy.", { details: { retryAfterSec: 3600 } }));
+      expect((await busy()).structuredContent).toMatchObject({ nextAction: { type: "call_tool", afterSec: 3600 } });
+      vi.setSystemTime(Date.now() + 3600_000 + 1000);
+      expect((await busy()).structuredContent).toMatchObject({ terminal: true, nextAction: { type: "done" } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps one clock for a call whose failure changes code, so no code starts the wait over", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

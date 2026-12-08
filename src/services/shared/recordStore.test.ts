@@ -118,13 +118,26 @@ describe.each(BACKENDS)("records in $kind", ({ kind, open }) => {
     expect(await asKey("sodax_a", () => notes.get(kept.id))).toMatchObject({ cancelTxHash: OTHER, cancelSentAt: NOW });
   });
 
-  it("sets when a sent cancel was taken once, and drops it with the cancel", async () => {
+  it("sets when a sent cancel was taken, and drops it with the cancel", async () => {
     const sent = await notes.cancelSent(await put(), TX);
-    const taken = await notes.cancelTaken(sent);
+    const taken = await notes.cancelTaken(sent, TX);
     expect(taken).toMatchObject({ cancelTxHash: TX, cancelTakenAt: NOW });
-    vi.setSystemTime(NOW + 5_000);
-    expect(await notes.cancelTaken(sent)).toMatchObject({ cancelTakenAt: NOW });
     await notes.cancelDropped(taken, TX);
+    expect(await asKey("sodax_a", () => notes.get(sent.id))).not.toHaveProperty("cancelTakenAt");
+  });
+
+  it("marks no cancel taken that is no longer the one kept", async () => {
+    const OTHER = `0x${"b".repeat(64)}`;
+    const sent = await notes.cancelSent(await put(), TX);
+    // Dropped by another call meanwhile: nothing is left taken for the next cancel named to inherit.
+    await notes.cancelDropped(sent, TX);
+    await notes.cancelTaken(sent, TX);
+    expect(await asKey("sodax_a", () => notes.get(sent.id))).not.toHaveProperty("cancelTakenAt");
+    // Replaced meanwhile: the one kept now was never handed on.
+    const again = await notes.cancelSent((await asKey("sodax_a", () => notes.get(sent.id))) as typeof sent, TX);
+    await notes.cancelReplaced(again, TX, OTHER);
+    await notes.cancelTaken(again, TX);
+    expect(await asKey("sodax_a", () => notes.get(sent.id))).toMatchObject({ cancelTxHash: OTHER });
     expect(await asKey("sodax_a", () => notes.get(sent.id))).not.toHaveProperty("cancelTakenAt");
   });
 

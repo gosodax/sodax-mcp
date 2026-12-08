@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { CancelResult } from "../../services/shared/intent/cancel.js";
-import { LEVERAGE_PRICES, LEVERAGE_READY } from "../__fixtures__/leverageResults.js";
+import { LEVERAGE_PRICES, LEVERAGE_READY, VAULT_FACTS } from "../__fixtures__/leverageResults.js";
 import { CANCEL_RESULTS } from "../__fixtures__/trackResults.js";
-import { cancelDecision, quoteDecision } from "./leverage.js";
+import { cancelDecision, quoteDecision, vaultsDecision } from "./leverage.js";
 
 const withdrawal = (status: CancelResult["status"], reason?: string) => {
   const result = CANCEL_RESULTS.find(r => r.status === status && (!reason || ("reason" in r && r.reason === reason)));
@@ -10,7 +10,29 @@ const withdrawal = (status: CancelResult["status"], reason?: string) => {
   return cancelDecision({ ...result, operation: "withdraw" });
 };
 
+describe("the vault list", () => {
+  it("names the vaults that couldn't be read, and only then", () => {
+    expect(vaultsDecision(VAULT_FACTS, ["lsodaWSTETH"]).nextStep).toContain(
+      "lsodaWSTETH couldn't be read right now: say so",
+    );
+    expect(vaultsDecision(VAULT_FACTS).nextStep).not.toContain("couldn't be read");
+  });
+
+  it("says there is none to show, rather than to show none", () => {
+    const { nextStep, terminal } = vaultsDecision([]);
+    expect(nextStep).toContain("There is no leverage vault to show right now");
+    expect(terminal).toBe(true);
+  });
+});
+
 describe("a deposit's caveats", () => {
+  it.each(["price", "ready"] as const)("say the position borrows, at the %s and never for a withdraw", status => {
+    const quotes = status === "price" ? LEVERAGE_PRICES : LEVERAGE_READY;
+    const said = "The vault is leveraged: it holds more weETH than is deposited, the rest borrowed.";
+    expect(quoteDecision(quotes.deposit).nextStep).toContain(said);
+    expect(quoteDecision(quotes.withdraw).nextStep).not.toContain("leveraged");
+  });
+
   it("says the yield again when ready to sign, not only at the price", () => {
     expect(quoteDecision(LEVERAGE_READY.deposit).nextStep).toContain("net yield is 4.20% a year now");
   });
@@ -33,8 +55,9 @@ describe("a withdrawal's cancel result", () => {
   });
 
   it("keeps following one whose cancel isn't served, saying where its shares go back", () => {
+    const notCancellable = CANCEL_RESULTS.find(result => result.status === "not_cancellable");
     const decision = cancelDecision({
-      ...CANCEL_RESULTS[1],
+      ...notCancellable,
       reason: "not_served",
       operation: "withdraw",
     } as CancelResult);

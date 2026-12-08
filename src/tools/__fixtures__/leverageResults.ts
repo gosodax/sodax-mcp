@@ -152,4 +152,8 @@ export const deliveredDeposit = () =>
     held: ROW,
   } as Parameters<typeof trackDecision>[0]);
 
-export const LEVERAGE_CANCELS: CancelResult[] = CANCEL_RESULTS.map(result => ({ ...result, operation: "deposit" }));
+/** Every cancel answer for a deposit and for a withdraw, and the withdraw's own: its cancel isn't served yet. */
+export const LEVERAGE_CANCELS: CancelResult[] = [
+  ...(["deposit", "withdraw"] as const).flatMap(operation => CANCEL_RESULTS.map(result => ({ ...result, operation }))),
+  { txHash: TX, quoteId: ID, chain: ARBITRUM, status: "not_cancellable", reason: "not_served", operation: "withdraw" },
+];

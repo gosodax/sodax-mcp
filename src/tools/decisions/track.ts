@@ -30,6 +30,8 @@ interface Words {
   returnsTo?: string;
   /** False when its cancel isn't served yet: an unfilled one is then left to its refund. */
   cancellable?: boolean;
+  /** Arguments the call made with the right id still needs: a cancel's hash, already sent. */
+  keep?: Record<string, string>;
 }
 
 /**
@@ -79,7 +81,7 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
         // Asked of a person, who never saw a tool's name.
         askAnswer(`Do you have the ${field} this ${what} was given when it was prepared?`, [field], {
           tool,
-          args: { txHash },
+          args: { txHash, ...words.keep },
         }),
       );
     case "pending":
@@ -137,6 +139,13 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
       if (result.funds === "returning") {
         return done(
           `The ${what} won't be filled: its funds are being returned to ${returnsTo}. ${noResend}`,
+          "refunding",
+        );
+      }
+      // Its cancel isn't served: as the cancel tool says, unfilled it is refunded after its deadline on its own.
+      if (words.cancellable === false) {
+        return done(
+          `The SODAX ${service} service couldn't complete this ${what}. Its funds wait in its open intent on the SODAX hub until its deadline, then are refunded to ${returnsTo} on their own. If they aren't back ${LAST_HOP_MINUTES} minutes after the deadline, tell the user to ${helpDesk(txHash)}. ${noResend}`,
           "refunding",
         );
       }

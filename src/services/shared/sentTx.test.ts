@@ -66,6 +66,14 @@ describe("the events checkSent goes by", () => {
 });
 
 describe("checkSent", () => {
+  it("finds the mark only on a byte's boundary", async () => {
+    vi.mocked(getEvmReceipt).mockResolvedValue({
+      reverted: false,
+      logs: [{ address: connection, topics: [MESSAGE_TOPIC], data: "0x0feed0" }],
+    });
+    expect(await checkSent(ARBITRUM, TX, "swap", MARK)).toBe("other");
+  });
+
   it("reads nothing for a chain that isn't EVM", async () => {
     expect(await checkSent(sourceOn("solana"), "sig", "swap", MARK)).toBe("ok");
     expect(getEvmReceipt).not.toHaveBeenCalled();

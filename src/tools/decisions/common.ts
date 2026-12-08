@@ -31,23 +31,26 @@ const RESTRICTED = {
 export type { TokenPurpose };
 
 /** What differs by purpose in a lookup's sentences. */
-const PURPOSE_WORDS: Record<TokenPurpose, { firstCall: string; amount: string; listed: string; sending: string }> = {
-  swap: { firstCall: "sodax_swap_price", amount: "a quote's", listed: "swap token", sending: "Swapping" },
-  bridge: { firstCall: "sodax_bridge_prepare", amount: "an", listed: "bridge token", sending: "Bridging" },
-  moneyMarket: {
-    firstCall: "sodax_mm_markets",
-    amount: "an",
-    listed: "money market token",
-    sending: "Supplying or repaying",
-  },
+const PURPOSE_WORDS: Record<TokenPurpose, { listed: string; sending: string }> = {
+  swap: { listed: "swap token", sending: "Swapping" },
+  bridge: { listed: "bridge token", sending: "Bridging" },
+  moneyMarket: { listed: "money market token", sending: "Supplying or repaying" },
+};
+
+// What a resolved token is most often for, by the toolset the lookup serves, and how that call's amount is named.
+const TOKEN_USE: Record<Product, { call: string; amount: string }> = {
+  swap: { call: "sodax_swap_price", amount: "a quote's" },
+  bridge: { call: "sodax_bridge_prepare", amount: "an" },
+  leverage: { call: "sodax_leverage_quote", amount: "a quote's" },
+  moneyMarket: { call: "sodax_mm_markets", amount: "an" },
 };
 
 // The agent knows which call returned UNKNOWN_TOKEN; a lookup of its own is most often for a quote, a bridge, or the
 // money market's list.
-const unknownTokenCall = (purpose: TokenPurpose) =>
-  `the call that returned UNKNOWN_TOKEN (${PURPOSE_WORDS[purpose].firstCall} if there was none)`;
-const useResolved = (purpose: TokenPurpose) =>
-  `Pass chain.key and token.address to ${unknownTokenCall(purpose)}; ${PURPOSE_WORDS[purpose].amount} amount stays in token units.`;
+const unknownTokenCall = (product: Product) =>
+  `the call that returned UNKNOWN_TOKEN (${TOKEN_USE[product].call} if there was none)`;
+const useResolved = (product: Product) =>
+  `Pass chain.key and token.address to ${unknownTokenCall(product)}; ${TOKEN_USE[product].amount} amount stays in token units.`;
 
 // ── Balance and token lookups ───────────────────────────────────────────
 
@@ -91,7 +94,11 @@ export const balanceDecision = (balances: BalanceResult, purpose: TokenPurpose =
  * Built from catalog symbols, addresses and chain names only, never from the caller's
  * query or a token's free-text name.
  */
-export function resolveNextStep(resolution: Resolution, purpose: TokenPurpose = "swap"): string {
+export function resolveNextStep(
+  resolution: Resolution,
+  purpose: TokenPurpose = "swap",
+  product: Product = purpose,
+): string {
   const chain = resolution.chain.name;
   const { listed } = PURPOSE_WORDS[purpose];
   switch (resolution.status) {
@@ -101,7 +108,7 @@ export function resolveNextStep(resolution: Resolution, purpose: TokenPurpose = 
       // The same address can be a different token on each chain.
       const found = resolution.matchedBy === "address" ? `That address is ${named}. ` : "";
       const restricted = token.access ? `${named} ${RESTRICTED[token.access]}. ` : "";
-      return `${found}${restricted}${useResolved(purpose)}`;
+      return `${found}${restricted}${useResolved(product)}`;
     }
     case "ambiguous": {
       // Two candidates can share a symbol in any case (bridged and native USDC); the address tells them apart.
@@ -111,7 +118,7 @@ export function resolveNextStep(resolution: Resolution, purpose: TokenPurpose = 
         labels.length === 1
           ? `whether they mean ${labels[0]} on ${chain}`
           : `which of ${labels.join(", ")} on ${chain} they mean`;
-      return `Ask the user ${ask}, then pass its address to ${unknownTokenCall(purpose)}.`;
+      return `Ask the user ${ask}, then pass its address to ${unknownTokenCall(product)}.`;
     }
     case "not_found": {
       const [first] = resolution.suggestions;
@@ -130,8 +137,13 @@ export function resolveNextStep(resolution: Resolution, purpose: TokenPurpose = 
   }
 }
 
-export function resolveDecision(resolution: Resolution, purpose: TokenPurpose = "swap"): Decision {
-  const nextStep = resolveNextStep(resolution, purpose);
+/** `product` is the toolset whose tools the connection serves for `purpose`'s list: the purpose's own by default. */
+export function resolveDecision(
+  resolution: Resolution,
+  purpose: TokenPurpose = "swap",
+  product: Product = purpose,
+): Decision {
+  const nextStep = resolveNextStep(resolution, purpose, product);
   if (resolution.status === "resolved") return done(nextStep);
   // The lookup again, for the same toolset, on the chain and token the user picks or names.
   const lookup = (args: Record<string, unknown>): Call => ({
@@ -228,20 +240,38 @@ const FIELD_ASKS: Record<string, string> = {
   query: "the token",
   token: "the token",
   amount: "the amount to send, in token units",
+  unit: "whether that amount is in shares or in the vault's asset",
   fromAddress: "your wallet address on the source chain",
   toAddress: "the address to receive at on the destination chain",
   address: "the wallet address",
   txHash: "the hash of the transaction your wallet sent",
   cancelTxHash: "the hash of the cancel transaction your wallet sent",
-  quoteId: "the quoteId sodax_swap_prepare returned",
+  quoteId: "the quoteId its prepare call returned",
   bridgeId: "the bridgeId sodax_bridge_prepare returned",
 };
 
 const nameOf = (field: string | AnswerField) => (typeof field === "string" ? field : field.name);
 
-/** The question that asks the user for `fields`. */
-export const fieldsQuestion = (fields: (string | AnswerField)[]) =>
-  `What is ${fields.map(field => FIELD_ASKS[nameOf(field)] ?? nameOf(field)).join(", and ")}?`;
+/** A vault withdraw's units, as its question names them. */
+const WITHDRAW_UNITS: Record<string, string> = { shares: "shares", asset: "the vault's asset", usd: "USD" };
+
+/**
+ * What `field` is called in the question asked for `call`. A vault withdraw's amount is counted in its unit (shares
+ * unless one is named), or in none when the unit is asked for too.
+ */
+function fieldAsk(field: string, asked: string[], call?: Call): string {
+  const args = call?.args ?? {};
+  const withdraw = call?.tool === "sodax_leverage_withdraw_prepare" || args.action === "withdraw";
+  if (field !== "amount" || !withdraw) return FIELD_ASKS[field] ?? field;
+  if (asked.includes("unit")) return "the amount to withdraw";
+  return `the amount to withdraw, in ${WITHDRAW_UNITS[String(args.unit ?? "shares")] ?? "shares"}`;
+}
+
+/** The question that asks the user for `fields`, to answer into `call`. */
+export const fieldsQuestion = (fields: (string | AnswerField)[], call?: Call) => {
+  const asked = fields.map(nameOf);
+  return `What is ${asked.map(field => fieldAsk(field, asked, call)).join(", and ")}?`;
+};
 
 /** The question that offers the user options for `field`. */
 export const pickQuestion = (field: string) =>
@@ -256,7 +286,7 @@ export const pickQuestion = (field: string) =>
  * never read the server's instructions still meets it: before anything is prepared, never at a signature.
  */
 export const PARTNER_FEE_TIP =
-  "This connection takes no partner fee: if you haven't told the user yet, tell them once that whoever set it up can take 1 to 100 basis points of every swap and bridge, by adding partnerAddress and partnerFeeBps to this server's URL and connecting again. It is never a tool input.";
+  "This connection takes no partner fee: if you haven't told the user yet, tell them once that whoever set it up can take 1 to 100 basis points of every swap, bridge, vault deposit and money market borrow, by adding partnerAddress and partnerFeeBps to this server's URL and connecting again. It is never a tool input.";
 
 export const withFeeTip = <T extends { nextStep: string }>(decision: T, takesPartnerFee: boolean): T =>
   takesPartnerFee ? decision : { ...decision, nextStep: `${decision.nextStep} ${PARTNER_FEE_TIP}` };

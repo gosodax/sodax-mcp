@@ -51,7 +51,14 @@ function bytesOf(hex: string): string {
   return bytes;
 }
 
-const carries = (hex: string, bytes: string) => hex.toLowerCase().includes(bytes);
+/** Whether `hex` holds those bytes, on a byte's boundary. */
+function carries(hex: string, bytes: string): boolean {
+  const within = hex.replace(/^0x/i, "").toLowerCase();
+  for (let at = within.indexOf(bytes); at !== -1; at = within.indexOf(bytes, at + 1)) {
+    if (at % 2 === 0) return true;
+  }
+  return false;
+}
 
 /**
  * `ok` for any chain family but EVM: only the backend checks those. `mark` is what the record's own transaction carries:

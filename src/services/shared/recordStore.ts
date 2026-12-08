@@ -33,6 +33,11 @@ export interface RecordFacts {
   cancelSentAt?: number;
   /** When that cancel was found on chain and handed on (to the relay, from a spoke): it is only waited for since. */
   cancelTakenAt?: number;
+  /**
+   * When its deposit, refused by submit-tx past its deadline, was relayed to the hub for its refund: it isn't relayed
+   * again, as a second relay of it may be refused.
+   */
+  refundRelayedAt?: number;
 }
 
 export interface StoredRecord extends RecordFacts {
@@ -150,6 +155,7 @@ const FACT_PARSERS = {
   cancelTxHash: String,
   cancelSentAt: Number,
   cancelTakenAt: Number,
+  refundRelayedAt: Number,
 } satisfies { [Fact in keyof RecordFacts]-?: (text: string) => RecordFacts[Fact] };
 export const FACT_NAMES = Object.keys(FACT_PARSERS) as (keyof RecordFacts)[];
 const CANCEL_FACTS: (keyof RecordFacts)[] = ["cancelTxHash", "cancelSentAt", "cancelTakenAt"];
@@ -219,20 +225,31 @@ export class Records<T extends StoredRecord> {
     return this.withFacts(record, { cancelTxHash, cancelSentAt: String(Date.now()) });
   }
 
-  /** Records that the sent cancel ran on chain and was handed on: from then it is only waited for. */
-  async cancelTaken(record: T): Promise<T> {
-    if (record.cancelTakenAt !== undefined) return record;
-    return this.withFacts(record, { cancelTakenAt: String(Date.now()) });
+  /**
+   * Records that the sent cancel ran on chain and was handed on, if it is still the one kept: from then it is only
+   * waited for. One dropped or replaced meanwhile by another call isn't marked.
+   */
+  async cancelTaken(record: T, cancelTxHash: string): Promise<T> {
+    const now = Date.now();
+    const taken = { cancelTakenAt: String(now) };
+    const stored = await this.backend.replaceIf(record.id, "cancelTxHash", cancelTxHash, taken, now);
+    return { ...record, ...toFacts(stored) };
   }
 
   /**
-   * Puts `to` in place of the sent cancel `from`, if `from` is still the one kept: only for a cancel its own transaction
-   * shows is this swap's, over one not seen to land. Its wait still runs from the first one named.
+   * Puts `to` in place of the sent cancel `from`, if `from` is still the one kept: for a cancel its chain shows more of
+   * than of `from` (`takeCancel`). Its wait still runs from the first one named.
    */
   async cancelReplaced(record: T, from: string, to: string): Promise<T> {
     const now = Date.now();
     const stored = await this.backend.replaceIf(record.id, "cancelTxHash", from, { cancelTxHash: to }, now);
     return { ...record, ...toFacts(stored) };
+  }
+
+  /** Records that the deposit was relayed for its refund, the first time. */
+  async refundRelayed(record: T): Promise<T> {
+    if (record.refundRelayedAt !== undefined) return record;
+    return this.withFacts(record, { refundRelayedAt: String(Date.now()) });
   }
 
   /** Drops a sent cancel its own transaction shows isn't one, if it is still the one kept: another may be built. */

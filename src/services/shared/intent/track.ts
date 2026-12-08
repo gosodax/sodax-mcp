@@ -41,7 +41,9 @@ export type TrackInput = { txHash: string; quoteId: string };
 /**
  * Past its deadline a transaction the swap service refused is relayed to the hub all the same: the intent that creates
  * there is expired, so the service refunds it. From the hub the intent exists already and is refunded without a relay.
- * Before the deadline a refusal is of the intent itself, and no relay would help.
+ * Before the deadline a refusal is of the intent itself, and no relay would help. A vault withdraw's message is
+ * relayed the same way though nothing left the wallet: unrelayed, it stays one anyone can relay later. Relayed once, it
+ * isn't again.
  */
 async function refundExpired(
   flow: IntentFlow,
@@ -49,7 +51,7 @@ async function refundExpired(
   now: number,
 ): Promise<FollowState | undefined> {
   if (now < deadlineMs(record)) return undefined;
-  if (source.kind === "hub") return { status: "failed", funds: "returning" };
+  if (source.kind === "hub" || record.refundRelayedAt !== undefined) return { status: "failed", funds: "returning" };
   const data = source.adapter.commitsHash ? record.relayData : undefined;
   const relayed = await relaySpokeTx(flow.base, relayIdOf(record), txHash, data).catch(error => {
     // Past the send, a key refusal is retried like an outage; a refusal of the relay is the operator's, with the
@@ -59,7 +61,8 @@ async function refundExpired(
     return false;
   });
   if (!relayed) return undefined;
-  logger.info(logFields(record, source), "Relayed an expired swap deposit for refund");
+  await flow.records.refundRelayed(record);
+  logger.info(logFields(record, source), "Relayed an expired intent's transaction for refund");
   return { status: "failed", funds: "returning" };
 }
 

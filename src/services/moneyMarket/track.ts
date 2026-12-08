@@ -200,7 +200,7 @@ async function hubRan(sent: Sent<MmRecord>, hubTxHash: string, now: number): Pro
         { "chain.key": source.chain.key, "record.id": record.id, "tx.hash": txHash, "hub.tx.hash": hubTxHash },
         `The hub ran a money market ${record.action} without the pool's event`,
       );
-      const alerted = alertOperator("hub_refused", {
+      const alerted = await alertOperator("hub_refused", {
         product: "moneyMarket",
         chainKey: source.chain.key,
         txHash,

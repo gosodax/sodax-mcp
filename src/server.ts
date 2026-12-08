@@ -22,6 +22,7 @@ import {
   TOOLSET_NAMES,
   type TokenPurpose,
   type ToolsetName,
+  toolsetLabel,
 } from "./services/toolsets.js";
 import { registerBridgeTools } from "./tools/bridge.js";
 import { registerDocsProxyTools } from "./tools/docsProxy.js";
@@ -94,7 +95,9 @@ const SWAP_INSTRUCTIONS = [
   "the swap, so call it at least once. Every swap tool result, errors included, carries nextAction: follow it until the",
   "result is terminal (its afterSec says when the next call is due), or read its nextStep;",
   `the \`${NEXT_ACTION_URI}\` resource says how to run it.`,
-  "Never resend a swap the tracker hasn't reported as failed at the source. To cancel a submitted swap, use `sodax_swap_cancel`.",
+  "Never send the same swap again, except as its result says once its own transaction failed on chain (that moved",
+  "nothing). A `failed` status is not that: its `funds` say where they are, and with `cancel_to_recover` they wait in",
+  "the swap's open intent until `sodax_swap_cancel` returns them. To cancel a submitted swap, use `sodax_swap_cancel`.",
   SWAP_HELP,
 ].join(" ");
 
@@ -108,7 +111,8 @@ const BRIDGE_INSTRUCTIONS = [
   "balance. If a pair can't be bridged, it names the tokens that can. If it returns UNKNOWN_TOKEN, resolve that side",
   "with `sodax_resolve_token` with for: bridge and ask the user; never guess a token or an address.",
   "After the user's wallet sends the bridge, call `sodax_bridge_submit_and_track` with the bridgeId and the bridge",
-  "transaction's hash: it submits the bridge, so call it at least once, and never resend a bridge it hasn't reported failed.",
+  "transaction's hash: it submits the bridge, so call it at least once, and never send the same bridge again, except",
+  "as its result says once its own transaction failed on chain (that moved nothing).",
   "Every bridge tool result, errors included, carries nextAction: follow it until the result is terminal, or read its nextStep;",
   `the \`${NEXT_ACTION_URI}\` resource says how to run it.`,
   BRIDGE_HELP,
@@ -116,15 +120,17 @@ const BRIDGE_INSTRUCTIONS = [
 
 const LEVERAGE_INSTRUCTIONS = [
   "SODAX leverage-yield vaults earn a looped yield on an asset. `sodax_leverage_vaults` lists them with each one's net",
-  "yield a year, which can be negative. A deposit swaps any token the swap tools take into a vault's shares; a withdraw",
+  "yield a year, which can be negative. A deposit swaps a token the swap tools take, from an EVM chain or Sonic, into a vault's shares; a withdraw",
   "swaps them back out to a token on any chain. `sodax_leverage_quote` prices either and builds nothing. Once the user is",
   "ready to sign, call `sodax_leverage_deposit_prepare` or `sodax_leverage_withdraw_prepare`: each returns the steps to",
   "sign and a quoteId. Shares never show in a wallet: they sit in the user's SODAX account on Sonic, kept per chain and",
   "address deposited from, and `sodax_leverage_position` reads them. A withdraw is signed on that chain, from that",
   "address, and moves no token from the wallet: it is a message that has the account sell the shares.",
   "After the user's wallet sends either, call `sodax_leverage_submit_and_track` with the quoteId and the tx hash: it",
-  "submits it, so call it at least once, and never resend one it hasn't reported failed at the source. To cancel a",
-  "submitted one, use `sodax_leverage_cancel`. Every leverage tool result, errors included, carries nextAction: follow",
+  "submits it, so call it at least once. Never send the same deposit or withdraw again, except as its result says once",
+  "its own transaction failed on chain (that moved nothing). A `failed` status is not that: its `funds` say where they",
+  "are. To cancel a submitted deposit, use `sodax_leverage_cancel`; a withdraw can't be cancelled here yet: unfilled,",
+  "it is refunded to the user's SODAX account after its deadline. Every leverage tool result, errors included, carries nextAction: follow",
   `it until the result is terminal, or read its nextStep; the \`${NEXT_ACTION_URI}\` resource says how to run it.`,
   LEVERAGE_HELP,
 ].join(" ");
@@ -249,7 +255,10 @@ function registrarsFor(toolsets: Toolsets): Registrar[] {
   const module = keyed.find(toolset => purposeOf(toolset) === purposes[0]);
   return enabled(toolsets).flatMap(toolset => [
     ...(toolset === keyed[0] && module
-      ? [(server: McpServer) => registerTokenTools(server, purposes as [TokenPurpose, ...TokenPurpose[]], module)]
+      ? [
+          (server: McpServer) =>
+            registerTokenTools(server, purposes as [TokenPurpose, ...TokenPurpose[]], module, keyed),
+        ]
       : []),
     ...COMPOSITION[toolset].registrars,
   ]);
@@ -298,14 +307,16 @@ export async function createServer(
   withAnalytics(server, clientId);
 
   for (const register of registrarsFor(toolsets)) register(server);
-  if (anyKeyed(toolsets)) registerNextActionContract(server);
+  if (anyKeyed(toolsets)) registerNextActionContract(server, toolsets);
   // The SDK docs proxy tools are dynamic (fetched from the docs MCP), so they're never seeded.
   if (toolsets.builder) await registerDocsProxyTools(server);
 
   return server;
 }
 
-function registerNextActionContract(server: McpServer): void {
+function registerNextActionContract(server: McpServer, toolsets: Toolsets): void {
+  const keyed = KEYED_TOOLSETS.filter(toolset => toolsets[toolset]).map(toolsetLabel);
+  const served = keyed.length > 1 ? `${keyed.slice(0, -1).join(", ")} and ${keyed.at(-1)}` : keyed[0];
   server.registerResource(
     "next-action-schema",
     NEXT_ACTION_SCHEMA_URI,
@@ -321,8 +332,7 @@ function registerNextActionContract(server: McpServer): void {
     NEXT_ACTION_URI,
     {
       title: "The nextAction contract",
-      description:
-        "How to follow the nextAction every swap, bridge, leverage and money market tool result carries: the action types, who acts on each, and the rules on arguments, waiting and sending.",
+      description: `How to follow the nextAction every ${served} tool result carries: the action types, who acts on each, and the rules on arguments, waiting and sending.`,
       mimeType: "text/markdown",
     },
     uri => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: NEXT_ACTION_CONTRACT }] }),

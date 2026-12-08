@@ -63,6 +63,16 @@ describe("a message to the user's hub wallet", () => {
     await expect(send("0xa4b1.arbitrum")).rejects.toMatchObject({ code: "INTERNAL", retryable: false });
   });
 
+  it.each<[string, Record<string, unknown>]>([
+    ["another router", { to: `0x${"7".repeat(40)}` }],
+    ["another sender", { from: `0x${"7".repeat(40)}` }],
+    ["value", { value: 1n }],
+  ])("from the hub, refuses a build with %s as this server's fault", async (_, change) => {
+    const built = await buildMessage({ srcChainKey: "sonic", ...withdraw });
+    vi.mocked(buildMessage).mockResolvedValueOnce({ ...(built as object), ...change });
+    await expect(send("sonic")).rejects.toMatchObject({ code: "INTERNAL", retryable: false });
+  });
+
   it("from the hub, refuses a payload that isn't a list of calls, which the SDK can't route", async () => {
     await expect(send("sonic", { ...withdraw, payload: "0x1234" })).rejects.toMatchObject({ code: "INTERNAL" });
   });

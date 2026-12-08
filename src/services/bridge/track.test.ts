@@ -12,6 +12,12 @@ import { getBridgeTxStatus, submitBridgeTx } from "./bridgeApi.js";
 import { BRIDGE_KEEP_MS, BRIDGE_WAIT_MS, bridgeRecords } from "./records.js";
 import { trackBridge } from "./track.js";
 
+// Discord takes every alert, so a result says the operator was alerted.
+vi.mock("../discord.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../discord.js")>()),
+  postToDiscord: vi.fn(async () => true),
+}));
+
 vi.mock("./bridgeApi.js", async importOriginal => ({
   ...(await importOriginal<typeof import("./bridgeApi.js")>()),
   getBridgeTxStatus: vi.fn(),

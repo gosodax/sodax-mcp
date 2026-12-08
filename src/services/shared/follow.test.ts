@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { postToDiscord } from "../discord.js";
 import { runWithRequestContext } from "../requestContext.js";
 import { initSodax } from "../sodax.js";
 import { clearAlerts } from "./alerts.js";
@@ -10,6 +11,12 @@ import { checkSent } from "./sentTx.js";
 import { pinnedSourceOf } from "./sources/index.js";
 import type { Source } from "./sources/types.js";
 import type { FollowState } from "./states.js";
+
+// Discord takes every alert, so a result says the operator was alerted.
+vi.mock("../discord.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../discord.js")>()),
+  postToDiscord: vi.fn(async () => true),
+}));
 
 vi.mock("./sentTx.js", async importOriginal => ({
   ...(await importOriginal<typeof import("./sentTx.js")>()),
@@ -186,17 +193,26 @@ describe("follow", () => {
     });
   });
 
+  it("says no one was alerted when Discord didn't take the alert", async () => {
+    vi.mocked(postToDiscord).mockResolvedValueOnce(false);
+    submit.mockRejectedValue(new ActionError("SWAP_REJECTED", "refused", { details: { reason: "rejected" } }));
+    expect(await run()).toEqual({ status: "needs_support", reason: "submit_refused", alerted: false });
+  });
+
   it("hands a refused submit to a person, with an alert", async () => {
     submit.mockRejectedValue(new ActionError("SWAP_REJECTED", "refused", { details: { reason: "rejected" } }));
     expect(await run()).toEqual({ status: "needs_support", reason: "submit_refused", alerted: true });
     submit.mockRejectedValue(
       new ActionError("SWAP_REJECTED", "conflict", { details: { reason: "submitted_differently" } }),
     );
+    // The backend holds it already: the product's way on (a refund relay) isn't taken.
+    refused.mockResolvedValue({ status: "failed", funds: "returning" });
     expect(await run(`0x${"b".repeat(64)}`)).toEqual({
       status: "needs_support",
       reason: "submitted_differently",
       alerted: true,
     });
+    expect(refused).toHaveBeenCalledTimes(1);
   });
 
   it("takes the product's own way on after a refusal", async () => {

@@ -89,6 +89,8 @@ export interface PriceArgs {
   verb?: string;
   /** What the sender holds of what it sends, when read: a smaller amount suggested never exceeds it. */
   held?: bigint;
+  /** Arguments a suggested amount's pick sets with it, where the call counts its amount in another unit. */
+  pickArgs?: Record<string, string>;
 }
 
 /**
@@ -98,19 +100,22 @@ export interface PriceArgs {
  */
 export async function priceIntent(flow: IntentFlow, args: PriceArgs): Promise<Priced> {
   const { from, to, amount, partnerFee, prepare, verb } = args;
+  const suggest = { verb, held: args.held, pickArgs: args.pickArgs };
   const usdSent = usdValue(from.hubAsset, formatUnits(amount, from.decimals));
   const source = prepare?.source;
   const probe = source?.adapter.probe;
   const [{ amount: quoted, quotedAt }, deadline, usd] = await Promise.all([
     args.quote().catch(async (error: unknown) => {
       throw error instanceof ActionError && error.code === "AMOUNT_TOO_LOW"
-        ? suggestAmount(error, from, amount, await usdSent, verb, args.held)
+        ? suggestAmount(error, from, amount, await usdSent, suggest)
         : error;
     }),
     prepare
-      ? getDeadline(flow.base, (prepare.deadlineMinutes ?? DEFAULT_DEADLINE_MINUTES) * 60).catch(error => {
-          throw tooShort(error, prepare.deadlineMinutes);
-        })
+      ? getDeadline(flow.base, (prepare.deadlineMinutes ?? DEFAULT_DEADLINE_MINUTES) * 60, flow.product).catch(
+          error => {
+            throw tooShort(error, prepare.deadlineMinutes);
+          },
+        )
       : undefined,
     usdSent,
     source && probe ? chainRead(source.chain, () => probe(source.chain.key)) : undefined,
@@ -118,7 +123,7 @@ export async function priceIntent(flow: IntentFlow, args: PriceArgs): Promise<Pr
   const slippageBps = args.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
   const minOutput = minimumOf(quoted, slippageBps);
   if ((prepare ? minOutput : quoted) === 0n) {
-    throw suggestAmount(zeroOutput(!!prepare), from, amount, usd, verb, args.held);
+    throw suggestAmount(zeroOutput(!!prepare), from, amount, usd, suggest);
   }
   const fee = partnerFee ? (amount * BigInt(partnerFee.bps)) / 10_000n : 0n;
   // The solver's amount passes through the API unchecked. The oracle was just read, so no added wait.
@@ -131,6 +136,7 @@ export async function priceIntent(flow: IntentFlow, args: PriceArgs): Promise<Pr
       "token.address": from.address,
       "dst_token.address": to.address,
     },
+    verb,
   );
   const side = ({ chain, symbol, address }: Leg): Side => ({ chain, symbol, address });
   const summary: IntentSummary = {

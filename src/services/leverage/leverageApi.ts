@@ -110,7 +110,7 @@ function depositCall<T>(schema: z.ZodType<T>, path: string, request: DepositRequ
   const { partnerFee, ...rest } = request;
   const body = { ...rest, ...amounts(request), ...wirePartnerFee(partnerFee) };
   const balance = { chain: request.srcChainKey, address: request.srcAddress, token: request.inputToken };
-  return buildCall(SODAX_LEVERAGE_BASE_URL, schema, path, body, balance).catch(depositAsk);
+  return buildCall(SODAX_LEVERAGE_BASE_URL, schema, path, body, balance, "leverage").catch(depositAsk);
 }
 
 export const buildDeposit = (request: DepositRequest): Promise<BuiltIntent> =>

@@ -62,7 +62,8 @@ export const trackedMoneyMarket = (action: MmAction, state: FollowState, toChain
 const base = { txHash: TX, quoteId: ID, chain: ARBITRUM };
 export const CANCEL_RESULTS: CancelResult[] = [
   { txHash: TX, quoteId: ID, status: "not_found" },
-  ...(["not_submitted", "solved", "cancelled", "refunding", "not_on_hub_yet"] as const).map(reason => ({
+  { txHash: TX, quoteId: ID, status: "not_found", cancelTxHash: CANCEL_TX },
+  ...(["not_submitted", "solved", "cancelled", "refunding", "not_on_hub_yet", "too_late"] as const).map(reason => ({
     ...base,
     status: "not_cancellable" as const,
     reason,

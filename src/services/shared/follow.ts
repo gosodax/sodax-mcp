@@ -5,7 +5,8 @@
  * transaction is the record's own (`sentTx.ts`), and remembers nothing between calls but when it first looked.
  *
  * The backend keys a row on its transaction alone, so nothing a row says is taken as a record's before the
- * transaction is shown to be that record's (`shown`): every read of a row goes through here (`ownRow`).
+ * transaction is shown to be that record's (`shown`): every read of a row goes through here (`ownRow`). Only an EVM
+ * chain is read for that: elsewhere the row's own intent is all there is, and a row without one passes.
  *
  * Submitting is the backend's to dedupe: it keeps one row per transaction, so a repeat is harmless.
  */
@@ -249,10 +250,11 @@ async function read<T extends StoredRecord, Row>(
     await of.submit(sent);
   } catch (error) {
     if (!isRefusal(error)) throw afterSend(error, product);
-    const way = await of.refused?.(sent, now);
-    if (way) return way;
+    // Submitted before with other data: the backend holds it already, so there is nothing to relay for a refund.
     const differently = error.details?.reason === "submitted_differently";
-    const alerted = alertOperator("submit_refused", {
+    const way = differently ? undefined : await of.refused?.(sent, now);
+    if (way) return way;
+    const alerted = await alertOperator("submit_refused", {
       product,
       chainKey: source.chain.key,
       txHash,

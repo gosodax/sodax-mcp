@@ -32,10 +32,15 @@ const percent = (value: number) => `${value.toFixed(2)}%`;
 
 // ── Reads ───────────────────────────────────────────────────────────────
 
-export const vaultsDecision = (vaults: VaultFacts[]): Decision =>
-  done(
-    `Show the user the ${vaults.length} vaults: each one's net yield a year (netAprPercent: what it earns less what it pays to borrow, which can be negative), its parts, its exposure (how much of the asset it holds for each 1 deposited, the rest borrowed) and what it holds in all. A deposit swaps a token into a vault's shares; ${QUOTE} prices one.`,
+/** `unread` names the vaults whose read failed: the list goes without them, and says so. */
+export function vaultsDecision(vaults: VaultFacts[], unread: string[] = []): Decision {
+  const missed =
+    unread.length > 0 ? ` ${unread.join(", ")} couldn't be read right now: say so, and that a later try may.` : "";
+  if (vaults.length === 0) return done(`There is no leverage vault to show right now: tell the user.${missed}`);
+  return done(
+    `Show the user the vaults: each one's net yield a year (netAprPercent: what it earns less what it pays to borrow, which can be negative), its parts, its exposure (how much of the asset it holds for each 1 deposited, the rest borrowed) and what it holds in all. A deposit swaps a token into a vault's shares; ${QUOTE} prices one.${missed}`,
   );
+}
 
 export function positionDecision({ rows, chainsRead }: Positions): Decision {
   const where = chainsRead.length === 1 ? chainsRead[0].name : `${chainsRead.length} chains`;
@@ -62,12 +67,13 @@ function goAhead(quote: LeverageQuote): string {
 // A deposit this large a part of the vault may not come out in one withdraw: live, 7% of a vault routed out, 40% didn't.
 const LARGE_PART = 0.2;
 
-/** What a deposit's user hears before agreeing to it, priced and again ready: the yield now, and a hard exit. */
+/** What a deposit's user hears before agreeing to it, priced and again ready: the borrowing, the yield now, and a hard exit. */
 function caveats({ operation, vault, usdValue }: LeverageQuote): string {
   if (operation !== "deposit") return "";
   const total = Number(vault.totalAssetsUsd);
   const part = usdValue !== null && total > 0 ? Number(usdValue) / total : 0;
   return [
+    ` The vault is leveraged: it holds more ${vault.asset} than is deposited, the rest borrowed.`,
     vault.netAprPercent === null ? "" : ` The vault's net yield is ${percent(vault.netAprPercent)} a year now.`,
     part < LARGE_PART
       ? ""

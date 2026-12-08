@@ -49,7 +49,9 @@ export const addressArg = () => textArg(128).optional();
 // Any text here, checked by the handler against the source chain's format: a refusal there carries its nextAction, as
 // a schema's can't (a batch id, for one, is asked again rather than failed).
 export const txHashArg = () => textArg(128, 1, { txHash: true });
-export const quoteIdArg = () => screened(z.string().trim().toLowerCase().uuid(), { notHex64: "a quoteId" });
+/** `trackTool`: the product's own, where a tx hash passed here belongs; the swap's when left out. */
+export const quoteIdArg = (trackTool?: string) =>
+  screened(z.string().trim().toLowerCase().uuid(), { notHex64: "a quoteId", trackTool });
 /** An amount in token units: `what` it is, then how to spell it. */
 export const amountArg = (what: string) =>
   z.union([textArg(96, 1), z.number()]).describe(`${what}, as a plain decimal string: "0.5", not "1,000" or "1e6".`);
@@ -190,16 +192,20 @@ const listsDiffer = (purposes: Purposes) =>
     .filter(Boolean)
     .join(" ");
 
-// Which list a token is looked up in, among the tools this connection has: each toolset's differs.
-const purposeArg = (purposes: Purposes) =>
-  z
+// Which list a token is looked up in, among the tools this connection has: each toolset's differs. `product` is the
+// toolset whose tools take the first list: the leverage tools take the swap's where no swap tool is.
+const purposeArg = (purposes: Purposes, product: Product) => {
+  const [first, ...others] = purposes;
+  const takenBy = product === first ? "" : `the list the ${toolsetLabel(product)} tools take tokens from`;
+  return z
     .enum(purposes)
-    .default(purposes[0])
+    .default(first)
     .describe(
-      purposes.length > 1
-        ? `"${purposes[0]}" (the default) or ${either(purposes.slice(1).map(purpose => `"${purpose}"`))}: which tool the token is for. ${listsDiffer(purposes)}`
-        : `"${purposes[0]}": the only tools this connection has.`,
+      others.length > 0
+        ? `"${first}" (the default${takenBy && `: ${takenBy}`}) or ${either(others.map(purpose => `"${purpose}"`))}: which tool the token is for. ${listsDiffer(purposes)}`
+        : `"${first}": ${takenBy && `${takenBy}, `}the only tools this connection has.`,
     );
+};
 
 const CATALOGS: Record<TokenPurpose, () => TokenCatalog | Promise<TokenCatalog>> = {
   swap: getSwapCatalog,
@@ -210,30 +216,29 @@ const catalogFor = async (purpose: TokenPurpose) => CATALOGS[purpose]();
 
 /**
  * The token lookup and balance read, for the swap, bridge, leverage and money market tools alike: registered once for
- * those the connection has, counted under `module`, the first of them. The leverage tools look tokens up in the swap's
- * list.
+ * those the connection has (`served`), counted under `module`, the first of them. The leverage tools look tokens up in
+ * the swap's list.
  */
 export function registerTokenTools(
   server: McpServer,
   purposes: Purposes = ["swap"],
   module: Product = purposes[0],
+  served: readonly Product[] = [module],
 ): void {
   const both = purposes.length > 1;
   const others = purposes.slice(1);
-  const tools = both ? `The ${joined(purposes.map(toolsetLabel), "and")} tools` : `The ${toolsetLabel(module)} tools`;
+  // The toolset served for each list: `module` for the first; every other list is its own toolset's.
+  const productOf = (purpose: TokenPurpose): Product => (purpose === purposes[0] ? module : purpose);
+  // Each list's toolset first, then any other served that takes one of them (leverage beside swap).
+  const products = [...new Set([...purposes.map(productOf), ...served])];
+  const tools = `The ${joined(products.map(toolsetLabel), "and")} tools`;
   /** How the description says which `for` to pass, for each purpose that isn't the default. */
   const withFor = (text: "what" | "token") =>
     both ? `, with ${either(others.map(purpose => `for: ${purpose} for ${PURPOSE_TEXT[purpose][text]}`))}` : "";
   // A money market supply or repay checks the wallet's balance itself: that toolset isn't one that doesn't.
-  const unchecked = purposes.includes("moneyMarket")
-    ? purposes.filter(purpose => purpose !== "moneyMarket").map(toolsetLabel)
-    : undefined;
-  const noCheck = !unchecked
-    ? `${tools} don't check balances; use`
-    : unchecked.length > 0
-      ? `The ${joined(unchecked, "and")} tools don't check balances; use`
-      : "Use";
-  const sent = both ? either(purposes.map(purpose => `a ${NOUN[purpose]}`)) : `a ${NOUN[module]}`;
+  const unchecked = products.filter(product => product !== "moneyMarket").map(toolsetLabel);
+  const noCheck = unchecked.length > 0 ? `The ${joined(unchecked, "and")} tools don't check balances; use` : "Use";
+  const sent = either(products.map(product => `a ${NOUN[product]}`));
   registerActionTool(
     server,
     "sodax_resolve_token",
@@ -243,13 +248,13 @@ export function registerTokenTools(
         'Chain name, ticker or key, e.g. "Arbitrum", "arb" or "0xa4b1.arbitrum", or EVM chain id (e.g. "42161").',
       ),
       query: tokenArg().describe('Token symbol ("USDC"), contract address, or "native" for the chain\'s gas token.'),
-      for: purposeArg(purposes),
+      for: purposeArg(purposes, module),
     },
     { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     // The catalog names its toolset, so a lookup for a bridge fails in a bridge's words.
     async args => {
       const resolution = resolveToken(await catalogFor(args.for), args.chain, args.query);
-      return { ...resolution, ...resolveDecision(resolution, args.for) };
+      return { ...resolution, ...resolveDecision(resolution, args.for, productOf(args.for)) };
     },
     { module },
   );
@@ -266,7 +271,7 @@ export function registerTokenTools(
       token: tokenArg()
         .optional()
         .describe('Token symbol ("USDC"), contract address, or "native". Omit for the native balance only.'),
-      for: purposeArg(purposes),
+      for: purposeArg(purposes, module),
     },
     { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     async args => {

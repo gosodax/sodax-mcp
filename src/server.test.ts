@@ -153,6 +153,23 @@ describe("the nextAction contract", () => {
     expect(readFileSync("README.md", "utf8")).toContain("(src/public/next-action.md)");
   });
 
+  it.each([
+    [
+      { builder: false, swap: true, bridge: true, leverage: false, moneyMarket: false },
+      "every swap and bridge tool result",
+    ],
+    [{ builder: false, swap: false, bridge: false, leverage: true, moneyMarket: false }, "every leverage tool result"],
+    [
+      { builder: true, swap: true, bridge: true, leverage: true, moneyMarket: true },
+      "every swap, bridge, leverage and money market tool result",
+    ],
+  ])("is described by the toolsets its connection serves: %o", async (toolsets, said) => {
+    const client = await connect(toolsets);
+    const { resources } = await client.listResources();
+    await client.close();
+    expect(resources.find(resource => resource.uri === "sodax://next-action")?.description).toContain(said);
+  });
+
   it("isn't served without the swap or bridge tools", async () => {
     const client = await connect({ builder: true, swap: false, bridge: false, leverage: false, moneyMarket: false });
     expect(client.getServerCapabilities()?.resources).toBeUndefined();
@@ -214,6 +231,12 @@ describe("instructions", () => {
     expect(
       await instructions({ builder: false, swap: true, bridge: true, leverage: false, moneyMarket: false }),
     ).not.toContain("whether they want to take");
+  });
+
+  it("say a withdraw can't be cancelled here yet, where they name the leverage cancel", async () => {
+    const text = await instructions({ builder: false, swap: false, bridge: false, leverage: true, moneyMarket: false });
+    expect(text).toContain("To cancel a submitted deposit, use `sodax_leverage_cancel`");
+    expect(text).toContain("a withdraw can't be cancelled here yet: unfilled, it is refunded");
   });
 
   it("tell a swap or bridge connection without a partner fee, once, how to take one", async () => {
