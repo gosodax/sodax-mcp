@@ -216,6 +216,10 @@ describe("instructions", () => {
     const both = await instructions({ builder: true, swap: false, bridge: false, leverage: false, moneyMarket: true });
     expect(both).toContain("use `sodax_mm_position`, not `sodax_get_user_position` (which takes a hub wallet)");
     expect(both).toContain("use the `sodax_mm_*` tools, not `sodax_relay_submit_tx`");
+    // The one resend is the one a result offers, once its own transaction failed on chain.
+    expect(both.replace(/\s+/g, " ")).toContain(
+      "Never send the same action again, except as its result says once its own transaction failed on chain",
+    );
   });
 
   it("tell a builder connection to ask about a partner fee and never to set one unasked", async () => {

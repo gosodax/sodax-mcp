@@ -9,7 +9,7 @@ import type { BalanceResult } from "../../services/shared/balance.js";
 import type { Product } from "../../services/shared/errors.js";
 import { type Resolution, resolutionOptions, tokenLabel } from "../../services/shared/resolver.js";
 import type { AddressField } from "../../services/shared/sides.js";
-import type { EvmStep, NonEvmSourceType } from "../../services/shared/sources/types.js";
+import type { EvmStep, NonEvmSourceType, Step } from "../../services/shared/sources/types.js";
 import type { TokenPurpose } from "../../services/toolsets.js";
 import { type AnswerField, type Call, type Decision, askAnswer, askOptions, done, ongoing } from "../nextAction.js";
 
@@ -194,6 +194,23 @@ export const SIGN_NON_EVM_TX: Record<NonEvmSourceType, string> = {
   INJECTIVE:
     "the wallet signs signedDoc in direct mode (bodyBytes and authInfoBytes in base64) and broadcasts it, or an EIP-712 wallet sends the same contract execution from that account; any other transaction from the account first makes the signed one unusable",
 };
+
+/**
+ * How the user's wallet on `chain` sends a ready action's steps: a lone one by its name (`one`), several in order, each
+ * mined before the next. `when` says by when ("before it expires").
+ */
+export function sendStepsText(
+  chain: { name: string },
+  steps: readonly Step[],
+  { one, batch = false, when = "" }: { one: string; batch?: boolean; when?: string },
+): string {
+  const [first] = steps;
+  const several = steps.length > 1;
+  const what = several ? `the steps in order${when}, each mined before the next` : `the ${one} step${when}`;
+  return "chainType" in first
+    ? `Once they confirm, have their ${chain.name} wallet send ${what}${several ? ". Each is" : ":"} ${SIGN_NON_EVM_TX[first.chainType]}.`
+    : `Once they confirm, have their wallet on ${chain.name} (chain id ${first.chainId}) send ${what}${batch ? SEND_BATCH : ""}.`;
+}
 
 /** The arguments that price or prepare a swap or a bridge again, as the catalog names its sides. */
 export const pairArgsOf = ({

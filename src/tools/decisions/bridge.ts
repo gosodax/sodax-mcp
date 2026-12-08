@@ -16,6 +16,7 @@ import {
   approveText,
   pairArgsOf,
   readyQuestion,
+  sendStepsText,
   sendsToOwnAddressElsewhere,
   walletFirst,
 } from "./common.js";
@@ -128,11 +129,7 @@ function prepareNextStep(quote: BridgeQuote): string {
   const [first] = quote.steps;
   const allowance = approveOf(quote);
   const approve = allowance ? approveText(allowance) : "";
-  const steps = quote.steps.length > 1 ? "the steps in order, each mined before the next" : "the bridge step";
-  const send =
-    "chainType" in first
-      ? `Once they confirm, have their ${from.chain.name} wallet send the bridge step: ${SIGN_NON_EVM_TX[first.chainType]}.`
-      : `Once they confirm, have their wallet on ${from.chain.name} (chain id ${first.chainId}) send ${steps}${quote.batch ? SEND_BATCH : ""}.`;
+  const send = sendStepsText(from.chain, quote.steps, { one: "bridge", batch: Boolean(quote.batch) });
   // The rest is in the result itself: `nextAction.confirm`, `steps`, `batch`, `networkFee` and `partnerFee`.
   return [
     `Show the user they send ${from.amount} ${from.symbol} on ${from.chain.name}${feeText(quote.partnerFee)} and receive ${to.amount} ${to.symbol} on ${to.chain.name}${tokenChange(quote)} at ${quote.toAddress}${sameAddress}.${"chainType" in first ? "" : approve}`,

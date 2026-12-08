@@ -17,7 +17,7 @@ import {
   done,
   ongoing,
 } from "../nextAction.js";
-import { SEND_BATCH, SIGN_NON_EVM_TX, approveOf } from "./common.js";
+import { SEND_BATCH, SIGN_NON_EVM_TX, approveOf, sendStepsText } from "./common.js";
 import { DEFAULT_RETRY_AFTER_SEC } from "./errors.js";
 import { PRODUCT_TOOLS } from "./products.js";
 import { helpDesk, stateDecision } from "./track.js";
@@ -55,13 +55,9 @@ export function usdWarning(quote: UsdValues, what = "swap"): string {
   return ` This ${what} is worth about ${usd(Number(quote.usdValue))}, above this server's warning level of ${usd(SWAP_USD_WARN)}: confirm the amount with the user before anything is signed.${unpriced}`;
 }
 
-/** How the user's wallet sends a ready quote's steps: `what` names a non-EVM wallet's one step. */
-export function sendStep({ from, steps, batch }: Pick<ReadyIntent, "from" | "steps" | "batch">, what: string): string {
-  const [first] = steps;
-  return "chainType" in first
-    ? `Once they confirm, have their ${from.chain.name} wallet send the ${what} step before it expires: ${SIGN_NON_EVM_TX[first.chainType]}.`
-    : `Once they confirm, have their wallet on ${from.chain.name} (chain id ${first.chainId}) send the steps in order before it expires, each mined before the next${batch ? SEND_BATCH : ""}.`;
-}
+/** How the user's wallet sends a ready quote's steps: `what` names a lone step. */
+export const sendStep = ({ from, steps, batch }: Pick<ReadyIntent, "from" | "steps" | "batch">, what: string) =>
+  sendStepsText(from.chain, steps, { one: what, batch: Boolean(batch), when: " before it expires" });
 
 /**
  * A ready quote's wallet send: the summary the user confirms (its `kind` saying which product), the steps, and the

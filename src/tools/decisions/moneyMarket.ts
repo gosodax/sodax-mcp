@@ -17,7 +17,14 @@ import type { MmTrack } from "../../services/moneyMarket/track.js";
 import type { HealthFactors, MmPosition, MmQuote } from "../../services/moneyMarket/types.js";
 import type { ChainInfo } from "../../services/sodaxApi.js";
 import { type ConfirmSummary, type Decision, done, ongoing } from "../nextAction.js";
-import { SEND_BATCH, SIGN_NON_EVM_TX, approveOf, approveText, sendsToOwnAddressElsewhere } from "./common.js";
+import {
+  SEND_BATCH,
+  SIGN_NON_EVM_TX,
+  approveOf,
+  approveText,
+  sendStepsText,
+  sendsToOwnAddressElsewhere,
+} from "./common.js";
 import { PRODUCT_TOOLS } from "./products.js";
 import { helpDesk, stateDecision } from "./track.js";
 
@@ -183,15 +190,11 @@ export function prepareDecision(quote: MmQuote): Decision {
   const [first] = quote.steps;
   const allowance = approveOf(quote);
   const ownAddress = paysOwnAddressElsewhere(quote);
-  const steps = quote.steps.length > 1 ? "the steps in order, each mined before the next" : `the ${action} step`;
   const register =
     first.kind === "register" && receive
       ? ` The first registers the recipient's storage for ${receive.symbol} on NEAR: a one-time deposit, params.deposit in yoctoNEAR.`
       : "";
-  const sendSteps =
-    "chainType" in first
-      ? `Once they confirm, have their ${chain.name} wallet send ${steps}${quote.steps.length > 1 ? ". Each is" : ":"} ${SIGN_NON_EVM_TX[first.chainType]}.${register}`
-      : `Once they confirm, have their wallet on ${chain.name} (chain id ${first.chainId}) send ${steps}${quote.batch ? SEND_BATCH : ""}.`;
+  const sendSteps = `${sendStepsText(chain, quote.steps, { one: action, batch: Boolean(quote.batch) })}${register}`;
   const low = lowHealthFactor
     ? ` That is under ${HEALTH_FACTOR_WARN}, where liquidation gets closer as prices move: make sure the user wants it before their wallet opens; a smaller amount leaves it higher.`
     : "";

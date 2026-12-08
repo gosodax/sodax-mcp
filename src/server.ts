@@ -155,8 +155,9 @@ const MONEY_MARKET_INSTRUCTIONS = [
   "Look a token up with `sodax_resolve_token` and read a balance with `sodax_get_balance`, each with for:",
   "moneyMarket; never guess a token or an address.",
   "After the user's wallet sends the last step, call `sodax_mm_submit_and_track` with the actionId and that",
-  "transaction's hash: it submits it, so call it at least once, and never send one again: nothing here is cancelled",
-  "or comes back by itself once sent. Every money market tool result, errors included, carries nextAction:",
+  "transaction's hash: it submits it, so call it at least once. Never send the same action again, except as its result",
+  "says once its own transaction failed on chain (that moved nothing): nothing here is cancelled or comes back by itself",
+  "once sent. Every money market tool result, errors included, carries nextAction:",
   `follow it until the result is terminal, or read its nextStep; the \`${NEXT_ACTION_URI}\` resource says how to run it.`,
   MONEY_MARKET_HELP,
 ].join(" ");
