@@ -15,7 +15,6 @@ import {
   TOOLSET_SCOPES,
   type ToolSelection,
   apiKeyStatus,
-  keyRefusalError,
   profileFromRequest,
   recordedToolset,
   selectToolsets,
@@ -55,32 +54,6 @@ function refuse(res: Response, error: ConnectionError): undefined {
     .status(error.httpStatus)
     .json({ jsonrpc: "2.0", error: { code: error.rpcCode, message: error.message }, id: null });
   return undefined;
-}
-
-/**
- * The context a POST /messages runs in: its SSE session's, with the message's own key. A session opened
- * with a key serves its tools only to messages that send that key; undefined once a message is refused.
- * With a key check, each message's key is checked again, so a key revoked mid-session is recorded, and
- * `enforce` refuses it on a session that has keyed tools (`keyed`) the key no longer passes for.
- */
-export function messageContext(
-  session: RequestContext,
-  req: Request,
-  res: Response,
-  keyChecker?: KeyChecker,
-  keyed: readonly KeyedToolset[] = [],
-): RequestContext | undefined {
-  const apiKey = callerApiKey(req);
-  if (session.apiKey !== undefined && apiKey !== session.apiKey) {
-    const message = "Send each message with the x-api-key this SSE session was opened with.";
-    return refuse(res, new ConnectionError(403, "SSE_KEY_MISMATCH", message));
-  }
-  // A keyed session's messages carry its key, so this verdict replaces the one it opened with.
-  const { check, refused } = checkKey(res, apiKey, keyChecker, keyed[0] ?? "swap");
-  const toolset = keyed.find(name => refused?.[name]);
-  const refusal = toolset && refused?.[toolset];
-  if (toolset && refusal) return refuse(res, keyRefusalError(refusal, toolset));
-  return { ...session, apiKey, keyCheck: check };
 }
 
 /** A connection's settings, resolved once; undefined once it has been refused. */

@@ -1,9 +1,8 @@
 import type { Request, Response } from "express";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { messageContext, resolveConnection } from "./connection.js";
+import { resolveConnection } from "./connection.js";
 import type { KeyChecker, KeyLookup } from "./services/apiKeyVerification.js";
 import { logger } from "./services/logger.js";
-import type { RequestContext } from "./services/requestContext.js";
 
 const KEY = "sodax_test-key_1";
 
@@ -150,37 +149,6 @@ describe("resolveConnection", () => {
   });
 });
 
-describe("messageContext", () => {
-  function onSession(session: { apiKey?: string }, headers: Record<string, string>) {
-    const res = fakeRes();
-    return { context: messageContext(session, fakeReq({}, headers), res as unknown as Response), res };
-  }
-
-  it("runs a message with the key its session was opened with", () => {
-    const { context, res } = onSession({ apiKey: KEY }, { "x-api-key": KEY });
-    expect(context).toEqual({ apiKey: KEY });
-    expect(res.status).not.toHaveBeenCalled();
-  });
-
-  it.each([{}, { "x-api-key": "sodax_another-key" }])(
-    "refuses a keyed session's message without that key (%o), so its swap tools never run under another",
-    headers => {
-      const { context, res } = onSession({ apiKey: KEY }, headers);
-      expect(context).toBeUndefined();
-      expect(res.status).toHaveBeenCalledWith(403);
-      expect(res.locals.refusal).toBe("SSE_KEY_MISMATCH");
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({ error: expect.objectContaining({ code: -32000 }) }),
-      );
-    },
-  );
-
-  it("runs a keyless session's message with its own key, if any", () => {
-    expect(onSession({}, {}).context).toEqual({ apiKey: undefined });
-    expect(onSession({}, { "x-api-key": KEY }).context).toEqual({ apiKey: KEY });
-  });
-});
-
 describe("with a key check", () => {
   const OTHER_KEY = "sodax_test-key_2";
   /** A keyset holding `held` (KEY by default), with that entry's org status and scopes; `null` is no keyset yet. */
@@ -242,14 +210,6 @@ describe("with a key check", () => {
       const connection = resolveConnection(req, res as unknown as Response, false, true, keyChecker);
       expect(connection?.toolsets).toMatchObject({ swap: false, bridge: true });
       expect(res.locals.keyCheck).toEqual(OK);
-    });
-
-    it("refuses a bridge session's message once its key no longer passes, in enforce", () => {
-      const res = fakeRes();
-      const req = fakeReq({}, { "x-api-key": KEY });
-      const context = messageContext({ apiKey: KEY }, req, res as unknown as Response, checker("enforce"), ["bridge"]);
-      expect(context).toBeUndefined();
-      expect(res.locals.refusal).toBe("API_KEY_SCOPE");
     });
   });
 
@@ -331,68 +291,6 @@ describe("with a key check", () => {
       const malformed = resolve(fakeReq({}, { "x-api-key": `Bearer ${KEY}` }), true, checker("enforce"));
       expect(malformed.connection?.context.keyCheck).toBeUndefined();
       expect(malformed.res.locals.keyCheck).toBeUndefined();
-    });
-  });
-
-  describe("messageContext", () => {
-    function onMessage(session: RequestContext, headers: Record<string, string>, keyChecker: KeyChecker, swap = true) {
-      const res = fakeRes();
-      return {
-        context: messageContext(
-          session,
-          fakeReq({}, headers),
-          res as unknown as Response,
-          keyChecker,
-          swap ? ["swap"] : [],
-        ),
-        res,
-      };
-    }
-    const opened: RequestContext = { apiKey: KEY, keyCheck: OK };
-    const revoked = (mode: "monitor" | "enforce") => checker(mode, {}, OTHER_KEY);
-
-    it("checks each message's key again and records this message's verdict", () => {
-      const { context, res } = onMessage(opened, { "x-api-key": KEY }, checker("enforce"));
-      expect(context).toEqual({ apiKey: KEY, keyCheck: OK });
-      expect(res.locals.keyCheck).toEqual(OK);
-    });
-
-    it("refuses a swap session's message once its key is revoked, in enforce", () => {
-      const { context, res } = onMessage(opened, { "x-api-key": KEY }, revoked("enforce"));
-      expect(context).toBeUndefined();
-      expect(res.status).toHaveBeenCalledWith(403);
-      expect(res.locals.refusal).toBe("API_KEY_UNKNOWN");
-      expect(res.locals.keyCheck).toEqual({ outcome: "unknown_key" });
-    });
-
-    it("refuses a swap session's message once its org is suspended, in enforce", () => {
-      const { context, res } = onMessage(opened, { "x-api-key": KEY }, checker("enforce", { orgStatus: "suspended" }));
-      expect(context).toBeUndefined();
-      expect(res.status).toHaveBeenCalledWith(403);
-      expect(res.locals.refusal).toBe("ORG_SUSPENDED");
-    });
-
-    it("records, but serves, a revoked key's message in monitor", () => {
-      const { context, res } = onMessage(opened, { "x-api-key": KEY }, revoked("monitor"));
-      expect(context).toEqual({ apiKey: KEY, keyCheck: { outcome: "unknown_key" } });
-      expect(res.status).not.toHaveBeenCalled();
-    });
-
-    it("records ok once a keyset arrives on a session opened without one", () => {
-      const session: RequestContext = { apiKey: KEY, keyCheck: { outcome: "snapshot_unavailable" } };
-      expect(onMessage(session, { "x-api-key": KEY }, checker("monitor")).context?.keyCheck).toEqual(OK);
-    });
-
-    it("never refuses a session without swap tools, only records", () => {
-      const { context, res } = onMessage({}, { "x-api-key": OTHER_KEY }, checker("enforce"), false);
-      expect(context).toEqual({ apiKey: OTHER_KEY, keyCheck: { outcome: "unknown_key" } });
-      expect(res.status).not.toHaveBeenCalled();
-    });
-
-    it("keeps the key-mismatch refusal first", () => {
-      const { res } = onMessage(opened, { "x-api-key": OTHER_KEY }, checker("enforce"));
-      expect(res.locals.refusal).toBe("SSE_KEY_MISMATCH");
-      expect(res.locals.keyCheck).toBeUndefined();
     });
   });
 });

@@ -126,7 +126,7 @@ const KEY_REFUSALS: Record<
 const refusalMessage = (outcome: KeyRefusal, toolset: KeyedToolset) => KEY_REFUSALS[outcome].message(toolset);
 
 /** The refusal for a key the keyset failed, as the toolset's own profile gets it. */
-export function keyRefusalError(outcome: KeyRefusal, toolset: KeyedToolset = "swap"): ConnectionError {
+function keyRefusalError(outcome: KeyRefusal, toolset: KeyedToolset = "swap"): ConnectionError {
   const { httpStatus, code } = KEY_REFUSALS[outcome];
   return new ConnectionError(httpStatus, code, refusalMessage(outcome, toolset));
 }
