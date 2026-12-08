@@ -30,6 +30,12 @@ const ACCOUNT = "their SODAX account on Sonic (the hub wallet SODAX keeps for th
 
 const percent = (value: number) => `${value.toFixed(2)}%`;
 
+/** Says which of `named` have no USD price: told to show a USD value, an agent would otherwise show $0 or invent one. */
+const unpriced = (named: string[]) =>
+  named.length === 0
+    ? ""
+    : ` No USD price now for ${named.join(", ")}: show ${named.length === 1 ? "it" : "them"} in the asset only, never as $0.`;
+
 // ── Reads ───────────────────────────────────────────────────────────────
 
 /** `unread` names the vaults whose read failed: the list goes without them, and says so. */
@@ -38,7 +44,7 @@ export function vaultsDecision(vaults: VaultFacts[], unread: string[] = []): Dec
     unread.length > 0 ? ` ${unread.join(", ")} couldn't be read right now: say so, and that a later try may.` : "";
   if (vaults.length === 0) return done(`There is no leverage vault to show right now: tell the user.${missed}`);
   return done(
-    `Show the user the vaults: each one's net yield a year (netAprPercent: what it earns less what it pays to borrow, which can be negative), its parts, its exposure (how much of the asset it holds for each 1 deposited, the rest borrowed) and what it holds in all. A deposit swaps a token into a vault's shares; ${QUOTE} prices one.${missed}`,
+    `Show the user the vaults: each one's net yield a year (netAprPercent: what it earns less what it pays to borrow, which can be negative), its parts, its exposure (how much of the asset it holds for each 1 deposited, the rest borrowed) and what it holds in all.${unpriced(vaults.filter(vault => vault.totalAssets.usd === null).map(vault => `what ${vault.name} holds`))} A deposit swaps a token into a vault's shares; ${QUOTE} prices one.${missed}`,
   );
 }
 
@@ -50,7 +56,7 @@ export function positionDecision({ rows, chainsRead }: Positions): Decision {
     );
   }
   return done(
-    `Show the user what they hold: each row's shares, what they redeem for now in the vault's asset, and its USD value. That is the value now, not what was earned. Each row's chain is the one they were deposited from, and the only one a withdraw of them can be signed on (${PREPARE.withdraw}'s fromChain, with the same address).`,
+    `Show the user what they hold: each row's shares, what they redeem for now in the vault's asset, and its USD value. That is the value now, not what was earned. Each row's chain is the one they were deposited from, and the only one a withdraw of them can be signed on (${PREPARE.withdraw}'s fromChain, with the same address).${unpriced(rows.filter(row => row.usd === null).map(row => `${row.vault} through ${row.chain.name}`))}`,
   );
 }
 
@@ -162,7 +168,7 @@ export function trackDecision(result: LeverageTrackResult): Decision {
   const decision = stateDecision(words, result);
   const { held } = result;
   if (!held) return decision;
-  const usd = held.usd ? ` (about $${held.usd})` : "";
+  const usd = held.usd ? ` (about $${held.usd})` : " (no USD price for it now: show it in the asset only, never as $0)";
   return {
     ...decision,
     nextStep: `${decision.nextStep} The user's SODAX account on Sonic now holds ${held.shares} ${held.vault} through ${held.chain.name}, worth ${held.asset.amount} ${held.asset.symbol}${usd}; ${POSITION} shows it any time, as the wallet won't.`,
