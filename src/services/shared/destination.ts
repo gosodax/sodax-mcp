@@ -78,11 +78,11 @@ export async function checkAccountExists(account: Account, field = "toAddress"):
 export async function readRecipient(recipient: Recipient): Promise<RecipientCheck | "not_ready"> {
   const { chainType, token, address, amount } = recipient;
   if (chainType !== "NEAR" && chainType !== "STELLAR") return "not_needed";
-  const [ready] = await Promise.all([
-    readOn(recipient, () => recipientReady(chainType, token.address, address, amount)),
-    checkAccountExists(recipient),
-  ]);
-  return ready ? "ok" : "not_ready";
+  // Read together, the account awaited first: a name nobody holds is refused even when the storage read failed.
+  const ready = readOn(recipient, () => recipientReady(chainType, token.address, address, amount));
+  ready.catch(() => {});
+  await checkAccountExists(recipient);
+  return (await ready) ? "ok" : "not_ready";
 }
 
 export async function checkRecipient(recipient: Recipient): Promise<RecipientCheck> {

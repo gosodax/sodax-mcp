@@ -37,6 +37,15 @@ describe("a NEAR recipient", () => {
     expect(walletBalance).not.toHaveBeenCalled();
   });
 
+  it("is refused as missing even when its storage read failed, the account read answering last", async () => {
+    vi.mocked(recipientReady).mockRejectedValue(new Error("rpc down"));
+    vi.mocked(walletBalance).mockImplementation(() => new Promise(done => setTimeout(() => done(null), 5)));
+    await expect(checkRecipient(near("nobody.near", "wrap.near"))).rejects.toMatchObject({
+      code: "INVALID_ADDRESS",
+      details: { field: "toAddress" },
+    });
+  });
+
   it("fails as the check's read when the account can't be read, never as missing", async () => {
     vi.mocked(walletBalance).mockRejectedValue(new Error("rpc down"));
     await expect(checkRecipient(near("alice.near"))).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
