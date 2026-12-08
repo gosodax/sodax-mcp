@@ -66,8 +66,8 @@ function wrongCancel(what: string, chain: string, reason: "reverted" | "no_log" 
 }
 
 /** The swap's own end, whatever cancel was sent: filled, cancelled, or being refunded. */
-function ended(row: SubmitTxStatus | null, record: IntentRecord): CancelState | undefined {
-  const reason = whyNotCancellable(row, record);
+function ended(row: SubmitTxStatus | null, relayedForRefund: boolean): CancelState | undefined {
+  const reason = whyNotCancellable(row, relayedForRefund);
   if (reason === "cancelled") return { status: "cancelled" };
   if (reason === "solved" || reason === "refunding") return { status: "not_cancellable", reason };
   return undefined;
@@ -216,17 +216,18 @@ async function cancelState(
     throw error;
   });
   const now = Date.now();
+  const relayedForRefund = found.refundRelayedTx === txHash;
   // A cancel the wallet sent; the swap's own end comes first.
   const sent = found.cancelTxHash;
   if (sent) {
-    const end = ended(row, found);
+    const end = ended(row, relayedForRefund);
     if (end) return end.status === "cancelled" ? { ...end, cancelTxHash: sent } : end;
     const record = found.cancelTakenAt === undefined ? await takeCancel(flow, found, source, named) : found;
     return waitedFor(record, record.cancelTxHash ?? sent, now);
   }
   // The swap's own end first. Past the time a swap is followed, a cancel taken now would outlive the quote it is kept
   // on, whatever its row still waits for (not on the hub yet, say).
-  const why = whyNotCancellable(row, found);
+  const why = whyNotCancellable(row, relayedForRefund);
   const over = why === "solved" || why === "cancelled" || why === "refunding";
   const reason = over ? why : now >= followedUntil(found) ? "too_late" : why;
   if (reason) return { status: "not_cancellable", reason };

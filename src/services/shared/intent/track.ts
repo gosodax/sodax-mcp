@@ -43,7 +43,8 @@ export type TrackInput = { txHash: string; quoteId: string };
  * there is expired, so the service refunds it. From the hub the intent exists already and is refunded without a relay.
  * Before the deadline a refusal is of the intent itself, and no relay would help. A vault withdraw's message is
  * relayed the same way though nothing left the wallet: unrelayed, it stays one anyone can relay later. Relayed once, it
- * isn't again.
+ * isn't again. One transaction per quote is relayed: another sent under it (the step signed twice) is a person's, with
+ * the operator alerted.
  */
 async function refundExpired(
   flow: IntentFlow,
@@ -51,7 +52,8 @@ async function refundExpired(
   now: number,
 ): Promise<FollowState | undefined> {
   if (now < deadlineMs(record)) return undefined;
-  if (source.kind === "hub" || record.refundRelayedAt !== undefined) return { status: "failed", funds: "returning" };
+  if (source.kind === "hub" || record.refundRelayedTx === txHash) return { status: "failed", funds: "returning" };
+  if (record.refundRelayedTx !== undefined) return undefined;
   const data = source.adapter.commitsHash ? record.relayData : undefined;
   const relayed = await relaySpokeTx(flow.base, relayIdOf(record), txHash, data).catch(error => {
     // Past the send, a key refusal is retried like an outage; a refusal of the relay is the operator's, with the
@@ -61,8 +63,12 @@ async function refundExpired(
     return false;
   });
   if (!relayed) return undefined;
-  await flow.records.refundRelayed(record);
-  logger.info(logFields(record, source), "Relayed an expired intent's transaction for refund");
+  logger.info(
+    { ...logFields(record, source), "tx.hash": txHash },
+    "Relayed an expired intent's transaction for refund",
+  );
+  // Another deposit tracked at the same time may have been recorded first: this one is then a person's too.
+  if ((await flow.records.refundRelayed(record, txHash)).refundRelayedTx !== txHash) return undefined;
   return { status: "failed", funds: "returning" };
 }
 

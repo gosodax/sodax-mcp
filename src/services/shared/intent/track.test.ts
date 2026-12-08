@@ -169,6 +169,31 @@ describe("trackIntent", () => {
       expect(relaySpokeTx).toHaveBeenCalledTimes(1);
     });
 
+    it("hands a second deposit refused under the same quote to a person, never reported as the first's refund", async () => {
+      const { id } = await prepare();
+      const second = `0x${"b".repeat(64)}`;
+      expect(await track(id)).toMatchObject({ status: "failed", funds: "returning" });
+      expect(await track(id, second)).toMatchObject({
+        status: "needs_support",
+        reason: "submit_refused",
+        alerted: true,
+      });
+      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(
+        SODAX_SWAPS_BASE_URL,
+        FROM_SPOKE.intent.srcChain,
+        TX,
+        undefined,
+      );
+      // The first deposit's own answer stands.
+      expect(await track(id)).toMatchObject({ status: "failed", funds: "returning" });
+    });
+
+    it("says only one of two deposits tracked at once is refunding: the other is a person's", async () => {
+      const { id } = await prepare();
+      const states = await Promise.all([track(id), track(id, `0x${"b".repeat(64)}`)]);
+      expect(states.map(({ status }) => status).sort()).toEqual(["failed", "needs_support"]);
+    });
+
     it("sends the relay data with a deposit whose chain commits only its hash", async () => {
       const { id } = await prepare(FROM_SPOKE, { srcChainKey: "solana" });
       const signature = "5".repeat(88);
