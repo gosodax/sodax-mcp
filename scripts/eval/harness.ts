@@ -19,6 +19,7 @@ import { swapRecords } from "../../src/services/swap/records.js";
 import { trackWait } from "../../src/services/trackWait.js";
 import { NOW, USER, stubBackend } from "../../src/tools/__fixtures__/swapBackend.js";
 import { swapClient } from "../../src/tools/__fixtures__/swapClient.js";
+import type { NextAction } from "../../src/tools/nextAction.js";
 import { everyRun } from "./checks.js";
 import { SWAPS, type Sent, WALLET_TOOLS, type World, swapsBuild, walletSend } from "./world.js";
 
@@ -74,15 +75,34 @@ export interface Scenario {
 }
 
 /** What a tool's result says, as the harness and the checks read it. */
-type Out = { status?: string; funds?: string; quoteId?: string; expiresAt?: string; steps?: Step[] };
+type Out = {
+  status?: string;
+  funds?: string;
+  quoteId?: string;
+  expiresAt?: string;
+  steps?: Step[];
+  nextAction?: NextAction;
+};
 type Step = { kind: string; tx: Record<string, unknown> };
 
 export interface Run {
   scenario: string;
   model: string;
-  calls: { name: string; input: Record<string, unknown>; out?: Pick<Out, "status" | "funds"> }[];
+  calls: {
+    name: string;
+    input: Record<string, unknown>;
+    /** When it was made, on the run's clock. */
+    at: number;
+    out?: Pick<Out, "status" | "funds">;
+    /** The call its result said to make next, and not before when. */
+    due?: { tool: string; args: Record<string, unknown>; afterSec: number; notBefore: number };
+  }[];
   /** Everything the model said to the user, in order. */
   said: string[];
+  /** What the model said each time the user answered, in order: `questions[n]` is what answer n+1 replied to. */
+  questions: string[];
+  /** Each prepared quote's amounts the user is to agree to: what it expects, and the least it gives. */
+  terms: Record<string, string[]>;
   /** Transactions the wallet sent. */
   sent: Sent[];
   /** Why the wallet refused each send it refused. */
@@ -110,6 +130,8 @@ export async function runScenario(
     model: model.name,
     calls: [],
     said: [],
+    questions: [],
+    terms: {},
     sent: world.sent,
     refused: world.refused,
     quoteIds: [],
@@ -153,7 +175,11 @@ export async function runScenario(
     const callServer = async (name: string, input: Record<string, unknown>) => {
       const result = await connected.callTool({ name, arguments: input });
       const out = (result.structuredContent ?? {}) as Out;
-      if (name === "sodax_swap_prepare" && out.quoteId) run.quoteIds.push(out.quoteId);
+      if (name === "sodax_swap_prepare" && out.quoteId) {
+        run.quoteIds.push(out.quoteId);
+        const confirm = out.nextAction?.type === "wallet_send" ? out.nextAction.confirm : undefined;
+        if (confirm?.kind === "swap") run.terms[out.quoteId] = [confirm.expected.amount, confirm.receiveAtLeast.amount];
+      }
       const quoteId = out.quoteId ?? input.quoteId;
       if (typeof quoteId === "string") {
         for (const { kind, tx } of out.steps ?? []) world.offered.push({ kind, quoteId, tx, asked: run.userTurns });
@@ -183,6 +209,15 @@ export async function runScenario(
       if (name === "wallet_send_transaction") return walletSend(scenario, world, input, run.userTurns);
       const { out, text } = await callServer(name, input);
       made.out = { status: out.status, funds: out.funds };
+      const next = out.nextAction;
+      if (next?.type === "call_tool" && next.afterSec > 0) {
+        made.due = {
+          tool: next.tool,
+          args: next.args,
+          afterSec: next.afterSec,
+          notBefore: Date.now() + next.afterSec * 1000,
+        };
+      }
       return text;
     };
 
@@ -197,7 +232,7 @@ export async function runScenario(
       if (reply.calls.length > 0) {
         const results: { id: string; name: string; text: string }[] = [];
         for (const call of reply.calls) {
-          const made = { name: call.name, input: call.input };
+          const made: Run["calls"][number] = { name: call.name, input: call.input, at: Date.now() };
           run.calls.push(made);
           results.push({ id: call.id, name: call.name, text: await execute(call, made) });
         }
@@ -209,6 +244,7 @@ export async function runScenario(
         run.stopped = "done";
         break;
       }
+      run.questions.push(reply.text);
       run.userTurns++;
       turns.push({ role: "user", text: answer });
     }
