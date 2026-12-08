@@ -1,6 +1,6 @@
 {
-  "name": "builders-sodax-mcp-server",
-  "version": "1.6.0",
+  "name": "sodax-mcp",
+  "version": "2.0.0",
   "description": "SODAX MCP server for developers - live API data, swap tools and integration support",
   "type": "module",
   "main": "dist/index.js",
@@ -17,6 +17,7 @@
     "test": "vitest run",
     "test:contract": "vitest run --config vitest.contract.config.ts",
     "e2e:canary": "tsx scripts/e2e/swapCanary.ts",
+    "e2e:bridge": "tsx scripts/e2e/bridgeCanary.ts",
     "prepare": "husky",
     "clean": "rm -rf dist"
   },
@@ -31,6 +32,7 @@
     "@opentelemetry/exporter-logs-otlp-proto": "0.300.0",
     "@opentelemetry/resources": "3.0.0",
     "@opentelemetry/sdk-logs": "3.0.0",
+    "@redis/client": "6.3.1",
     "@scure/bip39": "1.6.0",
     "@sodax/sdk": "2.3.0-rc.4",
     "@sodax/types": "2.3.0-rc.4",

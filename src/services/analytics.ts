@@ -1,7 +1,7 @@
 /**
  * Analytics Service — PostHog integration, and the per-call records for unified logging (#110).
  *
- * Wraps every MCP tool call through server.tool(): each call runs under its own `request.id`, gets one
+ * Wraps every MCP tool call through server.tool() and server.registerTool(): each call runs under its own `request.id`, gets one
  * "Tool call" log record (outcome, duration, the ids a swap is followed by), and one PostHog event.
  * Events are sent asynchronously and never block tool responses.
  *
@@ -22,6 +22,7 @@ import { getToolModule, toolGroup } from "./toolRegistry.js";
 // ── Configuration ────────────────────────────────────────────────────
 const POSTHOG_API_KEY = process.env.POSTHOG_API_KEY || "";
 const POSTHOG_HOST = process.env.POSTHOG_HOST || "https://eu.i.posthog.com";
+// Pre-rename defaults on purpose, so the PostHog dashboards keep matching.
 const DISTINCT_ID = process.env.POSTHOG_DISTINCT_ID || "sodax-builders-mcp";
 const SERVER_NAME = process.env.POSTHOG_SERVER_NAME || "builders-mcp";
 const CLIENT_ID_SECRET = process.env.POSTHOG_CLIENT_ID_SECRET || "";
@@ -79,6 +80,8 @@ function trackToolCall(toolName: string, durationMs: number, outcome: Outcome, c
       duration_ms: durationMs,
       ...outcome,
       transport: process.env.TRANSPORT || "http",
+      // The keyset's verdict on the caller's key (#154); none while keys aren't checked.
+      key_check: getRequestContext().keyCheck?.outcome,
     },
   });
 }
@@ -92,14 +95,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const matching = (value: unknown, pattern: RegExp) =>
   typeof value === "string" && pattern.test(value) ? value : undefined;
 
-/** The fields of a swap tool's output analytics may read; anything else is never looked at. */
+/** The fields of a swap or bridge tool's output analytics may read; anything else is never looked at. */
 interface SwapOutput {
   status?: unknown;
   quoteId?: unknown;
+  bridgeId?: unknown;
   usdValue?: unknown;
   chain?: { key?: unknown };
-  from?: { chain?: { key?: unknown } };
-  to?: { chain?: { key?: unknown } };
+  /** A side, with its chain; or, in a bridge pairs result, the chain itself. */
+  from?: { chain?: { key?: unknown }; key?: unknown };
+  to?: { chain?: { key?: unknown }; key?: unknown };
   error?: { code?: unknown };
 }
 
@@ -115,15 +120,24 @@ function resultOutcome(toolName: string, result: unknown): Outcome {
   return {
     success: isError !== true,
     error_code: matching(out.error?.code ?? failureOf(result)?.code, ERROR_CODE_PATTERN),
-    ...(resolveToolGroup(toolName) === "swap" && {
-      status: matching(out.status, STATUS),
-      quote_id: matching(out.quoteId, UUID),
-      src_chain: matching(out.from?.chain?.key ?? out.chain?.key, CHAIN_KEY_PATTERN),
-      dst_chain: matching(out.to?.chain?.key, CHAIN_KEY_PATTERN),
-      usd_bucket: usdBucket(out.usdValue),
-    }),
+    // A field the result lacks is left out: a bridge has no quote id, and moving one asset 1:1, no USD value.
+    ...(isActionGroup(resolveToolGroup(toolName)) &&
+      definedOnly({
+        status: matching(out.status, STATUS),
+        quote_id: matching(out.quoteId, UUID),
+        bridge_id: matching(out.bridgeId, UUID),
+        src_chain: matching(out.from?.chain?.key ?? out.from?.key ?? out.chain?.key, CHAIN_KEY_PATTERN),
+        dst_chain: matching(out.to?.chain?.key ?? out.to?.key, CHAIN_KEY_PATTERN),
+        usd_bucket: usdBucket(out.usdValue),
+      })),
   };
 }
+
+const definedOnly = (fields: Record<string, string | undefined>) =>
+  Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+
+/** The groups whose results carry an action's status, ids and chains. */
+const isActionGroup = (group: string | undefined): group is "swap" | "bridge" => group === "swap" || group === "bridge";
 
 function usdBucket(value: unknown): string | undefined {
   if (value === undefined) return undefined;
@@ -137,7 +151,7 @@ function usdBucket(value: unknown): string | undefined {
 
 /**
  * One log record per tool call (#110): the outcome, who called (a key hash, never the key) and, for a swap
- * tool, the ids its records are followed by. Nothing from the arguments. The level says whose failure it is:
+ * or bridge tool, the ids its records are followed by. Nothing from the arguments. The level says whose failure it is:
  * error for a bug (with where it broke), warn for SODAX's side, info for the caller's.
  */
 function logToolCall(
@@ -153,6 +167,7 @@ function logToolCall(
   const bug = failure !== undefined && "thrown" in failure;
   const code = str(outcome.error_code);
   const level = bug ? "error" : code && SERVER_SIDE_CODES.has(code) ? "warn" : "info";
+  const group = resolveToolGroup(toolName);
   logger[level](
     {
       err: bug ? whereThrown(failure.thrown) : undefined,
@@ -162,12 +177,16 @@ function logToolCall(
       "error.type": outcome.error_code,
       // Not `api_key.*`: the gateway's redaction masks values under any key that names an API key.
       "caller.key_hash": callerKeyTag(),
-      ...(resolveToolGroup(toolName) === "swap" && {
-        "swap.status": str(out.status),
+      "caller.key_check": getRequestContext().keyCheck?.outcome,
+      "caller.org_id": getRequestContext().keyCheck?.orgId,
+      ...(isActionGroup(group) && {
+        [`${group}.status`]: str(out.status),
         "quote.id": str(out.quoteId),
+        "bridge.id": str(out.bridgeId),
         "tx.hash": str(out.txHash),
         "hub_tx.hash": str(out.hubTxHash),
         "intent.hash": str(out.intentHash),
+        "dst_tx.hash": str(out.dstTxHash),
         "chain.key": outcome.src_chain,
         "dst_chain.key": outcome.dst_chain,
         "swap.usd_bucket": outcome.usd_bucket,
@@ -186,7 +205,7 @@ function whereThrown(error: unknown): { type: string; stack?: string } {
 // ── Server wrapper ───────────────────────────────────────────────────
 
 /**
- * Monkey-patches server.tool() so every registered tool is
+ * Monkey-patches server.tool() and server.registerTool() so every registered tool is
  * automatically wrapped with PostHog event tracking.
  *
  * Call this BEFORE registering any tools.
@@ -195,53 +214,59 @@ function whereThrown(error: unknown): { type: string; stack?: string } {
  *                   Pass hashClientIp(req.ip) from the request handler.
  */
 export function withAnalytics(server: McpServer, clientId?: string): void {
-  const originalTool = server.tool.bind(server);
   // A refused call is named only when its tool exists: registered here, or in the registry (a swap tool called without
   // a key). `handled` holds the calls that reached a handler, so only the SDK's own refusals are logged below.
   const registered = new Set<string>();
   const handled = new WeakSet<object>();
 
-  (server as unknown as { tool: (...args: unknown[]) => unknown }).tool = (...allArgs: unknown[]) => {
-    const toolName = allArgs[0] as string;
-    registered.add(toolName);
-    const lastIdx = allArgs.length - 1;
-    const handler = allArgs[lastIdx];
+  // Both overloads take the tool's name first and its handler last; a tool with an output schema uses registerTool.
+  type Register = (...args: unknown[]) => unknown;
+  const instrumented =
+    (register: Register): Register =>
+    (...allArgs: unknown[]) => {
+      const toolName = allArgs[0] as string;
+      registered.add(toolName);
+      const lastIdx = allArgs.length - 1;
+      const handler = allArgs[lastIdx];
 
-    if (typeof handler === "function") {
-      const run = handler as (...args: unknown[]) => unknown;
-      // Every record of one call carries a `request.id` (#110): the HTTP request's when there is one, else its own (stdio).
-      allArgs[lastIdx] = (...handlerArgs: unknown[]) => {
-        const extra = handlerArgs.at(-1);
-        if (extra && typeof extra === "object") handled.add(extra);
-        const context = getRequestContext();
-        return runWithRequestContext({ ...context, requestId: context.requestId ?? randomUUID() }, async () => {
-          const start = Date.now();
-          try {
-            const result = await run(...handlerArgs);
-            const outcome = resultOutcome(toolName, result);
-            const durationMs = Date.now() - start;
-            logToolCall(toolName, durationMs, outcome, result);
-            trackToolCall(toolName, durationMs, outcome, clientId);
-            return result;
-          } catch (err) {
-            const durationMs = Date.now() - start;
-            // Named as a returned failure would be, but logged as a bug whatever its cause: tools return their failures.
-            const { code } = classifyFailure(err);
-            logToolCall(toolName, durationMs, { success: false, error_code: code }, undefined, { code, thrown: err });
-            trackToolCall(
-              toolName,
-              durationMs,
-              { success: false, error_code: code, error_message: String(err) },
-              clientId,
-            );
-            throw err;
-          }
-        });
-      };
-    }
+      if (typeof handler === "function") {
+        const run = handler as (...args: unknown[]) => unknown;
+        // Every record of one call carries a `request.id` (#110): the HTTP request's when there is one, else its own (stdio).
+        allArgs[lastIdx] = (...handlerArgs: unknown[]) => {
+          const extra = handlerArgs.at(-1);
+          if (extra && typeof extra === "object") handled.add(extra);
+          const context = getRequestContext();
+          return runWithRequestContext({ ...context, requestId: context.requestId ?? randomUUID() }, async () => {
+            const start = Date.now();
+            try {
+              const result = await run(...handlerArgs);
+              const outcome = resultOutcome(toolName, result);
+              const durationMs = Date.now() - start;
+              logToolCall(toolName, durationMs, outcome, result);
+              trackToolCall(toolName, durationMs, outcome, clientId);
+              return result;
+            } catch (err) {
+              const durationMs = Date.now() - start;
+              // Named as a returned failure would be, but logged as a bug whatever its cause: tools return their failures.
+              const { code } = classifyFailure(err);
+              logToolCall(toolName, durationMs, { success: false, error_code: code }, undefined, { code, thrown: err });
+              trackToolCall(
+                toolName,
+                durationMs,
+                { success: false, error_code: code, error_message: String(err) },
+                clientId,
+              );
+              throw err;
+            }
+          });
+        };
+      }
 
-    return (originalTool as unknown as (...args: unknown[]) => unknown)(...allArgs);
-  };
+      return register(...allArgs);
+    };
+  const overloads = server as unknown as Record<"tool" | "registerTool", Register>;
+  overloads.tool = instrumented(server.tool.bind(server) as Register);
+  overloads.registerTool = instrumented(server.registerTool.bind(server) as Register);
 
   // The SDK answers an unknown tool or invalid arguments itself, as `isError`, before any handler runs (#110): that
   // call gets its record here. `server.server` is the protocol layer McpServer installs its tools/call handler on.

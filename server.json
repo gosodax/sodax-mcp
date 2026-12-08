@@ -1,40 +1,40 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.gosodax/builders-mcp",
-  "title": "SODAX Builders MCP",
+  "name": "io.github.gosodax/sodax-mcp",
+  "title": "SODAX MCP",
   "description": "Cross-network DeFi data, SDK docs, and swap tools that quote and track swaps the user's wallet signs",
-  "version": "1.6.0",
+  "version": "2.0.0",
   "repository": {
-    "url": "https://github.com/gosodax/builders-sodax-mcp-server",
+    "url": "https://github.com/gosodax/sodax-mcp",
     "source": "github"
   },
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://builders.sodax.com/mcp",
+      "url": "https://mcp.sodax.com/mcp",
       "headers": [
         {
           "name": "x-api-key",
-          "description": "SODAX API key. Optional for the builder tools; required for the swap tools. Forwarded on the server's data API, solver and Swaps API calls",
+          "description": "SODAX API key. Optional for the builder tools; required for the swap and bridge tools. Forwarded on the server's data API, solver, Swaps API and Bridge API calls",
           "isRequired": false,
           "isSecret": true
         },
         {
           "name": "x-sodax-profile",
-          "description": "Tools to serve: all (default: builder tools, plus swap tools with an API key), builder, or swap (needs x-api-key)",
+          "description": "Tools to serve: all (default: builder tools, plus swap and bridge tools with an API key), builder, swap or bridge (each needs x-api-key)",
           "isRequired": false,
           "isSecret": false,
-          "choices": ["all", "builder", "swap"]
+          "choices": ["all", "builder", "swap", "bridge"]
         },
         {
           "name": "x-sodax-partner-address",
-          "description": "EVM address that receives your partner fee on swap quotes. Set with x-sodax-partner-fee-bps",
+          "description": "EVM address that receives your partner fee on swaps and bridges. Set with x-sodax-partner-fee-bps",
           "isRequired": false,
           "isSecret": false
         },
         {
           "name": "x-sodax-partner-fee-bps",
-          "description": "Partner fee on swap quotes, in basis points from 1 to 100. Set with x-sodax-partner-address",
+          "description": "Partner fee on swaps and bridges, in basis points from 1 to 100. Set with x-sodax-partner-address",
           "isRequired": false,
           "isSecret": false
         }

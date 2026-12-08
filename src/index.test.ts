@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { type MockInstance, afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { bootConfig, createHttpApp, serverGauges } from "./index.js";
 import { createServer } from "./server.js";
+import type { KeyChecker } from "./services/apiKeyVerification.js";
 import { MCP_MAX_BATCH_SIZE, MCP_REQUESTS_PER_MINUTE } from "./services/httpGuards.js";
 import { logger } from "./services/logger.js";
 import { getRequestContext, runWithRequestContext } from "./services/requestContext.js";
@@ -33,15 +34,20 @@ vi.mock("./tools/docsProxy.js", async importOriginal => ({
 
 let server: Server;
 let base: string;
+/** The test servers' origins: requests to these reach the server, anything else gets the upstream stub. */
+const local: string[] = [];
 // The data API answers /health and tool calls; this suite never reaches it (100 parallel /health below).
 const realFetch = fetch;
 const upstreamStub = (...args: Parameters<typeof fetch>) =>
-  String(args[0]).startsWith(base) ? realFetch(...args) : Promise.resolve(new Response("[]", { status: 200 }));
+  local.some(origin => String(args[0]).startsWith(origin))
+    ? realFetch(...args)
+    : Promise.resolve(new Response("[]", { status: 200 }));
 
 beforeAll(async () => {
   server = createHttpApp(true).listen(0, "127.0.0.1");
   await once(server, "listening");
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  local.push(base);
 });
 
 beforeEach(() => {
@@ -67,8 +73,14 @@ const initialize = (id: number) => ({
 });
 
 // Each test sends from its own IP (trust proxy is on), so the per-IP limits don't carry over.
-function post(path: string, body: string, ip: string, headers: Record<string, string> = {}): Promise<Response> {
-  return fetch(`${base}${path}`, {
+function post(
+  path: string,
+  body: string,
+  ip: string,
+  headers: Record<string, string> = {},
+  origin = base,
+): Promise<Response> {
+  return fetch(`${origin}${path}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -160,9 +172,11 @@ describe("HTTP routes", () => {
     expect(result.structuredContent.requestId).toBe(res.headers.get("x-request-id"));
   });
 
-  it("reports on /health that unified logging is off here", async () => {
+  it("reports on /health that unified logging is off here, and that swap quotes are kept in memory", async () => {
     const res = await fetch(`${base}/health`, { headers: { "X-Forwarded-For": "198.51.100.43" } });
-    expect(((await res.json()) as { unifiedLogging: unknown }).unifiedLogging).toEqual({ on: false });
+    const body = (await res.json()) as { unifiedLogging: unknown; swapQuotes: unknown };
+    expect(body.unifiedLogging).toEqual({ on: false });
+    expect(body.swapQuotes).toEqual({ store: "memory", open: 0, openUntil: null });
   });
 
   it("sends each /mcp request's own x-api-key upstream, and none for a keyless one", async () => {
@@ -317,7 +331,7 @@ describe("HTTP routes", () => {
 
     const res = await post("/mcp", JSON.stringify(initialize(2)), "198.51.100.5");
     expect(res.status).toBe(200);
-    expect((await res.json()).result.serverInfo.name).toBe("builders-sodax-mcp-server");
+    expect((await res.json()).result.serverInfo.name).toBe("sodax-mcp");
   });
 
   it("counts /mcp against the MCP rate limit", async () => {
@@ -423,5 +437,130 @@ describe("the records about the server itself", () => {
       "docs_proxy.healthy": expect.any(Boolean),
     });
     expect(gauges).not.toHaveProperty("sse.sessions");
+  });
+});
+
+describe("with a key check", () => {
+  const KEY = "sodax_route_key_checked";
+  // The keyset the fake verifier answers from; null is no keyset yet. Tests change it to revoke or suspend.
+  let keys: Map<string, { orgStatus: string; scopes: string[] }> | null;
+  let mode: "monitor" | "enforce";
+  const keyChecker: KeyChecker = {
+    get mode() {
+      return mode;
+    },
+    keyset: {
+      hasSnapshot: () => keys !== null,
+      lookup: key => {
+        const found = keys?.get(key);
+        return found && { keyHash: "h", keyId: "k", orgId: "org-1", ...found };
+      },
+    },
+    stats: () => ({
+      hasSnapshot: keys !== null,
+      version: "v9",
+      keyCount: keys?.size ?? 0,
+      snapshotAgeMs: 1_200,
+      consecutivePollFailures: 0,
+    }),
+  };
+  let keyServer: Server;
+  let keyBase: string;
+
+  beforeAll(async () => {
+    keyServer = createHttpApp(true, false, keyChecker).listen(0, "127.0.0.1");
+    await once(keyServer, "listening");
+    keyBase = `http://127.0.0.1:${(keyServer.address() as AddressInfo).port}`;
+    local.push(keyBase);
+  });
+
+  beforeEach(() => {
+    keys = new Map([[KEY, { orgStatus: "active", scopes: ["swaps:read", "swaps:write"] }]]);
+    mode = "enforce";
+  });
+
+  afterAll(async () => {
+    keyServer.closeAllConnections();
+    await new Promise(resolve => keyServer.close(resolve));
+  });
+
+  const postKeyed = (path: string, body: unknown, ip: string) =>
+    post(path, JSON.stringify(body), ip, { "x-api-key": KEY }, keyBase);
+
+  it.each([
+    ["an unknown key", () => keys?.delete(KEY), 403, "API_KEY_UNKNOWN", "unknown_key", undefined],
+    [
+      "a suspended org",
+      () => keys?.set(KEY, { orgStatus: "suspended", scopes: [] }),
+      403,
+      "ORG_SUSPENDED",
+      "suspended",
+      "org-1",
+    ],
+    [
+      "a missing scope",
+      () => keys?.set(KEY, { orgStatus: "active", scopes: ["swaps:read"] }),
+      403,
+      "API_KEY_SCOPE",
+      "insufficient_scope",
+      "org-1",
+    ],
+    [
+      "no keyset yet",
+      () => {
+        keys = null;
+      },
+      503,
+      "KEY_CHECK_UNAVAILABLE",
+      "snapshot_unavailable",
+      undefined,
+    ],
+  ] as const)(
+    "refuses %s on the swap profile, and the record names the verdict",
+    async (_name, change, status, code, outcome, orgId) => {
+      change();
+      const info = vi.spyOn(logger, "info");
+      const res = await postKeyed("/mcp?profile=swap", initialize(1), "198.51.100.201");
+      expect(res.status).toBe(status);
+      const body = await res.json();
+      expect(body.error.code).toBe(-32000);
+      expect(JSON.stringify(body)).not.toContain(KEY);
+      const record = await httpRequestRecord(info, { "error.type": code });
+      expect(record).toMatchObject({ "http.response.status_code": status, "caller.key_check": outcome });
+      expect(record["caller.org_id"]).toBe(orgId);
+      expect(JSON.stringify(record)).not.toContain(KEY);
+    },
+  );
+
+  it("serves a key the keyset accepts, and the record names its org", async () => {
+    const info = vi.spyOn(logger, "info");
+    const res = await postKeyed("/mcp?profile=swap", initialize(1), "198.51.100.202");
+    expect(res.status).toBe(200);
+    await httpRequestRecord(info, { "http.route": "/mcp", "caller.key_check": "ok", "caller.org_id": "org-1" });
+  });
+
+  it("shows on /health whether the check works, without the key count or the keyset version", async () => {
+    const res = await fetch(`${keyBase}/health`, { headers: { "X-Forwarded-For": "198.51.100.205" } });
+    const { apiKeyVerification } = await res.json();
+    expect(apiKeyVerification).toEqual({
+      mode: "enforce",
+      hasSnapshot: true,
+      snapshotAgeMs: 1_200,
+      consecutivePollFailures: 0,
+    });
+  });
+
+  it("says the check is off on /health while it is", async () => {
+    const res = await fetch(`${base}/health`, { headers: { "X-Forwarded-For": "198.51.100.206" } });
+    expect((await res.json()).apiKeyVerification).toEqual({ mode: "off" });
+  });
+
+  it("puts the keyset's age and failures on the heartbeat", () => {
+    expect(serverGauges()()).toMatchObject({ "keyset.age_s": 1, "keyset.poll_failures": 0 });
+  });
+
+  it("names the mode on the boot record", () => {
+    expect(bootConfig({}, true, false, "enforce")["key_check.mode"]).toBe("enforce");
+    expect(bootConfig({}, true)["key_check.mode"]).toBeUndefined();
   });
 });

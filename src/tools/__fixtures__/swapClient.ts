@@ -7,11 +7,12 @@ import type { ToolSelection } from "../../services/profiles.js";
 import { initSodax } from "../../services/sodax.js";
 import type { SwapQuote } from "../../services/swap/quote.js";
 
-export const swapClient = () => mcpClient({ builder: false, swap: true });
+export const swapClient = () => mcpClient({ builder: false, swap: true, bridge: false });
+export const bridgeClient = () => mcpClient({ builder: false, swap: false, bridge: true });
 
 export async function mcpClient(toolsets: ToolSelection): Promise<Client> {
-  // The swap tools need the SDK, which the server loads at boot.
-  if (toolsets.swap) await initSodax();
+  // The swap and bridge tools need the SDK, which the server loads at boot.
+  if (toolsets.swap || toolsets.bridge) await initSodax();
   const server = await createServer(toolsets);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -37,9 +38,13 @@ export type ToolOut = Record<string, unknown> & {
 /** Calls a swap tool on a fresh connection and closes it. */
 export async function callTool<Out = ToolOut>(name: string, args: Record<string, unknown>) {
   const client = await swapClient();
+  // Listed first, so the client checks every result, errors included, against the tool's output schema.
+  await client.listTools();
   const result = await client.callTool({ name, arguments: args });
   await client.close();
-  return { isError: result.isError, out: result.structuredContent as Out };
+  // An SDK refusal of the arguments has no structuredContent, only this text.
+  const text = (result.content as { text?: string }[]).map(part => part.text ?? "").join("\n");
+  return { isError: result.isError, out: result.structuredContent as Out, text };
 }
 
 // Only sodax_swap_prepare takes these; a call with any of them goes there, any other to sodax_swap_price.
