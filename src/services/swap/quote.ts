@@ -9,7 +9,7 @@
 import { ZERO_ADDRESS_PATTERN, sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
-import { chainRead, configDisagrees, isHubSource, sourceChainFor } from "../shared/chain.js";
+import { chainRead, configDisagrees, isHubSource, logRelayData, sourceChainFor } from "../shared/chain.js";
 import { type RecipientCheck, checkRecipient } from "../shared/destination.js";
 import { ActionError, type Product } from "../shared/errors.js";
 import { ask, callAgain, pickOr } from "../shared/recovery.js";
@@ -331,6 +331,7 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
     },
     Number(deadline) * 1000 + SWAP_KEEP_MS,
   );
+  logRelayData(source, { "chain.key": from.chain.key, "quote.id": quoteId }, built.relayData);
   return {
     status: "ready",
     ...summary,
