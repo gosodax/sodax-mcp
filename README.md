@@ -396,9 +396,9 @@ pool, with no quote, deadline or cancel. From a spoke the call list is simulated
 returned, and the relay's packet, then the pool's own event on the hub, then a payout's last hop are what its status is
 read from; Sonic's own way follows.
 
-In scope: EVM spokes, Sonic, Solana, Stellar, NEAR and Injective as the source of every action, Sui as the source of a
-withdraw or a borrow, and all of them as the payout chain of a withdraw or a borrow (the same chain, or another with
-`toChain`; `toAddress` is required unless both are EVM chains). A non-EVM source signs one step, the SDK's raw
+In scope: EVM spokes, Sonic, Solana, Sui, Stellar, NEAR and Injective as the source of every action, and all of them as
+the payout chain of a withdraw or a borrow (the same chain, or another with `toChain`; `toAddress` is required unless
+both are EVM chains). A non-EVM source signs one step, the SDK's raw
 transaction for its wallet, with no approve. From Sonic each action is one transaction on the hub itself: the user's
 wallet router runs the call list in it, a supply or a repay first pulling the token into the hub wallet (so the approve
 goes to that hub wallet) or wrapping native S. It is simulated by an `eth_call` of exactly that transaction, which a
