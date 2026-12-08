@@ -2,7 +2,7 @@
  * SODAX Docs MCP Proxy Service
  *
  * Connects to the SODAX developer-docs MCP server at docs.sodax.com and proxies
- * its documentation tools through our builders server, so conceptual questions
+ * its documentation tools through this server, so conceptual questions
  * ("is chain X supported?", "how does the bridge module work?") land on live
  * docs search instead of the model's stale training priors.
  *
@@ -11,7 +11,9 @@
  * Mintlify endpoint `/mcp` (MCP protocol 2025-06-18, SSE-framed HTTP).
  */
 
+import { BadResponseError, HttpError, timedFetch } from "./http.js";
 import { logger } from "./logger.js";
+import { failedResult, markFailure } from "./toolFailure.js";
 
 // SODAX docs MCP endpoint (Mintlify). The retired GitBook endpoint was
 // `https://docs.sodax.com/~gitbook/mcp` and now 405s.
@@ -40,7 +42,7 @@ const TOOLS_CACHE_DURATION = 10 * 60 * 1000; // 10 minutes
 // re-run the initialize + tools/list round-trips (up to 30s each when upstream
 // hangs). After a failed or empty fetch we serve whatever is cached (possibly
 // nothing) for this long before trying upstream again. Startup warm-up and
-// docs_refresh bypass it via `force` / clearDocsCache().
+// docs_refresh bypass it via `force` / refreshDocsTools().
 const FAILED_FETCH_BACKOFF_MS = 60 * 1000;
 let lastFailedFetchAt = 0;
 
@@ -48,10 +50,15 @@ let lastFailedFetchAt = 0;
 // completions race on the shared state above — e.g. a slow failure finishing
 // after a success re-sets lastFailedFetchAt and leaves health false for the whole
 // TTL. So at most one fetch runs at a time and concurrent callers share it.
-// clearDocsCache() bumps the generation, so a fetch already in flight at a
-// refresh is discarded rather than overwriting the refreshed state.
+// clearDocsCache() (tests only) bumps the generation, so a fetch already in
+// flight when it runs is discarded rather than overwriting the cleared state.
 let inFlight: Promise<DocsTool[]> | null = null;
 let generation = 0;
+
+// docs_refresh is open to every caller, so it reaches upstream at most once per
+// window. It never clears the cache: other requests keep the current tools.
+const REFRESH_MIN_INTERVAL_MS = 60 * 1000;
+let lastRefreshAt = 0;
 
 // MCP session id, if the docs server issues one via the `Mcp-Session-Id`
 // response header. Mintlify currently answers statelessly (no session), so this
@@ -111,23 +118,30 @@ async function postDocs(body: unknown): Promise<unknown> {
   };
   if (sessionId) headers["Mcp-Session-Id"] = sessionId;
 
-  const response = await fetch(DOCS_MCP_URL, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(DOCS_TIMEOUT_MS),
-  });
+  const { response, body: text } = await timedFetch(
+    DOCS_MCP_URL,
+    { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(DOCS_TIMEOUT_MS) },
+    response => response.ok,
+    response => response.text(),
+  );
 
   // Capture a session id if the server starts issuing one.
   const issued = response.headers.get("mcp-session-id");
   if (issued) sessionId = issued;
 
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status} ${response.statusText} from SODAX docs MCP`);
+    throw new HttpError(`HTTP ${response.status} ${response.statusText} from SODAX docs MCP`, response.status);
   }
 
-  const text = await response.text();
   return parseDocsResponse(text);
+}
+
+/** The docs server's own JSON-RPC error answer. */
+class DocsRpcError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DocsRpcError";
+  }
 }
 
 /**
@@ -143,12 +157,12 @@ async function sendMcpRequest(method: string, params?: unknown): Promise<unknown
 
   if (typeof raw !== "object" || raw === null) {
     const preview = typeof raw === "string" ? raw.slice(0, 200) : String(raw);
-    throw new Error(`MCP ${method}: expected JSON-RPC object, got ${typeof raw} (${preview})`);
+    throw new BadResponseError(`MCP ${method}: expected JSON-RPC object, got ${typeof raw} (${preview})`);
   }
 
   const data = raw as { error?: { message?: string }; result?: unknown };
   if (data.error) {
-    throw new Error(data.error.message || "MCP request failed");
+    throw new DocsRpcError(data.error.message || "MCP request failed");
   }
 
   return data.result;
@@ -163,7 +177,7 @@ async function initializeConnection(): Promise<void> {
       protocolVersion: DOCS_PROTOCOL_VERSION,
       capabilities: {},
       clientInfo: {
-        name: "builders-sodax-mcp-server",
+        name: "sodax-mcp",
         version: "1.0.0",
       },
     });
@@ -195,10 +209,23 @@ export async function fetchDocsTools(options: { force?: boolean } = {}): Promise
     return cachedTools || [];
   }
 
-  if (inFlight) return inFlight;
+  return inFlight ?? startFetch();
+}
 
-  const gen = generation;
-  const attempt = fetchAndApply(gen);
+/**
+ * Re-fetch the docs tools for docs_refresh, bypassing the TTL and the failure
+ * back-off at most once per REFRESH_MIN_INTERVAL_MS; otherwise same as fetchDocsTools().
+ * `fetched` is false when the result came from the cache instead of upstream.
+ */
+export async function refreshDocsTools(): Promise<{ tools: DocsTool[]; fetched: boolean }> {
+  if (inFlight) return { tools: await inFlight, fetched: true };
+  if (Date.now() - lastRefreshAt < REFRESH_MIN_INTERVAL_MS) return { tools: await fetchDocsTools(), fetched: false };
+  lastRefreshAt = Date.now();
+  return { tools: await startFetch(), fetched: true };
+}
+
+function startFetch(): Promise<DocsTool[]> {
+  const attempt = fetchAndApply(generation);
   inFlight = attempt;
   attempt.finally(() => {
     if (inFlight === attempt) inFlight = null;
@@ -227,10 +254,10 @@ async function fetchAndApply(gen: number): Promise<DocsTool[]> {
 
     if (cachedTools.length > 0) {
       lastFailedFetchAt = 0;
-      logger.debug({ toolCount: cachedTools.length }, "Fetched tools from SODAX docs MCP");
+      logger.debug({ "tool.count": cachedTools.length }, "Fetched tools from SODAX docs MCP");
     } else {
       lastFailedFetchAt = Date.now();
-      logger.warn({ upstreamCount: upstream.length }, "SODAX docs MCP returned no allowlisted tools");
+      logger.warn({ "upstream.tool_count": upstream.length }, "SODAX docs MCP returned no allowlisted tools");
     }
     return cachedTools;
   } catch (error) {
@@ -266,10 +293,14 @@ export async function callDocsTool(toolName: string, args: Record<string, unknow
     return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
-    return {
-      content: [{ type: "text", text: `Error calling SODAX docs tool: ${message}` }],
-      isError: true,
-    };
+    const result = failedResult(error, `Error calling SODAX docs tool: ${message}`);
+    // The docs server answered with its own JSON-RPC error: its tool's failure (the arguments, maybe), not ours.
+    if (error instanceof DocsRpcError) return markFailure(result, { code: "DOCS_RPC_ERROR" });
+    // This server builds the whole request, so a 4xx other than throttling is the docs endpoint moved or gone.
+    if (error instanceof HttpError && error.status < 500 && error.status !== 429) {
+      return markFailure(result, { code: "DOCS_UNAVAILABLE" });
+    }
+    return result;
   }
 }
 
@@ -313,7 +344,7 @@ export function getCachedDocsHealth(): { healthy: boolean; toolCount: number } {
 }
 
 /**
- * Clear the tools cache to force a refresh
+ * Clear the tools cache. Tests only: docs_refresh keeps the cache (refreshDocsTools).
  */
 export function clearDocsCache(): void {
   cachedTools = null;
