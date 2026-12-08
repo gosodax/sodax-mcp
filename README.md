@@ -171,6 +171,8 @@ every transaction; the server never signs.
    Sonic the intent is on the hub already and is refunded without a relay. To another chain than Sonic, a filled
    swap's arrival is confirmed through the swap service's relay packet for the fill; until then it is `final_hop`. To
    Bitcoin or Injective it stays `final_hop`: the relay calls a packet there executed once it sent the transaction.
+   It stays `final_hop` too, without asking again, when the service refuses that packet: one fill paid that chain out
+   more than once, and the recipient's balance says whether it arrived.
 5. To cancel a submitted swap that hasn't been filled, `sodax_swap_cancel` with the same `txHash` and `quoteId`
    returns the cancel transaction for the wallet to send, built from the quote's own intent and checked before anyone
    signs it; then call it again with `cancelTxHash`. From a spoke the server hands the sent cancel to the relay; from

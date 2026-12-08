@@ -221,7 +221,7 @@ describe("trackIntent", () => {
       const { id } = await prepare();
       vi.mocked(getSolvedPacket).mockResolvedValue({ status: "executed", dstChainId: 30, dstTxHash: "0xdd" });
       expect(await track(id)).toMatchObject({ status: "delivered", arrival: "confirmed", dstTxHash: "0xdd" });
-      expect(getSolvedPacket).toHaveBeenCalledWith(SODAX_SWAPS_BASE_URL, FILL);
+      expect(getSolvedPacket).toHaveBeenCalledWith(SODAX_SWAPS_BASE_URL, FILL, "0x2105.base");
       expect(BASE_RELAY_ID).toBe("30");
     });
 
@@ -243,6 +243,14 @@ describe("trackIntent", () => {
         expect(getSolvedPacket).not.toHaveBeenCalled();
       },
     );
+
+    it("stops asking once the service refuses the packet: the recipient's balance says", async () => {
+      const { id } = await prepare();
+      vi.mocked(getSolvedPacket).mockRejectedValue(refused());
+      const result = await track(id);
+      expect(result).toMatchObject({ status: "delivered", arrival: "final_hop" });
+      expect(result).not.toHaveProperty("retryAfterSec");
+    });
 
     it("doesn't take a packet to another chain for the arrival", async () => {
       const { id } = await prepare();
