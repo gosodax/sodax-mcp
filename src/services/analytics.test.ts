@@ -14,7 +14,12 @@ vi.mock("posthog-node", () => ({
 }));
 
 /** A fresh analytics module (it reads POSTHOG_API_KEY at load) and a tool wrapped by it. */
-async function wrapTool(key: string | undefined, handler: () => Promise<unknown>, module: "swap" | "api" = "swap") {
+async function wrapTool(
+  key: string | undefined,
+  handler: () => Promise<unknown>,
+  module: "swap" | "bridge" | "api" = "swap",
+  outputSchema?: unknown,
+) {
   vi.resetModules();
   vi.stubEnv("POSTHOG_API_KEY", key ?? "");
   const { logger } = await import("./logger.js");
@@ -24,10 +29,11 @@ async function wrapTool(key: string | undefined, handler: () => Promise<unknown>
   const tools: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
   const server = {
     tool: (name: string, ...rest: unknown[]) => (tools[name] = rest.at(-1) as never),
+    registerTool: (name: string, _config: unknown, cb: never) => (tools[name] = cb),
     server: { setRequestHandler: () => {} },
   };
   withAnalytics(server as never);
-  registerAppTool(server as never, module, "test_tool", "A tool.", {}, {}, handler as never);
+  registerAppTool(server as never, module, "test_tool", "A tool.", {}, {}, handler as never, outputSchema as never);
   const info = vi.spyOn(logger, "info");
   const warn = vi.spyOn(logger, "warn");
   const error = vi.spyOn(logger, "error");
@@ -35,7 +41,7 @@ async function wrapTool(key: string | undefined, handler: () => Promise<unknown>
 }
 
 /** The wrapped tool called once: the PostHog event's properties. */
-async function wrappedTool(key: string | undefined, result: unknown, module: "swap" | "api" = "swap") {
+async function wrappedTool(key: string | undefined, result: unknown, module: "swap" | "bridge" | "api" = "swap") {
   const { call } = await wrapTool(key, async () => result, module);
   await call();
   return capture.mock.calls.at(-1)?.[0]?.properties as Record<string, unknown> | undefined;
@@ -102,6 +108,70 @@ describe("analytics", () => {
     expect(builder).not.toHaveProperty("src_chain");
   });
 
+  it("sends a bridge's status, bridge id and chains, and nothing else of it", async () => {
+    const props = await wrappedTool(
+      "phc_test",
+      {
+        structuredContent: {
+          status: "ready",
+          bridgeId: "6f9619ff-8b86-4011-b42d-00c04fc964ff",
+          from: {
+            chain: { key: "0xa4b1.arbitrum" },
+            amount: "5",
+            address: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          },
+          to: { chain: { key: "0x2105.base" }, amount: "5" },
+          fromAddress: "0x000000000000000000000000000000000000dEaD",
+        },
+      },
+      "bridge",
+    );
+    expect(props).toMatchObject({
+      status: "ready",
+      bridge_id: "6f9619ff-8b86-4011-b42d-00c04fc964ff",
+      src_chain: "0xa4b1.arbitrum",
+      dst_chain: "0x2105.base",
+    });
+    expect(props).not.toHaveProperty("quote_id");
+    expect(JSON.stringify(props)).not.toMatch(/dEaD|af88/);
+    // A pairs result names its chains directly.
+    const pairs = await wrappedTool(
+      "phc_test",
+      { structuredContent: { status: "ok", from: { key: "solana" }, to: { key: "sonic" }, pairs: [] } },
+      "bridge",
+    );
+    expect(pairs).toMatchObject({ src_chain: "solana", dst_chain: "sonic" });
+  });
+
+  it("logs the ids a bridge is followed by", async () => {
+    const { call, info } = await wrapTool(
+      undefined,
+      async () => ({
+        content: [],
+        structuredContent: {
+          status: "delivered",
+          bridgeId: "b-1",
+          txHash: "0xtx",
+          dstTxHash: "0xdst",
+          chain: { key: "0xa4b1.arbitrum" },
+          fromAddress: "0x000000000000000000000000000000000000dEaD",
+        },
+      }),
+      "bridge",
+    );
+    await call();
+    const [record] = info.mock.calls.at(-1) as [Record<string, unknown>];
+    expect(record).toMatchObject({
+      "bridge.status": "delivered",
+      "bridge.id": "b-1",
+      "tx.hash": "0xtx",
+      "dst_tx.hash": "0xdst",
+      "chain.key": "0xa4b1.arbitrum",
+    });
+    expect(record).not.toHaveProperty("swap.status");
+    expect(JSON.stringify(record)).not.toContain("dEaD");
+  });
+
   it("sends nothing without POSTHOG_API_KEY", async () => {
     await wrappedTool(undefined, { structuredContent: { status: "ok" } });
     expect(constructed).not.toHaveBeenCalled();
@@ -146,6 +216,24 @@ describe("hashClientIp", () => {
 });
 
 describe("tool call records", () => {
+  // A swap tool declares an output schema, so it registers through the other overload: wrapped the same.
+  it("records a tool registered with an output schema, with its own request id and PostHog event", async () => {
+    let requestId: string | undefined;
+    const { call, info, getRequestContext } = await wrapTool(
+      "phc_test",
+      async () => {
+        requestId = getRequestContext().requestId;
+        return { content: [], structuredContent: { status: "queued" } };
+      },
+      "swap",
+      { type: "object" },
+    );
+    await call();
+    expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(info).toHaveBeenCalledWith(expect.objectContaining({ "gen_ai.tool.name": "test_tool" }), "Tool call");
+    expect(capture).toHaveBeenCalledWith(expect.objectContaining({ event: "tool_called" }));
+  });
+
   it("logs one record per call with the outcome, and gives each call its own request id", async () => {
     const seen: (string | undefined)[] = [];
     const { call, info, getRequestContext } = await wrapTool(
@@ -243,6 +331,19 @@ describe("tool call records", () => {
     const [record] = info.mock.calls.at(-1) as [Record<string, unknown>];
     expect(record["caller.key_hash"]).toMatch(/^[0-9a-f]{16}$/);
     expect(JSON.stringify(record)).not.toMatch(/sodax_abc|api_key/);
+  });
+
+  it("names the keyset's verdict on the caller's key and its org, on the record and the event", async () => {
+    const { call, info } = await wrapTool("phc_test", async () => ({ content: [] }), "api");
+    const { runWithRequestContext } = await import("./requestContext.js");
+    await runWithRequestContext(
+      { apiKey: "sodax_k", keyCheck: { outcome: "insufficient_scope", orgId: "org-1" } },
+      call,
+    );
+    const [record] = info.mock.calls.at(-1) as [Record<string, unknown>];
+    expect(record).toMatchObject({ "caller.key_check": "insufficient_scope", "caller.org_id": "org-1" });
+    expect(capture.mock.calls.at(-1)?.[0]?.properties).toMatchObject({ key_check: "insufficient_scope" });
+    expect(capture.mock.calls.at(-1)?.[0]?.properties).not.toHaveProperty("org_id");
   });
 
   it("adds the ids a swap is followed by, from the result and nothing else of it", async () => {

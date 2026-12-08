@@ -70,7 +70,7 @@ describe("alertOperator", () => {
 
     vi.advanceTimersByTime(60 * 60 * 1000);
     expect(fetch).toHaveBeenCalledTimes(26);
-    expect(String(fetch.mock.calls[25][1]?.body)).toContain("25 more swap alerts in the last hour");
+    expect(String(fetch.mock.calls[25][1]?.body)).toContain("25 more swap and bridge alerts in the last hour");
 
     flood("unknown_quote", 100, 1);
     expect(fetch).toHaveBeenCalledTimes(27);
@@ -84,6 +84,26 @@ describe("alertOperator", () => {
     expect(fetch).toHaveBeenCalledTimes(5);
     alertOperator("other_sender_deposit", FIELDS);
     expect(fetch).toHaveBeenCalledTimes(6);
+  });
+
+  it("puts an alert about a tx no check tied to a deposit on the public budget", () => {
+    vi.stubEnv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook");
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+    for (let i = 0; i < 6; i++)
+      alertOperator("bridge_relay_failed", { ...FIELDS, txHash: `0x${i}` }, { unchecked: true });
+    expect(fetch).toHaveBeenCalledTimes(5);
+    alertOperator("bridge_relay_failed", { ...FIELDS, txHash: "0xc" });
+    expect(fetch).toHaveBeenCalledTimes(6);
+  });
+
+  it("keeps an unchecked alert that reached only the log from muting a checked one on the same tx", () => {
+    vi.stubEnv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+    // The public budget spent, then the user's tx named with no build: that one reaches only the log.
+    for (let i = 0; i < 5 + 12; i++)
+      alertOperator("bridge_relay_failed", { ...FIELDS, txHash: `0x${i}` }, { unchecked: true });
+    expect(alertOperator("bridge_relay_failed", FIELDS, { unchecked: true })).toBe(false);
+    expect(alertOperator("bridge_relay_failed", FIELDS)).toBe(true);
   });
 
   it("lists the alerts the cap held back, tx hashes included, in the post that ends the hour", async () => {
@@ -146,7 +166,7 @@ describe("alertOperator", () => {
     expect(logger.error).toHaveBeenCalledTimes(18);
 
     vi.advanceTimersByTime(60 * 60 * 1000);
-    expect(String(fetch.mock.calls.at(-1)?.[1]?.body)).toContain("13 more swap alerts");
+    expect(String(fetch.mock.calls.at(-1)?.[1]?.body)).toContain("13 more swap and bridge alerts");
     // A new hour, a new budget: tried again.
     expect(alertOperator("unknown_quote", dropped)).toBe(true);
   });

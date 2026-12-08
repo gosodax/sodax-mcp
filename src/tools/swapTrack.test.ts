@@ -1,14 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../services/logger.js";
 import { setFallbackRequestContext } from "../services/requestContext.js";
 import { getEvmReceipt, intentHash, isTxKnown } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
 import { fixtureText } from "../services/swap/__fixtures__/catalog.js";
+import { messageReceipt } from "../services/swap/__fixtures__/deposit.js";
+import { REDIS_URLS, redisServers } from "../services/swap/__fixtures__/redis.js";
 import { clearAlerts } from "../services/swap/alerts.js";
-import { claimDeposit, clearQuoteCache } from "../services/swap/quoteCache.js";
+import { ActionError } from "../services/swap/errors.js";
+import { MemoryQuoteStore } from "../services/swap/memoryQuoteStore.js";
+import { clearQuoteCache, useQuoteStore } from "../services/swap/quoteCache.js";
+import type { QuoteStore } from "../services/swap/quoteStore.js";
 import { clearSwapCatalogCache } from "../services/swap/tokens.js";
-import { clearUnseenMemo, trackWait } from "../services/swap/track.js";
+import { clearUnseenMemo } from "../services/swap/track.js";
+import { trackWait } from "../services/trackWait.js";
 import {
   ARBITRUM,
   CREATOR,
@@ -20,6 +26,7 @@ import {
   USER,
   cacheQuote,
   callTool,
+  claimQuote,
   stubBackend,
 } from "./__fixtures__/swapBackend.js";
 import { swapClient } from "./__fixtures__/swapClient.js";
@@ -33,16 +40,32 @@ vi.mock("../services/sodax.js", async importOriginal => {
 const HUB_TX = `0x${"b".repeat(64)}`;
 const OTHER_TX = `0x${"e".repeat(64)}`;
 const track = (args: Record<string, unknown>) => callTool("sodax_swap_submit_and_track", args);
+const cancel = (args: Record<string, unknown>) => callTool("sodax_swap_cancel", args);
 const submits = (calls: { path: string }[]) => calls.filter(call => call.path === "/submit-tx");
 const realSleep = trackWait.sleep;
 
-beforeEach(() => {
+/** A backend whose relay answers only when `answer` is called, so a test can call again while a relay runs. */
+function stubHeldRelay() {
+  let answer = () => {};
+  const answered = new Promise<void>(resolve => {
+    answer = resolve;
+  });
+  const calls = stubBackend({
+    relay: async () => {
+      await answered;
+      return Response.json({ result: { success: true, message: "" } });
+    },
+  });
+  return { answer, relays: () => calls.filter(call => call.path === "/intents/submit") };
+}
+
+beforeEach(async () => {
   // A call returns at once here; the waiting has its own tests.
   Object.assign(trackWait, { stepMs: 1, maxMs: 0 });
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   clearSwapCatalogCache();
   clearCache();
-  clearQuoteCache();
+  await clearQuoteCache();
   clearAlerts();
   clearUnseenMemo();
   vi.mocked(getEvmReceipt).mockResolvedValue(DEPOSIT_RECEIPT);
@@ -65,7 +88,7 @@ const NEVER = " The user must not send the swap again.";
 describe("sodax_swap_submit_and_track", () => {
   it("checks the deposit, submits the quoted intent once, and reports it queued", async () => {
     const calls = stubBackend();
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     const { out } = await track({ txHash: TX, quoteId });
     expect(out).toMatchObject({
       status: "queued",
@@ -76,9 +99,19 @@ describe("sodax_swap_submit_and_track", () => {
       retryAfterSec: 15,
     });
     expect(out.nextStep).toContain(
-      "call sodax_swap_submit_and_track again (it waits up to 20 seconds for the next step)",
+      "call sodax_swap_submit_and_track again in about 15 seconds (each call also waits up to 20 seconds for the next step)",
     );
     expect(out.nextStep).toContain("at most 30 times at this step. If it's still at this step after that, stop:");
+    expect(out).toMatchObject({
+      terminal: false,
+      nextAction: {
+        type: "call_tool",
+        tool: "sodax_swap_submit_and_track",
+        args: { txHash: TX, chain: ARBITRUM, quoteId },
+        maxAttempts: 30,
+        retryKey: `sodax_swap_submit_and_track:${TX}:queued`,
+      },
+    });
     expect(logger.info).toHaveBeenCalledWith(
       { "chain.key": ARBITRUM, "quote.id": quoteId, "tx.hash": TX, "intent.hash": intentHash(INTENT) },
       "Submitted a swap deposit",
@@ -98,7 +131,7 @@ describe("sodax_swap_submit_and_track", () => {
     const configs = JSON.parse(fixtureText("chain-configs.json"));
     configs[ARBITRUM].chain.chainId = 8453;
     const calls = stubBackend({ configs: JSON.stringify(configs) });
-    const { out } = await track({ txHash: TX, quoteId: cacheQuote().quoteId });
+    const { out } = await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId });
     expect(out.status).toBe("queued");
     expect(getEvmReceipt).toHaveBeenCalledWith(ARBITRUM, TX);
     expect(submits(calls)).toHaveLength(1);
@@ -110,7 +143,7 @@ describe("sodax_swap_submit_and_track", () => {
       const configs = JSON.parse(fixtureText("chain-configs.json"));
       delete configs[ARBITRUM];
       const calls = stubBackend({ configs: JSON.stringify(configs) });
-      const { out } = await track({ txHash: TX, quoteId: cacheQuote().quoteId, ...args });
+      const { out } = await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId, ...args });
       expect(out.status).toBe("queued");
       expect(submits(calls)).toHaveLength(1);
     },
@@ -124,7 +157,7 @@ describe("sodax_swap_submit_and_track", () => {
     });
     const { out } = await track({ txHash: TX, chain: ARBITRUM });
     expect(out).toMatchObject({ status: "in_progress", stage: "relaying" });
-    expect(out.nextStep).toContain("it waits up to 20 seconds");
+    expect(out.nextStep).toContain("each call also waits up to 20 seconds");
     expect(calls.filter(call => call.path.startsWith("/submit-tx/status"))).toHaveLength(3);
   });
 
@@ -143,20 +176,20 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("submits once over five calls, and once for two at the same time", async () => {
     const calls = stubBackend();
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     for (let i = 0; i < 5; i++) await track({ txHash: TX, quoteId });
     expect(submits(calls)).toHaveLength(1);
 
-    clearQuoteCache();
+    await clearQuoteCache();
     const again = stubBackend();
-    const second = cacheQuote();
+    const second = await cacheQuote();
     await Promise.all([track({ txHash: TX, quoteId: second.quoteId }), track({ txHash: TX, quoteId: second.quoteId })]);
     expect(submits(again)).toHaveLength(1);
   });
 
   it("reports a tx it already submitted as queued while the backend has no row yet, without reading or submitting again", async () => {
     const calls = stubBackend({ row: null });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     await track({ txHash: TX, quoteId });
     vi.mocked(getEvmReceipt).mockClear();
     const { out } = await track({ txHash: TX, quoteId });
@@ -167,7 +200,7 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("takes a duplicate as submitted, and asks for one spelling of the hash", async () => {
     const calls = stubBackend({ submit: () => Response.json({ success: true, data: { status: "duplicate" } }) });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     const { out } = await track({ txHash: TX.toUpperCase().replace("0X", "0x"), quoteId });
     expect(out.status).toBe("queued");
     expect(calls[0].path).toContain(`txHash=${TX}`);
@@ -180,7 +213,7 @@ describe("sodax_swap_submit_and_track", () => {
     const calls = stubBackend();
     vi.mocked(getEvmReceipt).mockResolvedValue(null);
     vi.mocked(isTxKnown).mockResolvedValue(seen);
-    const { out } = await track({ txHash: TX, quoteId: cacheQuote().quoteId });
+    const { out } = await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId });
     expect(out).toMatchObject({ status: "awaiting_source_confirmation", seenOnChain: seen, retryAfterSec: 15 });
     expect(out.nextStep).toContain("don't resend it");
     expect(out.nextStep).toContain(hint);
@@ -193,8 +226,8 @@ describe("sodax_swap_submit_and_track", () => {
     ["whose quote is gone", () => ({ quoteId: randomUUID(), chain: ARBITRUM })],
     [
       "over 5 minutes past its quote's deadline",
-      () => {
-        const { quoteId } = cacheQuote();
+      async () => {
+        const { quoteId } = await cacheQuote();
         vi.setSystemTime((Number(DEADLINE) + 5 * 60) * 1000);
         return { quoteId };
       },
@@ -203,7 +236,7 @@ describe("sodax_swap_submit_and_track", () => {
     stubBackend();
     vi.mocked(getEvmReceipt).mockResolvedValue(null);
     vi.mocked(isTxKnown).mockResolvedValue(false);
-    const { out } = await track({ txHash: TX, ...args() });
+    const { out } = await track({ txHash: TX, ...(await args()) });
     expect(out.status).toBe("source_not_found");
     expect(out).not.toHaveProperty("retryAfterSec");
     expect(out.nextStep).toContain("If the user's wallet sped it up or replaced it, call sodax_swap_submit_and_track");
@@ -214,7 +247,7 @@ describe("sodax_swap_submit_and_track", () => {
     stubBackend();
     vi.mocked(getEvmReceipt).mockResolvedValue(null);
     vi.mocked(isTxKnown).mockResolvedValue(false);
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     vi.setSystemTime((Number(DEADLINE) + 5 * 60) * 1000 - 1);
     const { out } = await track({ txHash: TX, quoteId });
     expect(out).toMatchObject({ status: "awaiting_source_confirmation", seenOnChain: false, retryAfterSec: 15 });
@@ -223,7 +256,7 @@ describe("sodax_swap_submit_and_track", () => {
   it("reports a reverted tx as failed at the source", async () => {
     stubBackend();
     vi.mocked(getEvmReceipt).mockResolvedValue({ ...DEPOSIT_RECEIPT, reverted: true });
-    const { out } = await track({ txHash: TX, quoteId: cacheQuote().quoteId });
+    const { out } = await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId });
     expect(out.status).toBe("source_failed");
     expect(out.nextStep).toContain("nothing was swapped");
   });
@@ -231,10 +264,10 @@ describe("sodax_swap_submit_and_track", () => {
   it("refuses a tx that isn't a deposit (an approve), or another quote's deposit", async () => {
     const calls = stubBackend();
     vi.mocked(getEvmReceipt).mockResolvedValueOnce({ reverted: false, logs: [] });
-    const approve = await track({ txHash: TX, quoteId: cacheQuote().quoteId });
+    const approve = await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId });
     expect(approve.out).toMatchObject({ status: "not_submitted", reason: "not_a_deposit" });
 
-    const other = cacheQuote({ relayData: { address: USER, payload: "0x01" } });
+    const other = await cacheQuote({ relayData: { address: USER, payload: "0x01" } });
     const mismatch = await track({ txHash: TX, quoteId: other.quoteId });
     expect(mismatch.out).toMatchObject({ status: "not_submitted", reason: "deposit_mismatch" });
     expect(submits(calls)).toEqual([]);
@@ -242,7 +275,7 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("alerts on another quote's deposit from the same sender, for an agent that has no other quoteId", async () => {
     stubBackend();
-    const other = cacheQuote({ relayData: { address: USER, payload: "0x01" } });
+    const other = await cacheQuote({ relayData: { address: USER, payload: "0x01" } });
     const { out } = await track({ txHash: TX, quoteId: other.quoteId });
     expect(out).toMatchObject({ status: "not_submitted", reason: "deposit_mismatch" });
     expect(out.nextStep).toContain("track it with the quoteId it was made from. Without that quoteId, tell the user");
@@ -255,7 +288,7 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("alerts on this quote's deposit sent from another address, and won't submit it", async () => {
     const calls = stubBackend();
-    const { quoteId } = cacheQuote({ srcAddress: CREATOR });
+    const { quoteId } = await cacheQuote({ srcAddress: CREATOR });
     const { out } = await track({ txHash: TX, quoteId });
     expect(out).toMatchObject({ status: "not_submitted", reason: "other_sender" });
     expect(out.nextStep).toContain("from another address than its fromAddress");
@@ -269,7 +302,7 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("calls someone else's deposit in the tx (a bundle's) not this quote's swap, without alerting", async () => {
     const calls = stubBackend();
-    const { quoteId } = cacheQuote({ srcAddress: CREATOR, relayData: { address: CREATOR, payload: "0x01" } });
+    const { quoteId } = await cacheQuote({ srcAddress: CREATOR, relayData: { address: CREATOR, payload: "0x01" } });
     const { out } = await track({ txHash: TX, quoteId });
     expect(out).toMatchObject({ status: "not_submitted", reason: "not_a_deposit" });
     expect(out.nextStep).toContain("isn't this quote's swap");
@@ -277,11 +310,22 @@ describe("sodax_swap_submit_and_track", () => {
     expect(submits(calls)).toEqual([]);
   });
 
+  it("won't submit a tx with a cancel or direct message besides this swap's, as the backend follows its first packet", async () => {
+    const calls = stubBackend();
+    const other = messageReceipt({ srcAddress: `0x${"9".repeat(40)}`, payload: "0xc0" });
+    vi.mocked(getEvmReceipt).mockResolvedValue({ ...DEPOSIT_RECEIPT, logs: [...other.logs, ...DEPOSIT_RECEIPT.logs] });
+    const { quoteId } = await cacheQuote();
+    const { out } = await track({ txHash: TX, quoteId });
+    expect(out).toMatchObject({ status: "not_submitted", reason: "multiple_deposits" });
+    expect(out.nextStep).toContain("another deposit or a cancel");
+    expect(submits(calls)).toEqual([]);
+  });
+
   it("won't submit a tx that holds other deposits besides this swap's, and alerts", async () => {
     const calls = stubBackend();
     const logs = [...DEPOSIT_RECEIPT.logs, ...DEPOSIT_RECEIPT.logs];
     vi.mocked(getEvmReceipt).mockResolvedValue({ ...DEPOSIT_RECEIPT, logs });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     const { out } = await track({ txHash: TX, quoteId });
     expect(out).toMatchObject({ status: "not_submitted", reason: "multiple_deposits" });
     expect(out.nextStep).toContain("send each swap as its own transaction");
@@ -294,8 +338,8 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("won't submit a second deposit for a used quote, and alerts", async () => {
     const calls = stubBackend();
-    const { quoteId } = cacheQuote();
-    claimDeposit(quoteId, OTHER_TX);
+    const { quoteId } = await cacheQuote();
+    await claimQuote(quoteId, OTHER_TX);
     const { out } = await track({ txHash: TX, quoteId });
     expect(out).toMatchObject({ status: "not_submitted", reason: "quote_used" });
     expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ alert: "quote_used" }), expect.any(String));
@@ -304,9 +348,9 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("treats a quote dropped from the cache while its deposit was read as gone, not as used", async () => {
     const calls = stubBackend();
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     vi.mocked(getEvmReceipt).mockImplementation(async () => {
-      clearQuoteCache();
+      await clearQuoteCache();
       return DEPOSIT_RECEIPT;
     });
     const { out } = await track({ txHash: TX, quoteId });
@@ -316,9 +360,71 @@ describe("sodax_swap_submit_and_track", () => {
     expect(submits(calls)).toEqual([]);
   });
 
+  describe("with a quote store that fails to record a step that went through", () => {
+    const RECORD_FAILED = "Couldn't record a swap's progress in the quote store";
+    let store: MemoryQuoteStore;
+
+    beforeEach(() => {
+      store = new MemoryQuoteStore();
+      useQuoteStore(store);
+    });
+
+    afterEach(() => {
+      useQuoteStore(new MemoryQuoteStore());
+    });
+
+    it("reports a submit as queued, records it on the next call, and doesn't submit it again", async () => {
+      const calls = stubBackend();
+      const setSubmitted = vi.spyOn(store, "setSubmitted").mockRejectedValueOnce(new Error("store down"));
+      const { quoteId } = await cacheQuote();
+      expect((await track({ txHash: TX, quoteId })).out).toMatchObject({ status: "queued" });
+      expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ "quote.id": quoteId }), RECORD_FAILED);
+      expect((await track({ txHash: TX, quoteId })).out).toMatchObject({ status: "queued" });
+      expect(setSubmitted).toHaveBeenCalledTimes(2);
+      expect(submits(calls)).toHaveLength(1);
+    });
+
+    it("reports a relay for refund as refunding, and records it before the next call could relay it again", async () => {
+      const calls = stubBackend();
+      vi.spyOn(store, "handOver").mockRejectedValueOnce(new Error("store down"));
+      const { quoteId } = await cacheQuote();
+      vi.setSystemTime(Number(DEADLINE) * 1000 + 1000);
+      expect((await track({ txHash: TX, quoteId })).out).toMatchObject({ status: "expired_refunding" });
+      expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ "quote.id": quoteId }), RECORD_FAILED);
+      expect((await track({ txHash: TX, quoteId })).out).toMatchObject({ status: "expired_refunding" });
+      expect((await cancel({ txHash: TX, quoteId })).out).toMatchObject({ reason: "refunding" });
+      expect(calls.filter(call => call.path === "/intents/submit")).toHaveLength(1);
+    });
+
+    it("keeps a relay's claim when a call with the same deadline hears too late that it's busy", async () => {
+      const { answer, relays } = stubHeldRelay();
+      const { quoteId } = await cacheQuote();
+      vi.setSystemTime(Number(DEADLINE) * 1000 + 1000);
+      const claimRelay = store.claimRelay.bind(store);
+      const claims = vi.spyOn(store, "claimRelay");
+      const tracked = track({ txHash: TX, quoteId });
+      await vi.waitFor(() => expect(relays()).toHaveLength(1));
+      // waitFor moves the fake clock: back to track's claim, so cancel's gets the same deadline, and is told busy only
+      // after its call timed out.
+      vi.setSystemTime(claims.mock.calls[0][1]);
+      claims.mockImplementationOnce(async (...args) => {
+        await claimRelay(...args);
+        throw new ActionError("UPSTREAM_UNAVAILABLE", "No reply within 2000 ms");
+      });
+      expect((await cancel({ txHash: TX, quoteId })).out).toMatchObject({ error: { code: "UPSTREAM_UNAVAILABLE" } });
+      expect(claims.mock.calls[1][2]).toBe(claims.mock.calls[0][2]);
+      const again = cancel({ txHash: TX, quoteId });
+      await vi.waitFor(() => expect(claims).toHaveBeenCalledTimes(3));
+      answer();
+      expect((await again).out).toMatchObject({ error: { code: "UPSTREAM_UNAVAILABLE" } });
+      expect((await tracked).out).toMatchObject({ status: "expired_refunding" });
+      expect(relays()).toHaveLength(1);
+    });
+  });
+
   it("relays an expired deposit for refund once, then reports it without calling again", async () => {
     const calls = stubBackend();
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     vi.setSystemTime(Number(DEADLINE) * 1000 + 1000);
     const first = await track({ txHash: TX, quoteId });
     expect(first.out.status).toBe("expired_refunding");
@@ -332,9 +438,23 @@ describe("sodax_swap_submit_and_track", () => {
     expect(submits(calls)).toEqual([]);
   });
 
+  it("relays an expired deposit once when track and cancel reach it at once", async () => {
+    const { answer, relays } = stubHeldRelay();
+    const { quoteId } = await cacheQuote();
+    vi.setSystemTime(Number(DEADLINE) * 1000 + 1000);
+    const tracked = track({ txHash: TX, quoteId });
+    await vi.waitFor(() => expect(relays()).toHaveLength(1));
+    const cancelled = await cancel({ txHash: TX, quoteId });
+    expect(cancelled.out).toMatchObject({ error: { code: "UPSTREAM_UNAVAILABLE" } });
+    answer();
+    expect((await tracked).out).toMatchObject({ status: "expired_refunding" });
+    expect(relays()).toHaveLength(1);
+    expect((await cancel({ txHash: TX, quoteId })).out).toMatchObject({ reason: "refunding" });
+  });
+
   it("alerts when an expired deposit can't be relayed, and tries again on the next call", async () => {
     const calls = stubBackend({ relay: () => Response.json({ result: { success: false, message: "" } }) });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     vi.setSystemTime(Number(DEADLINE) * 1000);
     const { out } = await track({ txHash: TX, quoteId });
     expect(out).toMatchObject({ status: "expired_unsubmitted", alerted: true, retryAfterSec: 60 });
@@ -353,7 +473,7 @@ describe("sodax_swap_submit_and_track", () => {
     const calls = stubBackend({
       submit: () => Response.json({ message: "intent must be an object" }, { status: 400 }),
     });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     vi.setSystemTime(Number(DEADLINE) * 1000 - 30_000);
     const { out } = await track({ txHash: TX, quoteId });
     expect(out.status).toBe("expired_refunding");
@@ -369,7 +489,7 @@ describe("sodax_swap_submit_and_track", () => {
       row: null,
       submit: () => Response.json({ message: "intent must be an object" }, { status: 400 }),
     });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     const { out } = await track({ txHash: TX, quoteId });
     expect(out).toMatchObject({ status: "submit_refused", alerted: true, retryAfterSec: 15 * 60 + 15 });
     expect(out.nextStep).toContain("the deposit is on chain and safe");
@@ -400,7 +520,7 @@ describe("sodax_swap_submit_and_track", () => {
       row: null,
       submit: () => Response.json({ message: "deadline has passed" }, { status: 400 }),
     });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     vi.setSystemTime((Number(DEADLINE) - secondsLeft) * 1000);
     const { out } = await track({ txHash: TX, quoteId });
     expect(out.status).toBe(status);
@@ -416,7 +536,7 @@ describe("sodax_swap_submit_and_track", () => {
           ? new Response("", { status: 504 })
           : Response.json({ success: true, data: { status: "duplicate" } }),
     });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     expect((await track({ txHash: TX, quoteId })).out.error.code).toBe("UPSTREAM_UNAVAILABLE");
 
     const second = await track({ txHash: OTHER_TX, quoteId });
@@ -428,7 +548,7 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("retries a relay the service is rate-limiting, without alerting", async () => {
     const calls = stubBackend({ relay: () => new Response("", { status: 429, headers: { "Retry-After": "9" } }) });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     vi.setSystemTime(Number(DEADLINE) * 1000);
     const { out } = await track({ txHash: TX, quoteId });
     expect(out.error).toMatchObject({ code: "RATE_LIMITED", retryAfterSec: 9 });
@@ -442,7 +562,7 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("submits only one of two deposits tracked at the same time for one quote", async () => {
     const calls = stubBackend({ row: null });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     const results = await Promise.all([track({ txHash: TX, quoteId }), track({ txHash: OTHER_TX, quoteId })]);
     expect(submits(calls)).toHaveLength(1);
     expect(results.map(({ out }) => out.status).sort()).toEqual(["not_submitted", "queued"]);
@@ -512,8 +632,8 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("polls a status it doesn't know only while the quote can still be filled", async () => {
     stubBackend({ row: { status: "paused" } });
-    const { quoteId } = cacheQuote();
-    claimDeposit(quoteId, TX);
+    const { quoteId } = await cacheQuote();
+    await claimQuote(quoteId, TX);
     const live = await track({ txHash: TX, quoteId });
     expect(live.out).toMatchObject({ status: "in_progress", stage: "unknown", retryAfterSec: 15 });
 
@@ -527,8 +647,8 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("says what the user received once solved, from the quote this server submitted it for", async () => {
     stubBackend({ row: { status: "solved", result: { dstIntentTxHash: HUB_TX } } });
-    const { quoteId } = cacheQuote();
-    claimDeposit(quoteId, TX);
+    const { quoteId } = await cacheQuote();
+    await claimQuote(quoteId, TX);
     const { out } = await track({ txHash: TX, quoteId });
     expect(out.minimumReceived).toEqual({ amount: "4.941968", symbol: "USDC", chainName: "Sonic" });
     expect(out.delivery).toBe("complete");
@@ -547,8 +667,8 @@ describe("sodax_swap_submit_and_track", () => {
   it("calls a solved swap to another chain filled, its tokens one cross-chain hop away", async () => {
     stubBackend({ row: { status: "solved", result: { dstIntentTxHash: HUB_TX } } });
     const minimumReceived = { amount: "4.9", symbol: "USDC", chainName: "Base" };
-    const { quoteId } = cacheQuote({ dstChainKey: "0x2105.base", minimumReceived });
-    claimDeposit(quoteId, TX);
+    const { quoteId } = await cacheQuote({ dstChainKey: "0x2105.base", minimumReceived });
+    await claimQuote(quoteId, TX);
     const { out } = await track({ txHash: TX, quoteId });
     expect(out.delivery).toBe("in_transit");
     expect(out.nextStep).toBe(
@@ -558,16 +678,24 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("doesn't report another swap's backend record as the quote's", async () => {
     const calls = stubBackend({ row: { status: "solved", result: { dstIntentTxHash: HUB_TX } } });
-    const { quoteId } = cacheQuote({ relayData: { address: USER, payload: "0x01" } });
+    const { quoteId } = await cacheQuote({ relayData: { address: USER, payload: "0x01" } });
     const { out } = await track({ txHash: TX, quoteId });
-    expect(out).toMatchObject({ status: "not_submitted", reason: "deposit_mismatch" });
+    // The backend has it, so no one is alerted to relay it: it's tracked without this quoteId.
+    expect(out).toMatchObject({ status: "not_submitted", reason: "deposit_mismatch", alerted: false, submitted: true });
+    expect(out.nextAction).toMatchObject({
+      type: "call_tool",
+      tool: "sodax_swap_submit_and_track",
+      args: { txHash: TX, chain: "0xa4b1.arbitrum" },
+      maxAttempts: 3,
+    });
+    expect((out.nextAction as { args: object }).args).not.toHaveProperty("quoteId");
     expect(out.minimumReceived).toBeUndefined();
     expect(submits(calls)).toEqual([]);
   });
 
   it("takes a backend record as the quote's once the tx is checked as its deposit, and holds the quote to it", async () => {
     const calls = stubBackend({ row: { status: "solved", result: { dstIntentTxHash: HUB_TX } } });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     const { out } = await track({ txHash: TX, quoteId });
     expect(out).toMatchObject({ status: "solved", minimumReceived: { amount: "4.941968" } });
     expect((await track({ txHash: OTHER_TX, quoteId })).out).toMatchObject({ reason: "quote_used" });
@@ -576,8 +704,8 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("checks one tx tracked at the same time under two quotes against each", async () => {
     const calls = stubBackend({ row: null });
-    const mine = cacheQuote();
-    const other = cacheQuote({ srcAddress: CREATOR });
+    const mine = await cacheQuote();
+    const other = await cacheQuote({ srcAddress: CREATOR });
     const [first, second] = await Promise.all([
       track({ txHash: TX, quoteId: mine.quoteId }),
       track({ txHash: TX, quoteId: other.quoteId }),
@@ -592,7 +720,7 @@ describe("sodax_swap_submit_and_track", () => {
     [{ relayedForRefundAt: "2026-10-26T12:00:00Z" }, "refunding", false],
     [{ abandonedAt: "2026-10-26T12:00:00Z" }, "abandoned", true],
     [{}, "cancel_to_recover", true],
-  ])("words a failure from its flags %o", async (flags, outcome, canCancel) => {
+  ])("words a failure from its flags %o", async (flags, failure, canCancel) => {
     stubBackend({
       row: {
         status: "failed",
@@ -604,7 +732,7 @@ describe("sodax_swap_submit_and_track", () => {
       },
     });
     const { out } = await track({ txHash: TX, chain: ARBITRUM });
-    expect(out).toMatchObject({ status: "failed", failedAtStep: "posting_execution", outcome, canCancel });
+    expect(out).toMatchObject({ status: "failed", failedAtStep: "posting_execution", failure, canCancel });
     expect(JSON.stringify(out)).not.toMatch(/Upstream text|internal detail/);
     expect(out.nextStep.includes("sodax_swap_cancel")).toBe(canCancel);
   });
@@ -612,16 +740,27 @@ describe("sodax_swap_submit_and_track", () => {
   it("can't offer a cancel before the swap reached the hub, and says the deposit is safe", async () => {
     stubBackend({ row: { status: "failed", failedAtStep: "made-up" } });
     const { out } = await track({ txHash: TX, chain: ARBITRUM });
-    expect(out).toMatchObject({ status: "failed", outcome: "unknown", canCancel: false });
+    // Held: the backend has its row, so the deposit is on chain, waiting for an operator.
+    expect(out).toMatchObject({ status: "failed", failure: "unknown", canCancel: false, outcome: "held" });
     expect(out.failedAtStep).toBeUndefined();
     expect(out.nextStep).toBe(
       "The swap failed. The deposit is safe on chain and SODAX operators will recover it; the user must not send it again.",
     );
   });
 
+  // The MCP SDK refuses an argument its schema rejects before the tool runs: a result outside the contract.
+  it("leaves a malformed argument to the SDK, with no nextAction", async () => {
+    const client = await swapClient();
+    const result = await client.callTool({ name: "sodax_swap_submit_and_track", arguments: { txHash: 42 } });
+    await client.close();
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toBeUndefined();
+    expect(JSON.stringify(result.content)).toContain("Input validation error");
+  });
+
   it("refuses another key's quote before reading anything", async () => {
     const calls = stubBackend();
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     setFallbackRequestContext({ apiKey: "sodax_someone_else" });
     const { out } = await track({ txHash: TX, quoteId });
     expect(out.error.code).toBe("QUOTE_KEY_MISMATCH");
@@ -673,14 +812,14 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("refuses a quoteId for another source chain", async () => {
     stubBackend();
-    const { out } = await track({ txHash: TX, quoteId: cacheQuote().quoteId, chain: "avalanche" });
+    const { out } = await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId, chain: "avalanche" });
     expect(out.error.code).toBe("QUOTE_MISMATCH");
   });
 
   it("asks for a retry, not a resend, when the chain or the backend is unavailable", async () => {
     stubBackend();
     vi.mocked(getEvmReceipt).mockRejectedValue(new Error("SDK call failed"));
-    const chain = await track({ txHash: TX, quoteId: cacheQuote().quoteId });
+    const chain = await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId });
     expect(chain.out.error.code).toBe("CHAIN_UNAVAILABLE");
     expect(chain.out.nextStep).toBe(
       "Call sodax_swap_submit_and_track again in 30 seconds with the same arguments, at most 10 times, and don't send the swap again meanwhile. If it still fails, stop: tell the user this server can't follow the swap right now, that they must not send it again, and to give the swap's transaction hash and this result's requestId to the SODAX team on Discord, https://www.sodax.com/discord.",
@@ -697,14 +836,14 @@ describe("sodax_swap_submit_and_track", () => {
     ["a status of another shape", { status: () => Response.json({ success: true, data: { state: "solved" } }) }],
   ])("reports %s as the service being unavailable", async (_case, backend) => {
     stubBackend(backend);
-    const { out } = await track({ txHash: TX, quoteId: cacheQuote().quoteId });
+    const { out } = await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId });
     expect(out.error.code).toBe("UPSTREAM_UNAVAILABLE");
     expect(out.nextStep).toContain("don't send the swap again");
   });
 
   it("treats an amount refusal after the deposit is checked as refused: alerted, deposit safe, never quote again", async () => {
     stubBackend({ submit: () => Response.json({ code: -23, message: "too low" }, { status: 400 }) });
-    const { isError, out } = await track({ txHash: TX, quoteId: cacheQuote().quoteId });
+    const { isError, out } = await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId });
     expect(isError).toBeFalsy();
     expect(out).toMatchObject({ status: "submit_refused", alerted: true });
     expect(out.nextStep).toContain("must not send it again");
@@ -724,7 +863,7 @@ describe("sodax_swap_submit_and_track", () => {
       // The refused submit left no row.
       status: () => Response.json({ message: "Swap transaction not found" }, { status: 404 }),
     });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     const first = await track({ txHash: TX, quoteId });
     expect(first.out.error.code).toBe("UPSTREAM_UNAVAILABLE");
     expect(first.out.nextStep).toContain("don't send the swap again");
@@ -737,7 +876,7 @@ describe("sodax_swap_submit_and_track", () => {
 
   it("finds the quote whatever the case of its quoteId", async () => {
     const calls = stubBackend();
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     const { out } = await track({ txHash: TX, quoteId: quoteId.toUpperCase() });
     expect(out).toMatchObject({ status: "queued", quoteId });
     expect(submits(calls)).toHaveLength(1);
@@ -748,7 +887,7 @@ describe("sodax_swap_submit_and_track", () => {
       submit: () => new Response("", { status: 503 }),
       status: () => Response.json({ message: "Swap transaction not found" }, { status: 404 }),
     });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     await track({ txHash: TX, quoteId });
     vi.setSystemTime(Date.now() + 5_000);
     const early = await track({ txHash: TX, quoteId });
@@ -765,7 +904,7 @@ describe("sodax_swap_submit_and_track", () => {
       submit: () => new Response("", { status: 429, headers: { "Retry-After": "5" } }),
       status: () => Response.json({ message: "Swap transaction not found" }, { status: 404 }),
     });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     expect((await track({ txHash: TX, quoteId })).out.error).toMatchObject({ code: "RATE_LIMITED", retryAfterSec: 5 });
     vi.setSystemTime(Date.now() + 5_000);
     await track({ txHash: TX, quoteId });
@@ -782,7 +921,7 @@ describe("sodax_swap_submit_and_track", () => {
           ? Response.json({ message: "Swap transaction not found" }, { status: 404 })
           : new Response("", { status: 403 }),
     });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     await track({ txHash: TX, quoteId });
     const { out } = await track({ txHash: TX, quoteId });
     expect(out.error.code).toBe("UPSTREAM_UNAVAILABLE");
@@ -794,7 +933,7 @@ describe("sodax_swap_submit_and_track", () => {
       submit: () => new Response("", { status: 503 }),
       status: () => Response.json({ message: "Swap transaction not found" }, { status: 404 }),
     });
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     await track({ txHash: TX, quoteId });
     // A node that has dropped the tx, past the deadline: the claim is the proof, so the refund relay runs.
     vi.setSystemTime((Number(DEADLINE) + 5 * 60) * 1000);
@@ -806,26 +945,29 @@ describe("sodax_swap_submit_and_track", () => {
     expect(calls.filter(call => call.path === "/intents/submit")).toHaveLength(1);
   });
 
-  it("says when to stop calling: a success without retryAfterSec, or what an error's nextStep says", async () => {
+  it("says when to stop calling: once a result is terminal", async () => {
     const client = await swapClient();
     const { tools } = await client.listTools();
     await client.close();
     expect(tools.find(tool => tool.name === "sodax_swap_submit_and_track")?.description).toContain(
-      "A successful result without retryAfterSec is final; after an error, follow its nextStep.",
+      "then follow each result's nextAction until terminal is true",
     );
     for (const tool of tools) expect(tool.description).not.toContain("same API key");
   });
 
-  it("refuses a hash that isn't a tx hash, saying what one looks like", async () => {
+  it.each([
+    ["a short hex value", "0x1234"],
+    ["a batch id", "batch-123"],
+  ])("refuses %s as a hash with a nextAction asking for one, before any read", async (_, txHash) => {
     const calls = stubBackend();
-    const client = await swapClient();
-    const result = await client.callTool({
-      name: "sodax_swap_submit_and_track",
-      arguments: { txHash: "0x1234", chain: ARBITRUM },
-    });
-    await client.close();
-    expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.content)).toContain("Must be a transaction hash as the wallet shows it.");
+    const { out } = await track({ txHash, chain: ARBITRUM });
+    expect(out.error).toMatchObject({ code: "INVALID_TX_HASH", field: "txHash" });
+    expect(out.nextAction).toMatchObject({ type: "provide", fields: [{ name: "txHash" }] });
+    // The code's own advice first, then the batch hint.
+    expect(out.nextStep).toMatch(
+      /^Ask for the hash of the transaction the user's wallet sent on the swap's source chain/,
+    );
+    expect(out.nextStep).toContain("not the batch id");
     expect(calls).toEqual([]);
   });
 
@@ -848,7 +990,7 @@ describe("a tx no node has seen", () => {
 
   it("is read from the chain once per 10 seconds, however often it's tracked", async () => {
     stubBackend();
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     await track({ txHash: TX, quoteId });
     await track({ txHash: TX, quoteId });
     expect(getEvmReceipt).toHaveBeenCalledTimes(1);
@@ -861,7 +1003,7 @@ describe("a tx no node has seen", () => {
   it("once seen, is read only for its receipt until it's mined", async () => {
     vi.mocked(isTxKnown).mockResolvedValue(true);
     stubBackend();
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     await track({ txHash: TX, quoteId });
     await track({ txHash: TX, quoteId });
     expect(getEvmReceipt).toHaveBeenCalledTimes(2);
@@ -876,7 +1018,7 @@ describe("a tx no node has seen", () => {
       sleep: async (ms: number) => vi.setSystemTime(Date.now() + ms),
     });
     const calls = stubBackend();
-    const { out } = await track({ txHash: TX, quoteId: cacheQuote().quoteId });
+    const { out } = await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId });
     expect(out.status).toBe("awaiting_source_confirmation");
     // Tracked at 0, 4, 8, 12, 16 and 20 seconds: read at 0 and 12, once what it remembered was 10 seconds old.
     expect(calls.filter(call => call.path.startsWith("/submit-tx/status?"))).toHaveLength(2);
@@ -888,17 +1030,17 @@ describe("a tx no node has seen", () => {
     stubBackend();
     // Someone else tracks the hash just before the user's wallet broadcasts it.
     setFallbackRequestContext({ apiKey: "sodax_someone_else" });
-    await track({ txHash: TX, quoteId: cacheQuote().quoteId });
+    await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId });
     setFallbackRequestContext({});
     vi.mocked(isTxKnown).mockResolvedValue(true);
-    const { out } = await track({ txHash: TX, quoteId: cacheQuote().quoteId });
+    const { out } = await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId });
     expect(out).toMatchObject({ status: "awaiting_source_confirmation", seenOnChain: true });
   });
 
   it("never calls a checked deposit unsent: it's relayed for refund past its deadline, unread", async () => {
     stubBackend();
-    const { quoteId } = cacheQuote();
-    claimDeposit(quoteId, TX);
+    const { quoteId } = await cacheQuote();
+    await claimQuote(quoteId, TX);
     vi.setSystemTime(Number(DEADLINE) * 1000 + 10 * 60 * 1000);
     vi.mocked(getEvmReceipt).mockClear();
     const { out } = await track({ txHash: TX, quoteId });
@@ -908,7 +1050,7 @@ describe("a tx no node has seen", () => {
 
   it("reads the chain again before a final answer, whatever it remembered", async () => {
     stubBackend();
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     const stopAfter = Number(DEADLINE) * 1000 + 5 * 60 * 1000;
     vi.setSystemTime(stopAfter - 5_000);
     await track({ txHash: TX, quoteId });
@@ -922,7 +1064,7 @@ describe("a tx no node has seen", () => {
 
   it("is polled for 15 minutes from the first call, then left to the user until it can no longer be sent", async () => {
     stubBackend();
-    const { quoteId } = cacheQuote();
+    const { quoteId } = await cacheQuote();
     const { out } = await track({ txHash: TX, quoteId });
     // About as long as 30 polls; never "not found" while the quote can still be sent, by a wallet that sends late.
     const pollUntil = new Date(NOW + 15 * 60 * 1000).toISOString();
@@ -953,8 +1095,80 @@ describe("a tx no node has seen", () => {
   it("is polled no longer than until the quote's deadline plus the 5 minutes a late tx gets", async () => {
     stubBackend();
     vi.setSystemTime(NOW + 10 * 60 * 1000);
-    const { out } = await track({ txHash: TX, quoteId: cacheQuote().quoteId });
+    const { out } = await track({ txHash: TX, quoteId: (await cacheQuote()).quoteId });
     const stopAfter = new Date(Number(DEADLINE) * 1000 + 5 * 60 * 1000).toISOString();
     expect(out).toMatchObject({ pollUntil: stopAfter, stopAfter });
+  });
+});
+
+// With a Redis to test against only (__fixtures__/redis.ts).
+describe.runIf(REDIS_URLS.length > 0)("swap tools on a Redis quote store, across a restart", () => {
+  const { open, closeAll } = redisServers(REDIS_URLS[0] ?? "");
+  let current: QuoteStore | undefined;
+  const relays = (calls: { path: string }[]) => calls.filter(call => call.path === "/intents/submit");
+
+  /** This server started again: a new client on the same Redis, as a deploy brings up. */
+  async function restart() {
+    await current?.close();
+    current = await open();
+    useQuoteStore(current);
+  }
+
+  beforeEach(restart);
+  afterAll(closeAll);
+
+  it("submits a deposit sent before the restart, once", async () => {
+    const calls = stubBackend();
+    const { quoteId } = await cacheQuote();
+    await restart();
+    expect((await track({ txHash: TX, quoteId })).out).toMatchObject({ status: "queued", quoteId });
+    await restart();
+    expect((await track({ txHash: TX, quoteId })).out).toMatchObject({ status: "queued" });
+    expect(submits(calls)).toHaveLength(1);
+  });
+
+  it("relays an expired deposit for refund after a restart, and remembers it relayed after another", async () => {
+    const calls = stubBackend();
+    const { quoteId } = await cacheQuote();
+    await restart();
+    vi.setSystemTime(Number(DEADLINE) * 1000 + 1000);
+    expect((await track({ txHash: TX, quoteId })).out).toMatchObject({ status: "expired_refunding" });
+    await restart();
+    expect((await track({ txHash: TX, quoteId })).out).toMatchObject({ status: "expired_refunding" });
+    expect((await cancel({ txHash: TX, quoteId })).out).toMatchObject({
+      status: "not_cancellable",
+      reason: "refunding",
+    });
+    expect(relays(calls)).toHaveLength(1);
+    expect(submits(calls)).toEqual([]);
+  });
+
+  it("has another server wait, not relay again, while a relay whose record Redis missed is still claimed", async () => {
+    const calls = stubBackend();
+    const { quoteId } = await cacheQuote();
+    vi.setSystemTime(Number(DEADLINE) * 1000 + 1000);
+    vi.spyOn(current as QuoteStore, "handOver").mockRejectedValueOnce(new Error("No reply within 2000 ms"));
+    expect((await track({ txHash: TX, quoteId })).out).toMatchObject({ status: "expired_refunding" });
+    // Another server, without the record this one writes in its next sweep, a minute on at most.
+    await restart();
+    vi.setSystemTime(Date.now() + 61_000);
+    expect((await track({ txHash: TX, quoteId })).out).toMatchObject({
+      error: { code: "UPSTREAM_UNAVAILABLE", retryAfterSec: 59 },
+    });
+    expect(relays(calls)).toHaveLength(1);
+  });
+
+  it("refunds through cancel a deposit never tracked, after a restart", async () => {
+    const calls = stubBackend({ row: null });
+    const { quoteId } = await cacheQuote();
+    await restart();
+    expect((await cancel({ txHash: TX, quoteId })).out).toMatchObject({ status: "deposit_unsubmitted" });
+    vi.setSystemTime(Number(DEADLINE) * 1000 + 60_000);
+    await restart();
+    expect((await cancel({ txHash: TX, quoteId })).out).toMatchObject({
+      status: "not_cancellable",
+      reason: "refunding",
+    });
+    expect(relays(calls)).toHaveLength(1);
   });
 });

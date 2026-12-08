@@ -6,7 +6,7 @@ import { TtlCache } from "../ttlCache.js";
 import { ActionError } from "./errors.js";
 import { checkAddress, resolveExactly, resolveSwapChain } from "./resolver.js";
 import { chainRead } from "./source.js";
-import { type SwapsApiToken, getSwapCatalog, nativeToken } from "./tokens.js";
+import { type SwapCatalog, type SwapsApiToken, nativeToken } from "./tokens.js";
 import { formatUnits } from "./units.js";
 
 export interface Holding {
@@ -43,20 +43,28 @@ export function clearBalanceCache(): void {
   balances.clear();
 }
 
-export async function readBalances(input: { chain: string; address: string; token?: string }): Promise<BalanceResult> {
-  const catalog = await getSwapCatalog();
+/** Tokens are looked up in the catalog of the tool they're for: the swap's or the bridge's. */
+export async function readBalances(
+  input: { chain: string; address: string; token?: string },
+  catalog: SwapCatalog,
+): Promise<BalanceResult> {
   const chain = resolveSwapChain(catalog, input.chain);
   const chainType = catalog.chains[chain.key]?.type;
-  const native = nativeToken(catalog, chain.key);
+  const native = nativeToken(catalog, chain.key) ?? catalog.natives?.[chain.key];
   if (!native)
-    throw new ActionError("UPSTREAM_UNAVAILABLE", `The swap token list has no native token for ${chain.name}.`);
-  const address = checkAddress(input.address, chain);
+    throw new ActionError(
+      "UPSTREAM_UNAVAILABLE",
+      `The ${catalog.product} token list has no native token for ${chain.name}.`,
+    );
+  const address = checkAddress(input.address, chain, "address", catalog.product);
   const asked = input.token ? resolveExactly(catalog, chain.key, input.token, "token").token : undefined;
   const token = asked?.isNative ? undefined : asked;
   // The SDK reads only BTC on Bitcoin, and would report any other token there as 0.
   if (token && chainType === "BITCOIN") {
     throw new ActionError("UNKNOWN_TOKEN", "Only the BTC balance can be read on Bitcoin.", {
       nextStep: "Ask for the BTC balance instead.",
+      details: { field: "token" },
+      hint: { options: [{ label: native.symbol, args: { token: "native" } }] },
     });
   }
 
@@ -90,6 +98,7 @@ export async function readBalances(input: { chain: string; address: string; toke
     if (!stellarRecipientCheckable(token.address)) {
       throw new ActionError("UNKNOWN_TOKEN", `Couldn't read ${token.symbol} on Stellar for this wallet.`, {
         nextStep: `Tell the user this server can't read their ${token.symbol} on Stellar for now; their wallet shows it.`,
+        details: { reason: "unreadable" },
       });
     }
     // Stellar's read fails when the account has no trustline for the token (0n: any trustline at all).

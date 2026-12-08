@@ -22,7 +22,7 @@ import {
 } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { type RecipientCheck, checkRecipient } from "./destination.js";
-import { ActionError } from "./errors.js";
+import { ActionError, type Product } from "./errors.js";
 import { checkQuoteRoom, putQuote } from "./quoteCache.js";
 import { checkAddress, resolveExactly } from "./resolver.js";
 import { chainRead, configDisagrees, isHubSource, sourceChainFor } from "./source.js";
@@ -59,7 +59,7 @@ export interface QuoteInput {
 export const DEFAULT_DEADLINE_MINUTES = 15;
 export const DEFAULT_SLIPPAGE_BPS = 100;
 
-type AddressField = "fromAddress" | "toAddress";
+export type AddressField = "fromAddress" | "toAddress";
 
 interface Side {
   chain: ChainInfo;
@@ -109,7 +109,7 @@ const MIN_MARKET_SHARE = 0.9;
 // The swap service doesn't say how much it needs; swaps worth this much in USD are usually quoted.
 const USUAL_MIN_USD = 1.5;
 // Where EVM tokens are sent to burn them; `checkAddress` refuses the zero address already.
-const EVM_BURN_ADDRESS = "0x000000000000000000000000000000000000dEaD";
+export const EVM_BURN_ADDRESS = "0x000000000000000000000000000000000000dEaD";
 
 /**
  * AMOUNT_TOO_LOW names an amount of the token worth about USUAL_MIN_USD, so the agent asks once
@@ -128,7 +128,7 @@ function suggestAmount(
   const suggestedAmount = formatUnits(((base + step - 1n) / step) * step, token.decimals);
   return new ActionError("AMOUNT_TOO_LOW", error.message, {
     nextStep: `The swap service usually quotes swaps worth about $${USUAL_MIN_USD} or more: ask the user whether to quote at least ${suggestedAmount} ${token.symbol} instead.`,
-    details: { suggestedAmount },
+    details: { suggestedAmount, symbol: token.symbol },
   });
 }
 
@@ -137,10 +137,15 @@ export const addressAsk = (field: AddressField, fromChain: string, toChain: stri
   field === "fromAddress" ? `fromAddress (their wallet on ${fromChain})` : `toAddress (their address on ${toChain})`;
 
 /** A `prepare` call without an address it needs, named in `field` (the first) like any other bad address. */
-function addressesNeeded(missing: AddressField[], from: ChainInfo, to: ChainInfo): ActionError {
+export function addressesNeeded(
+  missing: AddressField[],
+  from: ChainInfo,
+  to: ChainInfo,
+  product: Product,
+): ActionError {
   const asks = missing.map(field => addressAsk(field, from.name, to.name));
-  return new ActionError("INVALID_ADDRESS", `Preparing a swap needs ${missing.join(" and ")}.`, {
-    nextStep: `Ask the user for ${asks.join(" and ")}, then call sodax_swap_prepare again with them.`,
+  return new ActionError("INVALID_ADDRESS", `Preparing a ${product} needs ${missing.join(" and ")}.`, {
+    nextStep: `Ask the user for ${asks.join(" and ")}, then call sodax_${product}_prepare again with them.`,
     details: { field: missing[0], missing },
   });
 }
@@ -161,10 +166,12 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
   const defaultsToSender = to.config.type === "EVM" && source.adapter.family === "EVM";
 
   const amount = parseUnits(input.amount, from.token.decimals);
-  const fromAddress = input.fromAddress ? checkAddress(input.fromAddress, from.chain, "fromAddress") : undefined;
+  const fromAddress = input.fromAddress
+    ? checkAddress(input.fromAddress, from.chain, "fromAddress", "swap")
+    : undefined;
   if (fromAddress !== undefined) source.adapter.checkSender?.(fromAddress);
   const toAddress = input.toAddress
-    ? checkAddress(input.toAddress, to.chain, "toAddress")
+    ? checkAddress(input.toAddress, to.chain, "toAddress", "swap")
     : defaultsToSender
       ? fromAddress
       : undefined;
@@ -177,12 +184,12 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
   const missing: AddressField[] = [];
   if (!fromAddress) missing.push("fromAddress");
   if (!toAddress && !defaultsToSender) missing.push("toAddress");
-  if (input.mode === "prepare" && missing.length > 0) throw addressesNeeded(missing, from.chain, to.chain);
+  if (input.mode === "prepare" && missing.length > 0) throw addressesNeeded(missing, from.chain, to.chain, "swap");
   // Only a prepare reserves room, so watching a price can't use up the key's open quotes.
   const ready = input.mode === "prepare" && fromAddress !== undefined && toAddress !== undefined;
   const { probe } = source.adapter;
   // Before any upstream call, so a key at its cap of open quotes costs nothing.
-  if (ready) checkQuoteRoom(callerKeyHash());
+  if (ready) await checkQuoteRoom(callerKeyHash());
 
   const usdSent = usdValue(from.token.hubAsset, formatUnits(amount, from.token.decimals));
   const [{ amount: quoted, quotedAt }, deadline, usd] = await Promise.all([
@@ -227,7 +234,7 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
       "A swap quote is off market",
     );
     throw new ActionError("PRICE_OFF_MARKET", "The quoted amount is worth far less than the amount sent.", {
-      details: { chainKey: from.chain.key, usdValue: usd?.toFixed(2), usdOut: usdOut.toFixed(2) },
+      details: { field: "amount", chainKey: from.chain.key, usdValue: usd?.toFixed(2), usdOut: usdOut.toFixed(2) },
     });
   }
 
@@ -254,6 +261,7 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
   }
 
   const recipient = await checkRecipient({
+    product: "swap",
     chainKey: to.chain.key,
     chainType: to.config.type,
     chainName: to.chain.name,
@@ -293,7 +301,7 @@ export async function quoteSwap(input: QuoteInput, partnerFee?: PartnerFee): Pro
     throw new ActionError("DEADLINE_TOO_SHORT", "Preparing the swap left too little time to send it.");
   }
 
-  const { quoteId } = putQuote({
+  const { quoteId } = await putQuote({
     ...request,
     intent: built.intent,
     relayData: built.relayData,
@@ -330,7 +338,8 @@ function sameConfigAddress(a: string, b: string): boolean {
   return spelling(a) === spelling(b);
 }
 
-function resolveSide(
+/** One side as the user names it, usable on that side, its chain described by the catalog. */
+export function resolveSide(
   catalog: SwapCatalog,
   chain: string,
   token: string,
@@ -339,7 +348,9 @@ function resolveSide(
   const resolution = resolveExactly(catalog, chain, token, `${side}Token`, side);
   if (!canUseAs(resolution.token, side)) {
     const { symbol } = resolution.token;
-    throw new ActionError("RESTRICTED_TOKEN", `${symbol} on ${resolution.chain.name} can't be used on that side.`);
+    throw new ActionError("RESTRICTED_TOKEN", `${symbol} on ${resolution.chain.name} can't be used on that side.`, {
+      details: { side, field: `${side}Token` },
+    });
   }
   const config = catalog.chains[resolution.chain.key];
   if (!config) throw new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX chain config doesn't describe that chain.");
@@ -347,8 +358,8 @@ function resolveSide(
   if (side === "to" && config.type === "STELLAR" && !stellarRecipientCheckable(resolution.token.address)) {
     const { symbol } = resolution.token;
     throw new ActionError("RESTRICTED_TOKEN", `This server can't check that a Stellar account can receive ${symbol}.`, {
-      nextStep: `Tell the user a swap to ${symbol} on Stellar isn't available here for now, and ask whether they want another token.`,
-      details: { side },
+      nextStep: `Tell the user a ${catalog.product} to ${symbol} on Stellar isn't available here for now, and ask whether they want another token.`,
+      details: { side, field: `${side}Token` },
     });
   }
   // The amount is scaled by these decimals and the intent checked against this hub asset.

@@ -102,18 +102,50 @@ export async function notifyServerStarted(info: {
   });
 }
 
-/** Notify that the server is shutting down (e.g. SIGTERM on a redeploy), and the swap quotes that loses. */
-export async function notifyServerStopping(signal: string, openSwapQuotes = 0): Promise<void> {
-  const lost =
-    openSwapQuotes > 0
-      ? `\n${openSwapQuotes} open swap quote(s) lost. A deposit made from one alerts as "Swap deposit without its quote".`
-      : "";
+/** Notify that the server is shutting down (e.g. SIGTERM on a redeploy); `lost`: what the stop loses, if anything. */
+export async function notifyServerStopping(signal: string, ...lost: (string | undefined)[]): Promise<void> {
+  const losses = lost
+    .filter(Boolean)
+    .map(line => `\n${line}.`)
+    .join("");
   await postToDiscord({
     embeds: [
       {
         title: "🔴 Server shutting down",
-        description: `Received \`${signal}\`${lost}`,
+        description: `Received \`${signal}\`${losses}`,
         color: COLOR.red,
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  });
+}
+
+/** No api-auth keyset poll has succeeded for a while (#154): key checks run on a stale keyset, or none. */
+export async function notifyKeysetStale(staleMs: number, hasSnapshot: boolean, lastError: string): Promise<void> {
+  const effect = hasSnapshot
+    ? "Keys are checked against the last keyset: a key revoked or created since then is judged as it was."
+    : "There is no keyset yet: every key is snapshot_unavailable, and with API_KEY_ENFORCEMENT=enforce the swap profile gets 503.";
+  await postToDiscord({
+    embeds: [
+      {
+        title: "🚨 api-auth keyset polls are failing",
+        description: truncate(
+          `No poll has succeeded for ${Math.round(staleMs / 60_000)} min. ${effect}\nLast error: ${lastError}`,
+          1000,
+        ),
+        color: COLOR.red,
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  });
+}
+
+export async function notifyKeysetRecovered(): Promise<void> {
+  await postToDiscord({
+    embeds: [
+      {
+        title: "🟢 api-auth keyset polls recovered",
+        color: COLOR.green,
         timestamp: new Date().toISOString(),
       },
     ],

@@ -120,7 +120,8 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
         payload: built.relayData.payload,
       }).catch(() => {
         throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't prepare the swap on ${chain.name} right now.`, {
-          nextStep: `Retry in a minute. If it still fails, ask the user to check their ${chain.name} wallet holds the amount plus fees and has sent a transaction before, then call sodax_swap_prepare again.`,
+          nextStep: `A retry in a minute often works. If none of the retries does, tell the user the swap can't be prepared on ${chain.name} right now, and that their wallet must hold the amount plus fees and have sent a transaction before.`,
+          details: { retryAfterSec: 60 },
         });
       });
       const to = isRecord(built.tx) ? built.tx.to : undefined;
@@ -133,6 +134,7 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
       });
       return stepOf(family, source, "cancel", finish(raw));
     },
+    depositStep: (source, raw, expected) => stepOf(family, source, "bridge", finish(raw), expected),
   };
 }
 
@@ -147,7 +149,8 @@ function stepOf(
   const chainKey = source.chain.key;
   if (family.callsPinned && !family.callsPinned(kind, raw, expected)) {
     logger.error({ "chain.key": chainKey }, `The SDK built a ${kind} to another program than expected`);
-    throw new ActionError("SWAP_MISMATCH", `The ${kind} built here calls another program than expected.`, {
+    const code = kind === "bridge" ? "BRIDGE_MISMATCH" : "SWAP_MISMATCH";
+    throw new ActionError(code, `The ${kind} built here calls another program than expected.`, {
       details: { chainKey },
     });
   }
@@ -175,7 +178,10 @@ export function toNonEvmStep(
   raw: unknown,
 ): NonEvmStep {
   if (!isRecord(raw)) {
-    throw new ActionError("INTERNAL", "The SDK built a transaction this server doesn't recognize.");
+    // The same build gives the same shape: a retry only alerts again.
+    throw new ActionError("INTERNAL", "The SDK built a transaction this server doesn't recognize.", {
+      retryable: false,
+    });
   }
   return { kind, chainKey, chainType: family, tx: jsonSafe(raw) };
 }

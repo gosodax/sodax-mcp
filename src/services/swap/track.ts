@@ -6,21 +6,26 @@
  * payload submitted are the ones quoted, and the receipt must hold that quote's deposit.
  */
 
+import { randomUUID } from "node:crypto";
 import { SODAX_HELP_DESK, sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import { callerKeyHash } from "../requestContext.js";
 import { intentHash, isHubChain } from "../sodax.js";
+import { readWhileWaiting } from "../trackWait.js";
 import { TtlCache } from "../ttlCache.js";
 import { alertOperator } from "./alerts.js";
-import { ActionError, RETRYABLE_CODES } from "./errors.js";
+import { ActionError } from "./errors.js";
 import {
   type CachedQuote,
   claimDeposit,
+  claimRefundRelay,
+  deadlineMs,
   markHubOutcome,
   markRelayedForRefund,
   markSubmitFailed,
   markSubmitRefused,
   markSubmitted,
+  releaseRefundRelay,
   trackedSince,
 } from "./quoteCache.js";
 import {
@@ -52,6 +57,10 @@ export const DEPOSIT_SAFE_UNALERTED = `tell the user the deposit is on chain and
 
 // A failed refund relay is retried by the next call; sooner is unlikely to help.
 const REFUND_RETRY_SEC = 60;
+// Longer than a relay call can take (swapsApi's 15 s timeout), so a claim never lapses while its relay runs, and than
+// the minute sweep that writes a relay the store failed to record: another server waits for that write instead of
+// relaying the deposit again.
+const RELAY_CLAIM_MS = 2 * 60 * 1000;
 // The backend takes a new row until 120 s past the deadline, so a refusal before it isn't the
 // deadline; but refused in its last minute, no fix by hand lands in time. Its clock may be off ours
 // by as much as a quote's deadline may be.
@@ -87,6 +96,8 @@ export type TrackState =
       status: "not_submitted";
       reason: "deposit_mismatch" | "other_sender" | "quote_used" | "multiple_deposits" | "unverified";
       alerted: boolean;
+      /** A `deposit_mismatch` the swap service already has: it needs no one, and is tracked without this quoteId. */
+      submitted?: true;
     }
   | { status: "not_submitted_unknown_quote"; isDeposit: boolean; alerted: boolean }
   /** A spoke's deposit relayed past its deadline: its hub intent is refunded. */
@@ -108,7 +119,8 @@ export type TrackState =
       /** With the quote: `complete` to a hub recipient, else `in_transit` (one more cross-chain hop). */
       delivery?: "complete" | "in_transit";
     }
-  | { status: "failed"; failedAtStep?: string; outcome: TrackOutcome; canCancel: boolean }
+  /** `failure`: how the backend's failed row ended (the result's `outcome` is where the funds are). */
+  | { status: "failed"; failedAtStep?: string; failure: TrackOutcome; canCancel: boolean }
   /** A backend status this server doesn't know, past the quote's deadline or without a quote. */
   | { status: "unknown" };
 
@@ -117,36 +129,20 @@ export type TrackResult = SwapRef & TrackState;
 // One check per caller, quote and tx at a time: submit-tx allows 10 a minute per IP unless the key's org has a limit.
 const inFlight = new Map<string, Promise<TrackResult>>();
 
-// Agents can't wait between calls, so a call waits briefly for the swap to move on. Mutable for tests.
-export const trackWait = {
-  stepMs: 5_000,
-  maxMs: 20_000,
-  sleep: (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
-};
 const WAITABLE: readonly string[] = ["awaiting_source_confirmation", "queued", "in_progress"];
 
-/** `trackSwap`, repeated every few seconds while the swap waits, until its state changes or `maxMs` passes. */
-export async function trackSwapWaiting(input: {
-  txHash: string;
-  quoteId?: string;
-  chain?: string;
-}): Promise<TrackResult> {
-  const started = Date.now();
-  const stateOf = (result: TrackResult) => `${result.status}:${"stage" in result ? result.stage : ""}`;
-  let result = await trackSwap(input);
-  const first = stateOf(result);
-  while (WAITABLE.includes(result.status) && Date.now() - started + trackWait.stepMs <= trackWait.maxMs) {
-    await trackWait.sleep(trackWait.stepMs);
-    result = await trackSwap(input);
-    if (stateOf(result) !== first) break;
-  }
-  return result;
+/** `trackSwap`, repeated every few seconds while the swap waits (`readWhileWaiting`). */
+export function trackSwapWaiting(input: { txHash: string; quoteId?: string; chain?: string }): Promise<TrackResult> {
+  return readWhileWaiting(
+    () => trackSwap(input),
+    result => WAITABLE.includes(result.status),
+    result => `${result.status}:${"stage" in result ? result.stage : ""}`,
+  );
 }
 
 export async function trackSwap(input: { txHash: string; quoteId?: string; chain?: string }): Promise<TrackResult> {
   const source = await resolveSource(input);
-  // The backend keys rows on the exact string, so one spelling per hash.
-  const txHash = sourceTxHash(source, input.txHash);
+  const txHash = sourceTxHash(source, input.txHash, "swap");
   const key = JSON.stringify([callerKeyHash(), source.chain.key, txHash, input.quoteId ?? null]);
   let pending = inFlight.get(key);
   if (!pending) {
@@ -162,7 +158,7 @@ async function track(txHash: string, source: SwapSource, quoteId?: string): Prom
   // A row is this quote's only once the tx was checked as its deposit; until then it may be another swap's.
   const claimed = quote?.depositTxHash === txHash;
   // An unseen tx is worth waiting for only while its quote can still be sent; polled for only a while of that.
-  const unseen = quote && !claimed ? unseenWait(quote, txHash) : undefined;
+  const unseen = quote && !claimed ? await unseenWait(quote, txHash) : undefined;
   const sendable = unseen !== undefined && Date.now() < unseen.stopAfterMs;
   const memoKey = JSON.stringify([callerKeyHash(), chain.key, txHash]);
   // No node had it seconds ago: nothing new to read, and a quote's unchecked tx has no row of its own anyway.
@@ -208,8 +204,8 @@ async function track(txHash: string, source: SwapSource, quoteId?: string): Prom
     const alerted = alertStranded(source, "multiple_deposits", { chainKey: chain.key, txHash, quoteId: quote.quoteId });
     return { ...base, status: "not_submitted", reason: "multiple_deposits", alerted };
   }
-  if (deposit !== "match") return notThisDeposit(base, deposit, quote);
-  const claim = claimDeposit(quote.quoteId, txHash);
+  if (deposit !== "match") return notThisDeposit(base, deposit, quote, row !== null);
+  const claim = await claimDeposit(quote, txHash);
   // Dropped from the cache during the reads above.
   if (claim === "gone") return withoutQuote(base, source, receipt);
   // Both deposits carry the same intent id, so only the first can become an intent.
@@ -253,7 +249,7 @@ async function submitDeposit(base: SwapRef, source: SwapSource, quote: CachedQuo
     if (!isRefusal(error)) {
       const failure = retryable(error);
       const told = failure instanceof ActionError ? Number(failure.details?.retryAfterSec ?? RETRY_AFTER_SEC) : 0;
-      markSubmitFailed(quote.quoteId, Math.min(told, RETRY_AFTER_SEC));
+      await markSubmitFailed(quote, Math.min(told, RETRY_AFTER_SEC));
       throw failure;
     }
     // A refusal of the swap itself, an amount one too, comes after the deposit: never the quote-time advice.
@@ -262,10 +258,10 @@ async function submitDeposit(base: SwapRef, source: SwapSource, quote: CachedQuo
     // intent is only refunded once expired, so it waits for that call.
     const nearDeadline = Date.now() >= deadlineMs(quote) - REFUND_AT_ONCE_SEC * 1000;
     if (!isHubSource(source) && nearDeadline) return refundExpired(base, quote, source);
-    markSubmitRefused(quote.quoteId);
+    await markSubmitRefused(quote);
     return { ...base, status: "submit_refused", alerted, retryAfterSec: untilRefundSec(quote) };
   }
-  markSubmitted(quote.quoteId);
+  await markSubmitted(quote);
   logger.info(
     { "chain.key": chain.key, "quote.id": quote.quoteId, "tx.hash": txHash, "intent.hash": base.intentHash },
     "Submitted a swap deposit",
@@ -292,7 +288,7 @@ function alertStranded(source: SwapSource, ...[kind, fields]: Parameters<typeof 
  * swap: past the claim it's retried, and from the deadline on the same call relays it for refund.
  */
 const isRefusal = (error: unknown): error is ActionError =>
-  error instanceof ActionError && !RETRYABLE_CODES.includes(error.code) && error.code !== "API_KEY_REQUIRED";
+  error instanceof ActionError && !error.retryable && error.code !== "API_KEY_REQUIRED";
 
 /** The error for the agent past the claim: never "get a new key", which leads to a second quote and deposit. */
 const retryable = (error: unknown) =>
@@ -302,16 +298,16 @@ const retryable = (error: unknown) =>
       })
     : error;
 
-export const deadlineMs = (quote: CachedQuote) => Number(quote.intent.deadline) * 1000;
 export const untilRefundSec = (quote: CachedQuote) =>
   Math.ceil((deadlineMs(quote) - Date.now()) / 1000) + RETRY_AFTER_SEC;
 
 type UnseenWait = { stopAfterMs: number; pollUntilMs: number };
 
 /** For a quote's tx no node has seen yet: when it's no longer sendable, and until when it's polled for. */
-function unseenWait(quote: CachedQuote, txHash: string): UnseenWait {
+async function unseenWait(quote: CachedQuote, txHash: string): Promise<UnseenWait> {
   const stopAfterMs = deadlineMs(quote) + UNSEEN_AFTER_DEADLINE_SEC * 1000;
-  return { stopAfterMs, pollUntilMs: Math.min(stopAfterMs, trackedSince(quote, txHash) + UNSEEN_POLL_SEC * 1000) };
+  const since = await trackedSince(quote, txHash);
+  return { stopAfterMs, pollUntilMs: Math.min(stopAfterMs, since + UNSEEN_POLL_SEC * 1000) };
 }
 
 /** A tx with no receipt yet; one no node has seen, with its quote, is tracked until its `stopAfter`. */
@@ -336,8 +332,9 @@ export function clearUnseenMemo(): void {
 }
 
 /**
- * Whether the tx holds this quote's swap, and no other: the backend keys a swap on its tx and takes its first,
- * so it can't tell one from another. From the hub the intents contract must have logged the quoted intent's hash;
+ * Whether the tx holds this quote's swap, and no other: the backend keys a swap on its tx and follows the tx's first
+ * relay packet, whoever sent it, so any other message in the tx (another deposit, a cancel) may be the one it follows.
+ * From the hub the intents contract must have logged the quoted intent's hash;
  * from a spoke, of any family, a deposit message must bind the quote's sender, hub wallet and relay payload
  * (`checkDeposit`), as the relay will read it.
  */
@@ -354,7 +351,7 @@ export function checkQuoteDeposit(
   }
   const deposit = checkDeposit(sourceTx.messages, depositTerms(source, quote));
   if (deposit !== "match") return deposit;
-  return swapsIn(source, sourceTx) > 1 ? "multiple_deposits" : "match";
+  return sourceTx.messages.length > 1 ? "multiple_deposits" : "match";
 }
 
 /**
@@ -393,8 +390,16 @@ function unverified(base: SwapRef, failed: boolean, quote?: CachedQuote): TrackR
  * A mined tx that isn't this quote's deposit. A deposit the agent may have no other quoteId for alerts:
  * this quote's sent from another address, or its sender's for another intent.
  */
-function notThisDeposit(base: SwapRef, deposit: Exclude<DepositCheck, "match">, quote: CachedQuote): TrackResult {
+function notThisDeposit(
+  base: SwapRef,
+  deposit: Exclude<DepositCheck, "match">,
+  quote: CachedQuote,
+  submitted: boolean,
+): TrackResult {
   if (deposit === "not_a_deposit") return { ...base, status: "not_submitted", reason: deposit };
+  if (deposit === "mismatch" && submitted) {
+    return { ...base, status: "not_submitted", reason: "deposit_mismatch", alerted: false, submitted: true };
+  }
   const fields = { chainKey: base.chain.key, txHash: base.txHash, quoteId: quote.quoteId };
   const alerted = alertOperator(deposit === "other_sender" ? "other_sender_deposit" : "other_quote_deposit", fields);
   return { ...base, status: "not_submitted", reason: deposit === "mismatch" ? "deposit_mismatch" : deposit, alerted };
@@ -423,7 +428,7 @@ function handedOverState(how: Exclude<NonNullable<CachedQuote["handedOver"]>, "l
     case "relayed_for_refund":
       return { status: "expired_refunding" };
     case "cancelled":
-      return { status: "failed", outcome: "cancelled", canCancel: false };
+      return { status: "failed", failure: "cancelled", canCancel: false };
     case "closed":
       return { status: "intent_closed" };
   }
@@ -442,21 +447,36 @@ type ExpiredState = SwapRef &
 export async function refundExpired(base: SwapRef, quote: CachedQuote, source: SwapSource): Promise<ExpiredState> {
   const { txHash, chain } = base;
   if (isHubSource(source)) return hubExpired(base, quote);
+  // Track or cancel, here or on another server, may be relaying it, or have handed it over since this call read it.
+  // Two calls in one millisecond share a deadline: the token tells their claims apart.
+  const claimToken = randomUUID();
+  const claim = await claimRefundRelay(quote, Date.now() + RELAY_CLAIM_MS, claimToken);
+  if (claim === "relayed_for_refund") return { ...base, status: "expired_refunding" };
+  if (claim !== "go") {
+    const waitMs = typeof claim === "string" ? RETRY_AFTER_SEC * 1000 : claim.busyUntil - Date.now();
+    throw new ActionError("UPSTREAM_UNAVAILABLE", "Another call is handing this deposit over right now.", {
+      details: { retryAfterSec: Math.max(1, Math.ceil(waitMs / 1000)) },
+    });
+  }
   let relayed: boolean;
   try {
     const data = source.adapter.commitsHash ? quote.relayData : undefined;
     relayed = await relaySpokeTx(quote.intent.srcChain, txHash, data);
   } catch (error) {
     // Refused is a relay failure; anything that may pass (a rate limit, an outage, a WAF) is retried.
-    if (!isRefusal(error)) throw retryable(error);
+    if (!isRefusal(error)) {
+      await releaseRefundRelay(quote, claimToken);
+      throw retryable(error);
+    }
     relayed = false;
   }
   if (relayed) {
-    markRelayedForRefund(quote);
+    await markRelayedForRefund(quote);
     logger.info({ "chain.key": chain.key, "quote.id": quote.quoteId }, "Relayed an expired swap deposit for refund");
     return { ...base, status: "expired_refunding" };
   }
-  // The claim stays, so the next call tries the relay again.
+  // The deposit's claim stays, so the next call tries the relay again.
+  await releaseRefundRelay(quote, claimToken);
   const alerted = alertOperator("refund_relay_failed", {
     chainKey: chain.key,
     txHash,
@@ -473,15 +493,15 @@ export async function refundExpired(base: SwapRef, quote: CachedQuote, source: S
 async function hubExpired(base: SwapRef, quote: CachedQuote): Promise<ExpiredState> {
   if (await intentClosed(intentHash(quote.intent), base.txHash)) return hubClosed(base, quote);
   if (quote.handedOver !== "left_to_refund") {
-    markHubOutcome(quote, "left_to_refund");
+    await markHubOutcome(quote, "left_to_refund");
     logger.info({ "chain.key": base.chain.key, "quote.id": quote.quoteId }, "Left an expired hub swap to its refund");
   }
   return { ...base, status: "expired_awaiting_refund" };
 }
 
 /** A hub swap never submitted whose intent is gone from the hub: filled, or cancelled or refunded. */
-function hubClosed(base: SwapRef, quote: CachedQuote): SwapRef & { status: "intent_closed" } {
-  markHubOutcome(quote, "closed");
+async function hubClosed(base: SwapRef, quote: CachedQuote): Promise<SwapRef & { status: "intent_closed" }> {
+  await markHubOutcome(quote, "closed");
   return { ...base, status: "intent_closed" };
 }
 
@@ -506,7 +526,7 @@ function fromStatus(row: SubmitTxStatus, quote?: CachedQuote): TrackState {
       // The same rule sodax_swap_cancel applies, so track never offers a cancel that cancel refuses.
       const canCancel = whyNotCancellable(row) === undefined;
       const failedAtStep = STATUSES.includes(row.failedAtStep ?? "") ? row.failedAtStep : undefined;
-      return { status: "failed", ...(failedAtStep && { failedAtStep }), outcome: outcomeOf(row, canCancel), canCancel };
+      return { status: "failed", ...(failedAtStep && { failedAtStep }), failure: outcomeOf(row, canCancel), canCancel };
     }
     default: {
       const known = STAGES.includes(row.status);

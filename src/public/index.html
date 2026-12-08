@@ -1429,6 +1429,31 @@
             </div>
           </div>
         </details>
+        <details class="tool-module" {{BRIDGE_CARD_HIDDEN}}>
+          <summary>
+            <div class="tool-summary-left">
+              <div class="tool-icon"><i data-lucide="route"></i></div>
+              <div class="tool-summary-text">
+                <h3>Bridges</h3>
+                <p>Move a token to the same asset on another chain, 1:1; your wallet signs</p>
+              </div>
+            </div>
+            <div class="tool-summary-right">
+              <span class="badge">{{BRIDGE_TOOLS}} tools</span>
+              <span class="tool-source-tag">SODAX API</span>
+              <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+          </summary>
+          <div class="tool-detail">
+            <div class="tool-list">
+              <div class="tool-item"><code>sodax_bridge_tokens</code><span>What bridges from one chain to another</span></div>
+              <div class="tool-item"><code>sodax_bridge_preview</code><span>What a bridge delivers, and the most it takes now; builds nothing</span></div>
+              <div class="tool-item"><code>sodax_bridge_prepare</code><span>The transactions for your wallet to sign, checked against the SDK's own build</span></div>
+              <div class="tool-item"><code>sodax_bridge_submit_and_track</code><span>Submits a sent bridge once, then follows it to the hub and on</span></div>
+              <div class="tool-item"><code>/mcp?profile=bridge</code><span>Connect with an <code>x-api-key</code> header</span></div>
+            </div>
+          </div>
+        </details>
 
         <details class="tool-module">
           <summary>
@@ -1559,7 +1584,10 @@
         SDK docs from <a href="https://docs.sodax.com">docs.sodax.com</a> are included automatically via the docs MCP proxy
       </p>
       <p class="contact-info" style="font-size: 0.8125rem; opacity: 0.7;">
-        Using a client that doesn't support streamable HTTP (e.g. Gemini CLI)? Use the SSE endpoint instead: <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">https://mcp.sodax.com/sse</code>
+        Using a client that doesn't support streamable HTTP? Use the SSE endpoint instead: <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">https://mcp.sodax.com/sse</code>
+      </p>
+      <p class="contact-info" style="font-size: 0.8125rem; opacity: 0.7;">
+        Cline and Roo Code need a type in the block above: <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">"type": "streamableHttp"</code> for Cline, <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">"type": "streamable-http"</code> for Roo Code.
       </p>
     </div>
   </section>
@@ -1624,7 +1652,7 @@
             <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
           </summary>
           <div class="tool-detail">
-            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">Add the SODAX MCP server URL (<code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">https://mcp.sodax.com/mcp</code>) to your AI coding assistant's MCP configuration. It works with Claude, Cursor, VS Code, Windsurf, ChatGPT, and other MCP-compatible agents. One connection gives you access to all cross-network API tools and SDK documentation. If your client doesn't support streamable HTTP (e.g. Gemini CLI), use the legacy SSE endpoint instead: <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">https://mcp.sodax.com/sse</code></p>
+            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">Add the SODAX MCP server URL (<code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">https://mcp.sodax.com/mcp</code>) to your AI coding assistant's MCP configuration. It works with Claude, Cursor, VS Code, Windsurf, ChatGPT, and other MCP-compatible agents. One connection gives you access to all cross-network API tools and SDK documentation. If your client doesn't support streamable HTTP, use the legacy SSE endpoint instead: <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">https://mcp.sodax.com/sse</code></p>
           </div>
         </details>
 
