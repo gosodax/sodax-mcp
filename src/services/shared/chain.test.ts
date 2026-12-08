@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.js";
 import { initSodax } from "../sodax.js";
 import { fixtureCatalog } from "./__fixtures__/catalog.js";
-import { sourceChainFor } from "./chain.js";
+import { logRelayData, sourceChainFor } from "./chain.js";
 import type { ActionError } from "./errors.js";
 import { toChain } from "./resolver.js";
 import { EVM_SPOKE, HUB } from "./sources/evm.js";
@@ -117,5 +117,23 @@ describe("pinnedSourceOf", () => {
     ["atlantis", false],
   ])("%s → %s", (key, startsSwap) => {
     expect(pinnedSourceOf(key) !== undefined).toBe(startsSwap);
+  });
+});
+
+describe("logRelayData", () => {
+  const relayData = { address: `0x${"ab".repeat(20)}`, payload: "0x1234" };
+
+  it("logs the relay data of a prepare whose chain commits only its hash, and of no other", () => {
+    const info = vi.spyOn(logger, "info").mockImplementation(() => undefined);
+    const solana = pinnedSourceOf("solana");
+    const arbitrum = pinnedSourceOf("0xa4b1.arbitrum");
+    if (!solana || !arbitrum) throw new Error("no source");
+    logRelayData(arbitrum, { "chain.key": "0xa4b1.arbitrum", "quote.id": "q1" }, relayData);
+    expect(info).not.toHaveBeenCalled();
+    logRelayData(solana, { "chain.key": "solana", "bridge.id": "b1" }, relayData);
+    expect(info).toHaveBeenCalledExactlyOnceWith(
+      { "chain.key": "solana", "bridge.id": "b1", "relay.address": relayData.address, "relay.payload": "0x1234" },
+      expect.any(String),
+    );
   });
 });

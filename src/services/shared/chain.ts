@@ -110,3 +110,20 @@ export async function chainRead<T>(chain: ChainInfo, read: () => Promise<T>): Pr
     throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't read ${chain.name} right now.`);
   }
 }
+
+/**
+ * A chain that commits only its relay data's hash (Solana) leaves that data in the record alone, which a restart in
+ * memory or a new record layout loses: logged at prepare, a deposit sent from it can still be relayed by hand
+ * (`sodax_relay_submit_tx` takes it as `data`).
+ */
+export function logRelayData(
+  source: SourceChain,
+  fields: { "chain.key": string } & ({ "quote.id": string } | { "bridge.id": string }),
+  relayData: { address: string; payload: string },
+): void {
+  if (!source.adapter.commitsHash) return;
+  logger.info(
+    { ...fields, "relay.address": relayData.address, "relay.payload": relayData.payload },
+    "Kept the relay data of a prepare whose chain commits only its hash",
+  );
+}

@@ -8,7 +8,7 @@
 import { sameHex as same } from "../../constants.js";
 import type { PartnerFee } from "../partnerFee.js";
 import { type Holding, readBalances } from "../shared/balance.js";
-import { sourceChainFor } from "../shared/chain.js";
+import { logRelayData, sourceChainFor } from "../shared/chain.js";
 import { checkRecipient } from "../shared/destination.js";
 import { ActionError } from "../shared/errors.js";
 import { ask } from "../shared/recovery.js";
@@ -226,6 +226,7 @@ export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee)
     },
     prepared + BRIDGE_KEEP_MS,
   );
+  logRelayData(source, { "chain.key": from.chain.key, "bridge.id": kept.id }, built.relayData);
   const read = await reading;
   // The token sent, or the native coin when that's the one.
   const balance = read && { token: read.token ?? read.native, native: read.native };
