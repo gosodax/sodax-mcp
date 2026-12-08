@@ -127,7 +127,7 @@ export interface MmUserSummary {
   rows: MmUserRow[];
 }
 
-/** A position as a user names it: by the chain and address it was supplied from. */
+/** A position as a user names it: by its chain and address, those it was supplied from unless a supply named others. */
 export interface MmPosition {
   chain: ChainInfo;
   address: string;
@@ -179,6 +179,11 @@ export interface MmRecord extends StoredRecord {
   srcAddress: string;
   /** The user's hub wallet for that chain and address: it runs the call list, and the pool's event names it. */
   hubWallet: string;
+  /**
+   * A supply or a repay for another position than the sender's own: its chain, address and hub wallet, which the pool's
+   * event names instead of `hubWallet`.
+   */
+  position?: { chainKey: string; address: string; hubWallet: string };
   /** The chain token's address: the one sent from `srcChainKey` (supply, repay), or paid out on `dstChainKey`. */
   token: string;
   /** The reserve, by its vault token's address. */
@@ -190,10 +195,15 @@ export interface MmRecord extends StoredRecord {
   /** A withdraw's or a borrow's payout: the chain and the recipient there. Unset on a supply or a repay. */
   dstChainKey?: string;
   dstAddress?: string;
+  /**
+   * From Sonic: the calldata of the transaction the wallet sends, which is the hub's own. The transaction carries it
+   * whole, inside a smart wallet's call too (`checkSent`).
+   */
+  hubCalldata?: string;
 }
 
-/** A supply as the tool takes it. */
-export interface MmSupplyInput {
+/** What every action takes. */
+interface MmInput {
   /** The chain the wallet signs on, as the user names it. */
   chain: string;
   /** A symbol, an address or "native", on that chain. */
@@ -202,18 +212,20 @@ export interface MmSupplyInput {
   amount: string;
   /** The wallet's address on that chain. */
   address: string;
-}
-
-/** A repay: `amount` may be "max", the debt as read at prepare. */
-export type MmRepayInput = MmSupplyInput;
-
-/** A borrow: signed on `chain` from `address`, whose position it draws on, and paid out there unless `toChain` says. */
-export interface MmBorrowInput extends MmSupplyInput {
-  /** The chain paid out to; `chain` when left out. `token` is then looked up on it. */
+  /** The other side's chain: the position's for a supply or a repay, the payout's for a withdraw or a borrow. */
   toChain?: string;
-  /** The recipient there; `address` when left out, on `chain` itself or from one EVM chain to another: else required. */
+  /** Its address there: `address` when left out, on `chain` itself or from one EVM chain to another: else required. */
   toAddress?: string;
 }
+
+/** A supply: from `address` on `chain` into the position of `toAddress` on `toChain`, the sender's own by default. */
+export type MmSupplyInput = MmInput;
+
+/** A repay of that position's debt: `amount` may be "max", the debt as read at prepare. */
+export type MmRepayInput = MmInput;
+
+/** A borrow: signed on `chain` from `address`, whose position it draws on, and paid out there unless `toChain` says. */
+export type MmBorrowInput = MmInput;
 
 /** A withdraw: `amount` may be "max", everything supplied as read at prepare. */
 export type MmWithdrawInput = MmBorrowInput;
@@ -241,8 +253,10 @@ export interface MmQuote {
   /** The chain the wallet signs on, and its address there. */
   chain: ChainInfo;
   address: string;
-  /** The user's SODAX hub wallet on Sonic, which holds the position. */
+  /** The user's SODAX hub wallet on Sonic, which runs the action and holds the position unless `position` names another. */
   hubWallet: string;
+  /** A supply or a repay for another position than the signer's own: whose, on which chain, and its hub wallet. */
+  position?: { chain: ChainInfo; address: string; hubWallet: string };
   /** The reserve acted on. */
   reserve: { vault: string; symbol: string };
   /** A supply or a repay: what leaves the wallet. */

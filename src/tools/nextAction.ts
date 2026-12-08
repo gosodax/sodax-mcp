@@ -108,6 +108,8 @@ export type ConfirmSummary =
       /** A withdraw or a borrow: what the recipient gets. Nothing leaves the wallet. */
       receive?: Amount;
       recipient?: string;
+      /** A supply or a repay for another position than the signer's own: whose, and on which chain. */
+      position?: { chain: string; address: string };
       /** The position's health factor around the action: `null` where it has no debt. */
       healthFactor?: HealthFactors;
       /** A borrow's, taken from what is paid out. */

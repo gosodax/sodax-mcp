@@ -66,6 +66,7 @@ const LOW = { before: 2, after: 1.499 };
 export const MM_READY = {
   supply: SUPPLY,
   "supply, approved": { ...SUPPLY, steps: SUPPLY.steps.slice(1), batch: undefined },
+  "supply, max": { ...SUPPLY, max: true },
   repay: {
     ...common,
     action: "repay",
@@ -79,6 +80,18 @@ export const MM_READY = {
     send: onArbitrum,
     max: true,
     healthFactor: { before: 2, after: null },
+    steps: [{ kind: "repay", chainId: 42161, tx: tx(ASSET_MANAGER) }],
+  },
+  "supply, another position": {
+    ...SUPPLY,
+    position: { chain: BASE, address: USER, hubWallet: `0x${"8".repeat(40)}` },
+  },
+  "repay, another position": {
+    ...common,
+    action: "repay",
+    send: onArbitrum,
+    position: { chain: BASE, address: `0x${"7".repeat(40)}`, hubWallet: `0x${"8".repeat(40)}` },
+    healthFactor: { before: 1.2, after: 1.4 },
     steps: [{ kind: "repay", chainId: 42161, tx: tx(ASSET_MANAGER) }],
   },
   withdraw: WITHDRAW,

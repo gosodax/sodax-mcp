@@ -77,6 +77,13 @@ const summaryUnion = z.discriminatedUnion("kind", [
         .optional()
         .describe("A withdraw or a borrow: what the recipient gets; nothing leaves the wallet."),
       recipient: z.string().optional(),
+      position: z
+        .object({ chain: z.string(), address: z.string() })
+        .passthrough()
+        .optional()
+        .describe(
+          "A supply or a repay for another position than the signer's own: only that address can withdraw it, signing on that chain.",
+        ),
       healthFactor: z
         .object({ before: z.number().nullable(), after: z.number().nullable() })
         .passthrough()

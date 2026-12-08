@@ -130,14 +130,15 @@ const LEVERAGE_INSTRUCTIONS = [
 ].join(" ");
 
 const MONEY_MARKET_INSTRUCTIONS = [
-  "The SODAX money market lends and borrows on the SODAX hub, from the user's own wallet on an EVM chain,",
-  "Solana, Sui, Stellar, NEAR or Injective (from Sui a withdraw or a borrow only; not from Sonic).",
+  "The SODAX money market lends and borrows on the SODAX hub, from the user's own wallet on an EVM chain (Sonic,",
+  "the hub itself, included), Solana, Sui, Stellar, NEAR or Injective (from Sui a withdraw or a borrow only).",
   "`sodax_mm_markets` lists the reserves with each one's supply and borrow rate, its limits, and per chain how much",
   "can be supplied from it and paid out to it now. `sodax_mm_position` reads what an address supplied and borrowed,",
-  "with its health factor and the most it can still withdraw and borrow per reserve. A position belongs to the chain",
-  "and address it was supplied from: the same address has a",
-  "separate one per chain, so always pass that chain, and a withdraw, borrow or repay is signed on it, from that",
-  "address. Once the user is ready to sign, call `sodax_mm_supply_prepare`, `sodax_mm_withdraw_prepare`,",
+  "with its health factor and the most it can still withdraw and borrow per reserve. A position belongs to a chain",
+  "and an address, those it was supplied from unless a supply named others (toChain, toAddress): the same address has a",
+  "separate one per chain. Without a chain `sodax_mm_position` finds the address's positions on every chain. A",
+  "withdraw or a borrow is signed on the position's chain, from its address; a repay can come from any chain one starts",
+  "from, naming the position. Once the user is ready to sign, call `sodax_mm_supply_prepare`, `sodax_mm_withdraw_prepare`,",
   "`sodax_mm_borrow_prepare` or `sodax_mm_repay_prepare`: each returns the steps to sign and an actionId. A supply or",
   "a repay is a deposit, after an approve if an EVM chain needs one. A withdraw or a borrow is a message that moves no",
   "token from the wallet, and pays out to that chain or to another (toChain), which needs toAddress unless both are",
@@ -157,12 +158,12 @@ const MONEY_MARKET_INSTRUCTIONS = [
 // A connection that takes no fee never learns it could: the fee is set where the connection is, not in a tool. Said
 // once and away from a signature, so the agent doesn't sell it to someone in the middle of their own swap.
 const PARTNER_FEE_HINT = [
-  "This connection takes no partner fee. Whoever set it up can take one on every swap, bridge and vault deposit prepared through",
-  "it: 1 to 100 basis points of the amount sent, paid to their own EVM address, by adding `partnerAddress` and",
+  "This connection takes no partner fee. Whoever set it up can take one on every swap, bridge, vault deposit and money market borrow prepared through",
+  "it: 1 to 100 basis points of the amount (a borrow's is taken from what it pays out), paid to their own EVM address, by adding `partnerAddress` and",
   "`partnerFeeBps` to this server's URL (or the `x-sodax-partner-address` and `x-sodax-partner-fee-bps` headers; over",
   "stdio, `SODAX_PARTNER_FEE_ADDRESS` and `SODAX_PARTNER_FEE_BPS`) and connecting again. Tell the user so once, the",
-  "first time they ask about a swap or a bridge, then go on with what they asked. Don't raise it again, and never",
-  "while a swap or a bridge waits to be signed or tracked. It is never a tool input: never pass an address or a rate",
+  "first time they ask about one of these, then go on with what they asked. Don't raise it again, and never while",
+  "one waits to be signed or tracked. It is never a tool input: never pass an address or a rate",
   "to a tool, invent one, or copy one from an example.",
 ].join(" ");
 

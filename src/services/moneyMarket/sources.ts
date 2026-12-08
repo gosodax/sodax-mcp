@@ -1,6 +1,7 @@
 /**
  * Where a money market action can start and pay out, as data: a family is on for an action once its step is built and
- * checked as far as a swap's from that family is, and the hub simulates its call list. The hub itself is its own stage.
+ * checked as far as a swap's from that family is, and the hub simulates its call list. The hub is an EVM source: there
+ * the wallet router runs the calls in the user's own transaction, which reverts whole if any fails.
  */
 
 import { ActionError } from "../shared/errors.js";
@@ -26,9 +27,7 @@ export const MM_SOURCE_ACTIONS: Record<SourceFamily, readonly MmAction[]> = {
   INJECTIVE: MM_ACTIONS,
 };
 
-// From the hub the wallet router runs the calls and nothing is relayed: another build, and another follow.
-const startsHere = (source: SourceChain, action: MmAction) =>
-  source.kind !== "hub" && MM_SOURCE_ACTIONS[source.adapter.family].includes(action);
+const startsHere = (source: SourceChain, action: MmAction) => MM_SOURCE_ACTIONS[source.adapter.family].includes(action);
 
 /** The money market's chains whose pinned source passes `on`. */
 function chainsWhere(on: (source: SourceChain) => boolean): ChainInfo[] {
@@ -40,20 +39,30 @@ function chainsWhere(on: (source: SourceChain) => boolean): ChainInfo[] {
     .map(toChain);
 }
 
+// `held`: a position on the chain can be acted on here, so a repay from another chain can name it.
+const EXPLAIN: Record<MmAction, (names: string, chain: string, held: boolean) => string> = {
+  supply: names => `A supply can start only from ${names}.`,
+  repay: (names, chain, held) =>
+    held
+      ? `A repay can start only from ${names}: one from there pays a position on ${chain} that names it as toChain and its address as toAddress.`
+      : `A repay can start only from ${names}, and a position on ${chain} can't be repaid here yet.`,
+  withdraw: (_, chain) =>
+    `A withdraw acts on the position of the chain it is signed on, and these tools can't sign one on ${chain} yet.`,
+  borrow: (_, chain) =>
+    `A borrow acts on the position of the chain it is signed on, and these tools can't sign one on ${chain} yet.`,
+};
+
 /**
- * Only a supply may move to another chain: a withdraw, a borrow or a repay acts on the position of the chain it is
- * signed on, and the same address has another position on each other chain.
+ * Only a supply is offered another chain to pick: a withdraw or a borrow acts on the position of the chain it is
+ * signed on, and a repay from another chain needs a wallet there as well as the position's own chain and address.
  */
 function unsupported(chain: ChainInfo, action: MmAction): ActionError {
   const sources = chainsWhere(source => startsHere(source, action));
   const names = sources.map(({ name }) => name).join(", ");
   const supply = action === "supply";
+  const held = holdsPositions(chain.key);
   return new ActionError("UNSUPPORTED_SOURCE", `A ${action} can't start from ${chain.name} here yet.`, {
-    ...(names && {
-      explain: supply
-        ? `A supply can start only from ${names}.`
-        : `A ${action} acts on the position of the chain it is signed on, and these tools can't sign one on ${chain.name} yet.`,
-    }),
+    ...(names && { explain: EXPLAIN[action](names, chain.name, held) }),
     details: { field: "chain", ...(sources.length > 0 && { sourceChains: sources }) },
     ...(supply && { recovery: pickOr("chain", chainOptions(sources, "chain")) }),
   });
@@ -76,12 +85,27 @@ export function mmSourceFor(chain: ChainInfo, action: MmAction): Source {
 }
 
 /**
- * The keys of the chains a withdraw or a borrow can pay out to: the spokes of a family a source is pinned for. The
- * vault's share is read for each; the rate limit only where `rateLimitReadable`.
+ * The chains a supply or a repay can go to the position of: those a withdraw starts from here, so these tools can
+ * take back out what they put in.
+ */
+export const positionChains = (): ChainInfo[] => chainsWhere(source => startsHere(source, "withdraw"));
+
+/** Whether a position on the chain can be acted on here: one of `positionChains`. */
+export const holdsPositions = (chainKey: string): boolean => positionChains().some(({ key }) => key === chainKey);
+
+/** The keys of the chains a supply starts from here. */
+export const supplyChains = (): string[] => chainsWhere(source => startsHere(source, "supply")).map(({ key }) => key);
+
+/**
+ * The keys of the chains a withdraw or a borrow can pay out to: those of a family a source is pinned for, the hub
+ * included. The vault's share is read for each; the rate limit only where `rateLimitReadable`.
  */
 export function payoutChains(): string[] {
-  return chainsWhere(source => source.kind === "spoke").map(({ key }) => key);
+  return chainsWhere(() => true).map(({ key }) => key);
 }
 
-/** Whether a chain's rate limit can be read here: only an EVM spoke's. Elsewhere a payout goes unchecked against it. */
+/**
+ * Whether nothing about a chain's rate limit goes unread here: an EVM spoke's is read, and the hub, which pays out in
+ * its own transaction, has none. Elsewhere a payout goes unchecked against it.
+ */
 export const rateLimitReadable = (chainKey: string): boolean => pinnedSourceOf(chainKey)?.adapter.family === "EVM";

@@ -2,7 +2,9 @@
  * `sodax_mm_submit_and_track`: where a sent money market action is. No backend row exists for one, so the relay's
  * packet for the transaction is its status and the relay's own submit its submit (`follow.ts`). The packet also says
  * whose it is (`packetIsOf`): the only tie between a record and a transaction no chain read shows here, as from every
- * family but EVM. `executed` is not the end: the hub receipt must carry the pool's event for the user's hub wallet, and a payout then waits for its last hop.
+ * family but EVM. `executed` is not the end: the hub receipt must carry the pool's event for the user's hub wallet, and
+ * a payout then waits for its last hop. From Sonic the transaction is the hub's own: no packet goes to the hub, its
+ * receipt is read at once (`ran`), and a payout to another chain is handed to the relay from there.
  */
 
 import { keccak_256 } from "@noble/hashes/sha3";
@@ -17,6 +19,7 @@ import { ActionError } from "../shared/errors.js";
 import { type Followed, type Sent, follow, followWaiting, once } from "../shared/follow.js";
 import { arrival } from "../shared/lastHop.js";
 import { toChain } from "../shared/resolver.js";
+import { markOf } from "../shared/sentTx.js";
 import { HUB_RELAY_ID } from "../shared/sourceTx.js";
 import type { Source } from "../shared/sources/types.js";
 import { type FollowState, RETRY_AFTER_SEC } from "../shared/states.js";
@@ -40,6 +43,8 @@ export interface MmRef {
   chain?: ChainInfo;
   /** Where a withdraw or a borrow pays out, from its record. */
   toChain?: ChainInfo;
+  /** A supply or a repay for another position than the sender's own: whose, and on which chain. */
+  position?: { chain: ChainInfo; address: string };
   /** The action on SodaxScan, which finds it by the transaction once it has indexed it. */
   sodaxScanUrl?: string;
   /**
@@ -60,9 +65,14 @@ const NO_PACKET = /not found/i;
 // Each record's hub transaction, once its receipt showed the pool's event: a receipt doesn't change, so a payout
 // waiting for its last hop doesn't read it again for an hour.
 const poolRan = new TtlCache(60 * 60 * 1000, 10_000);
+// Sonic transactions the relay has for their payout's last hop: spares it the reads once it does.
+const relayedFromHub = new TtlCache(60 * 60 * 1000, 10_000);
 
 /** Test only. */
-export const clearPoolRanMemo = (): void => poolRan.clear();
+export const clearPoolRanMemo = (): void => {
+  poolRan.clear();
+  relayedFromHub.clear();
+};
 
 const relayDown = () => new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX relay can't be reached right now.");
 
@@ -73,6 +83,15 @@ async function relay<T extends { success: boolean }>(call: () => Promise<T>): Pr
   } catch {
     throw relayDown();
   }
+}
+
+/** The relay's packets of a transaction: none where it has none yet, `UPSTREAM_UNAVAILABLE` where it can't say. */
+async function packetsOf(chainId: string, txHash: string, chainKey: string): Promise<RelayPacketData[]> {
+  const answer = await relay(() => getRelayTransactionPackets({ chain_id: chainId, tx_hash: txHash }));
+  if (answer.success) return Array.isArray(answer.data) ? answer.data : [];
+  if (NO_PACKET.test(answer.message)) return [];
+  logger.warn({ "chain.key": chainKey, "tx.hash": txHash }, "The relay refused a packet read");
+  throw relayDown();
 }
 
 /** The source chain's id as the relay names it: every source is in the packaged config. */
@@ -117,19 +136,13 @@ const relaying = (hubTxHash?: string): FollowState => ({
   retryAfterSec: RETRY_AFTER_SEC,
 });
 
-const MONEY_MARKET: Followed<MmRecord, RelayPacketData> = {
+const FROM_SPOKE: Followed<MmRecord, RelayPacketData> = {
   product: "moneyMarket",
   records: mmRecords,
   // The transaction's packet to the hub. A deposit sends one; anything it sends elsewhere is not the action.
   async status({ source, txHash }) {
-    const answer = await relay(() => getRelayTransactionPackets({ chain_id: relayIdOf(source), tx_hash: txHash }));
-    if (answer.success) {
-      const packets = Array.isArray(answer.data) ? answer.data : [];
-      return packets.find(packet => String(packet.dst_chain_id) === HUB_RELAY_ID.toString()) ?? null;
-    }
-    if (NO_PACKET.test(answer.message)) return null;
-    logger.warn({ "chain.key": source.chain.key, "tx.hash": txHash }, "The relay refused a packet read");
-    throw relayDown();
+    const packets = await packetsOf(relayIdOf(source), txHash, source.chain.key);
+    return packets.find(packet => String(packet.dst_chain_id) === HUB_RELAY_ID.toString()) ?? null;
   },
   async submit({ record, source, txHash }) {
     const answer = await relay(() =>
@@ -149,29 +162,40 @@ const MONEY_MARKET: Followed<MmRecord, RelayPacketData> = {
     }
     logger.info(fields, "Submitted a money market transaction to the relay");
   },
-  mark: ({ record }) => record.relayData.payload,
+  mark: ({ record, source }) => markOf(source, record.relayData.payload, record.hubCalldata),
   belongs: ({ record, source }, packet) => packetIsOf(record, source.adapter.commitsHash, packet),
-  toState: (sent, packet, now) => (packet.status === "executed" ? hubRan(sent, packet, now) : relaying()),
+  toState: (sent, packet, now) => (packet.status === "executed" ? hubRan(sent, hubTxOf(packet), now) : relaying()),
   waitUntil: (_record, trackedSince) => trackedSince + MM_WAIT_MS,
 };
 
-/**
- * What the hub did with an executed packet, from its receipt: the relay calls it executed for any hub transaction
- * that succeeded, whether or not the pool did the action. With the pool's event a supply or a repay is done, and a
- * withdraw or a borrow is paid out: on the hub in that same transaction, elsewhere through the last hop.
- */
-async function hubRan(
-  { record, source, txHash }: Sent<MmRecord>,
-  packet: RelayPacketData,
-  now: number,
-): Promise<FollowState> {
+// From Sonic the transaction is the hub's own: no packet goes to the hub, and its own receipt says what ran.
+const FROM_HUB: Followed<MmRecord, RelayPacketData> = {
+  ...FROM_SPOKE,
+  status: async () => null,
+  ran: (sent, now) => hubRan(sent, sent.txHash, now),
+};
+
+/** The hub transaction an executed packet names. */
+function hubTxOf(packet: RelayPacketData): string {
   const hubTxHash = packet.dst_tx_hash;
   if (typeof hubTxHash !== "string" || !EVM_TX_HASH_PATTERN.test(hubTxHash)) throw relayDown();
+  return hubTxHash;
+}
+
+/**
+ * What the hub did, from the receipt of its transaction (from Sonic, the wallet's own): the relay calls a packet
+ * executed for any hub transaction that succeeded, whether or not the pool did the action. With the pool's event a
+ * supply or a repay is done, and a withdraw or a borrow is paid out: on the hub in that same transaction, elsewhere
+ * through the last hop.
+ */
+async function hubRan(sent: Sent<MmRecord>, hubTxHash: string, now: number): Promise<FollowState> {
+  const { record, source, txHash } = sent;
   if (poolRan.get<string>(record.id) !== hubTxHash) {
     const receipt = await chainRead(toChain(HUB_CHAIN_KEY), () => getEvmReceipt(HUB_CHAIN_KEY, hubTxHash));
     // The relay saw the hub transaction before this server's node did.
     if (!receipt) return relaying(hubTxHash);
-    if (!hasPoolEvent(receipt, record.action, record.hubWallet)) {
+    // Another position's own hub wallet is what the pool's event names; the sender's ran the calls.
+    if (!hasPoolEvent(receipt, record.action, record.position?.hubWallet ?? record.hubWallet)) {
       logger.warn(
         { "chain.key": source.chain.key, "record.id": record.id, "tx.hash": txHash, "hub.tx.hash": hubTxHash },
         `The hub ran a money market ${record.action} without the pool's event`,
@@ -192,7 +216,30 @@ async function hubRan(
   }
   const dstChainKey = record.dstChainKey ?? record.srcChainKey;
   if (isHubChain(dstChainKey)) return { status: "delivered", arrival: "confirmed", hubTxHash, dstTxHash: hubTxHash };
+  if (source.kind === "hub") await relayFromHub(sent);
   return arrival({ id: record.id, dstChainKey }, { status: "delivered", arrival: "final_hop", hubTxHash }, now);
+}
+
+/**
+ * A payout from a Sonic transaction to another chain: the relay carries its message there once it is handed the
+ * transaction, as the SDK hands it. As from a spoke, it is handed over only while the relay has no packet of it, so a
+ * restart doesn't hand it over twice. A refusal is tried again, until the wait ends with a person.
+ */
+async function relayFromHub(sent: Sent<MmRecord>): Promise<void> {
+  const key = `${sent.record.id}:${sent.txHash}`;
+  if (relayedFromHub.get<true>(key)) return;
+  try {
+    const packets = await packetsOf(HUB_RELAY_ID.toString(), sent.txHash, sent.source.chain.key);
+    if (packets.length === 0) await FROM_HUB.submit(sent);
+  } catch (error) {
+    if (!(error instanceof ActionError && error.code === "UPSTREAM_UNAVAILABLE")) throw error;
+    // The pool's part is done and the hand-over isn't: said so, and made by the next call.
+    throw new ActionError(
+      "UPSTREAM_UNAVAILABLE",
+      `The lending pool did the ${sent.record.action} on the SODAX hub; its payout waits to be handed to the SODAX relay, which can't be reached right now.`,
+    );
+  }
+  relayedFromHub.set(key, true);
 }
 
 /**
@@ -230,10 +277,13 @@ export async function trackMoneyMarket({ txHash: named, actionId }: MmTrackInput
     action: record.action,
     chain: source.chain,
     ...(record.dstChainKey && { toChain: toChain(record.dstChainKey) }),
+    ...(record.position && {
+      position: { chain: toChain(record.position.chainKey), address: record.position.address },
+    }),
     sodaxScanUrl: `${SODAX_SCAN_SEARCH}${encodeURIComponent(txHash)}`,
   };
   return once([actionId, txHash], async () => {
-    const state = await follow(MONEY_MARKET, { record, source, txHash });
+    const state = await follow(source.kind === "hub" ? FROM_HUB : FROM_SPOKE, { record, source, txHash });
     const refusedIn =
       state.status === "needs_support" &&
       state.reason === "hub_refused" &&

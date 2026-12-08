@@ -53,7 +53,10 @@ const packet = (status: string, dst_chain_id = 146, dst_tx_hash = status === "ex
 const NO_EVENT: EvmReceipt = { reverted: false, logs: [] };
 
 /** A record whose hub wallet is the one the recorded hub receipt of that action names. */
-const prepare = (action: MmAction, { srcChainKey = ARBITRUM, dstChainKey = BASE } = {}) =>
+const prepare = (
+  action: MmAction,
+  { srcChainKey = ARBITRUM, dstChainKey = BASE, hubCalldata = undefined as string | undefined } = {},
+) =>
   asKey("sodax_a", () =>
     mmRecords.put(
       {
@@ -66,6 +69,7 @@ const prepare = (action: MmAction, { srcChainKey = ARBITRUM, dstChainKey = BASE 
         amount: "1000000",
         relayData: { address: receipts[action].hubWallet, payload: PAYLOAD },
         ...((action === "withdraw" || action === "borrow") && { dstChainKey, dstAddress: SENDER }),
+        ...(hubCalldata && { hubCalldata }),
       },
       NOW + MM_KEEP_MS,
     ),
@@ -232,6 +236,44 @@ describe("trackMoneyMarket", () => {
       expect(await track(id)).toMatchObject({ arrival: "confirmed", hubTxHash: HUB_TX, dstTxHash: HUB_TX });
       expect(getRelayTransactionPackets).toHaveBeenCalledTimes(1);
     });
+
+    it.each(["supply", "repay"] as const)(
+      "a %s for another position is done by the pool's event for that position's hub wallet, not the sender's",
+      async action => {
+        const named = receipts[action].hubWallet;
+        const forPosition = (sender: string, owner: string) =>
+          asKey("sodax_a", () =>
+            mmRecords.put(
+              {
+                action,
+                srcChainKey: ARBITRUM,
+                srcAddress: SENDER,
+                hubWallet: sender,
+                position: { chainKey: BASE, address: SENDER, hubWallet: owner },
+                token: USDC,
+                reserve: USDC_VAULT,
+                amount: "1000000",
+                relayData: { address: sender, payload: PAYLOAD },
+              },
+              NOW + MM_KEEP_MS,
+            ),
+          );
+        vi.mocked(getEvmReceipt).mockResolvedValue(receipts[action].receipt);
+        // The sender's hub wallet ran the calls; the event names the position's own.
+        const { id } = await forPosition(SENDER, named);
+        expect(await track(id)).toMatchObject({
+          status: "delivered",
+          arrival: "confirmed",
+          position: { chain: { key: BASE }, address: SENDER },
+        });
+        // An event naming the sender's hub wallet only did nothing for the position.
+        const wrong = await forPosition(named, SENDER);
+        expect(await track(wrong.id, `0x${"b".repeat(64)}`)).toMatchObject({
+          status: "needs_support",
+          reason: "hub_refused",
+        });
+      },
+    );
 
     it("the pool's event for another wallet is not this record's", async () => {
       const { id } = await prepare("supply");
@@ -436,5 +478,99 @@ describe("whose a relay packet is", () => {
     expect(checkSent).not.toHaveBeenCalled();
     await expect(track(othersId)).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { reason: "other" } });
     expect(submitRelayTx).not.toHaveBeenCalled();
+  });
+});
+
+describe("from Sonic, where the wallet's transaction is the hub's own", () => {
+  const SONIC = "sonic";
+  const CALLDATA = "0x65a3b0a5beef";
+  const fromSonic = (action: MmAction, dstChainKey = SONIC) =>
+    prepare(action, { srcChainKey: SONIC, dstChainKey, hubCalldata: CALLDATA });
+  const ranWith = (action: MmAction) => vi.mocked(getEvmReceipt).mockResolvedValue(receipts[action].receipt);
+
+  it.each(["supply", "repay"] as const)(
+    "is done by a %s's own receipt carrying the pool's event, with nothing relayed",
+    async action => {
+      const { id } = await fromSonic(action);
+      ranWith(action);
+      expect(await track(id)).toMatchObject({
+        status: "delivered",
+        arrival: "confirmed",
+        hubTxHash: TX,
+        chain: { key: SONIC },
+      });
+      expect(checkSent).toHaveBeenCalledWith(expect.objectContaining({ kind: "hub" }), TX, "moneyMarket", {
+        calldata: CALLDATA,
+      });
+      expect(getEvmReceipt).toHaveBeenCalledWith(SONIC, TX);
+      expect(getRelayTransactionPackets).not.toHaveBeenCalled();
+      expect(submitRelayTx).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["withdraw", "borrow"] as const)("pays a %s out on Sonic in that same transaction", async action => {
+    const { id } = await fromSonic(action);
+    ranWith(action);
+    expect(await track(id)).toMatchObject({ status: "delivered", arrival: "confirmed", hubTxHash: TX, dstTxHash: TX });
+    expect(submitRelayTx).not.toHaveBeenCalled();
+  });
+
+  it("hands a payout to another chain to the relay once, then follows its last hop there", async () => {
+    const { id } = await fromSonic("withdraw", BASE);
+    ranWith("withdraw");
+    expect(await track(id)).toMatchObject({ status: "delivered", arrival: "final_hop", hubTxHash: TX });
+    expect(submitRelayTx).toHaveBeenCalledExactlyOnceWith({ chain_id: "146", tx_hash: TX });
+    relayHas(NO_PACKET, packet("executed", 30, DST_TX));
+    expect(await track(id)).toMatchObject({ status: "delivered", arrival: "confirmed", dstTxHash: DST_TX });
+    expect(getRelayTransactionPackets).toHaveBeenCalledWith({ chain_id: "146", tx_hash: TX });
+    expect(submitRelayTx).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands nothing over that the relay already has, as after a restart", async () => {
+    const { id } = await fromSonic("withdraw", BASE);
+    ranWith("withdraw");
+    relayHas(NO_PACKET, packet("pending", 30));
+    expect(await track(id)).toMatchObject({ status: "delivered", arrival: "final_hop", hubTxHash: TX });
+    expect(submitRelayTx).not.toHaveBeenCalled();
+  });
+
+  it("hands nothing over while the relay can't say whether it has it", async () => {
+    const { id } = await fromSonic("withdraw", BASE);
+    ranWith("withdraw");
+    vi.mocked(getRelayTransactionPackets).mockResolvedValue({ success: false, message: "boom" } as never);
+    // What the pool did is said, not lost behind the relay's failure.
+    await expect(track(id)).rejects.toMatchObject({
+      code: "UPSTREAM_UNAVAILABLE",
+      message: expect.stringContaining("The lending pool did the withdraw on the SODAX hub"),
+    });
+    expect(submitRelayTx).not.toHaveBeenCalled();
+  });
+
+  it("tries the relay's refusal of that hand-over again on the next call", async () => {
+    const { id } = await fromSonic("borrow", BASE);
+    ranWith("borrow");
+    vi.mocked(submitRelayTx).mockResolvedValueOnce({ success: false, message: "no" });
+    await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
+    expect(await track(id)).toMatchObject({ status: "delivered", arrival: "final_hop" });
+    expect(submitRelayTx).toHaveBeenCalledTimes(2);
+  });
+
+  it("is a person's to look at when the transaction ran without the pool's event", async () => {
+    const { id } = await fromSonic("supply");
+    vi.mocked(getEvmReceipt).mockResolvedValue(NO_EVENT);
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "hub_refused" });
+  });
+
+  it("waits for one not mined yet, and refuses one that reverted, which moved nothing", async () => {
+    const { id } = await fromSonic("supply");
+    vi.mocked(checkSent).mockResolvedValue("not_mined");
+    expect(await track(id)).toMatchObject({ status: "pending", reason: "not_mined" });
+    expect(getEvmReceipt).not.toHaveBeenCalled();
+    vi.mocked(checkSent).mockResolvedValue("reverted");
+    await expect(track(id)).rejects.toMatchObject({
+      code: "INVALID_TX_HASH",
+      details: { reason: "reverted" },
+      nothingSent: true,
+    });
   });
 });

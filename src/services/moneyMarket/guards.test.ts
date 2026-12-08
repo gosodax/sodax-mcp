@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toChain } from "../shared/resolver.js";
+import { parseUnits } from "../shared/units.js";
 import { walletBalance } from "../sodax.js";
 import { ARBITRUM, ARB_USDC, USDC_RESERVE, reserve, row, summary, units } from "./__fixtures__/reads.js";
 import {
@@ -88,7 +89,8 @@ describe("the reserve's state", () => {
   });
 
   it("refuses a supply over the cap with the room left, in the chain token's units", async () => {
-    const capped = reserve({ supplyCap: units(300_100), totalSupplied: units(300_000) });
+    // No interest: the room offered is the room now.
+    const capped = reserve({ supplyCap: units(300_100), totalSupplied: units(300_000), supplyApyPercent: 0 });
     expect(() => checkReserve(capped, "supply", usdc(100), SIDE)).not.toThrow();
     const refusal = await refusalOf(() => checkReserve(capped, "supply", usdc(101), SIDE));
     expect(refusal).toMatchObject({
@@ -106,10 +108,34 @@ describe("the reserve's state", () => {
   });
 
   it("refuses a borrow over the borrow cap", async () => {
-    const capped = reserve({ borrowCap: units(100_050), totalBorrowed: units(100_000) });
+    const capped = reserve({ borrowCap: units(100_050), totalBorrowed: units(100_000), borrowApyPercent: 0 });
     const refusal = await refusalOf(() => checkReserve(capped, "borrow", usdc(60), SIDE));
     expect(refusal).toMatchObject({ code: "AMOUNT_TOO_LARGE", details: { reason: "borrow_cap", maxAmount: "50" } });
   });
+
+  // The pool weighs a cap against the total with interest to the block: an amount offered at the room now would be
+  // refused by the next prepare, and by the pool when the build runs.
+  it.each([
+    ["supply", { supplyCap: units(300_100), totalSupplied: units(300_000), supplyApyPercent: 4.2 }],
+    ["borrow", { borrowCap: units(100_100), totalBorrowed: units(100_000), borrowApyPercent: 6.5 }],
+  ] as const)(
+    "offers a %s over the cap an amount that still fits once the total earned interest",
+    async (action, at) => {
+      const capped = reserve(at);
+      const refusal = await refusalOf(() => checkReserve(capped, action, usdc(101), SIDE));
+      const offered = parseUnits(String(refusal.details?.maxAmount), 6);
+      expect(offered).toBeLessThan(usdc(100));
+      expect(offered).toBeGreaterThan(usdc(99));
+      // The total as it is 35 minutes on (sign window and grace), at the APY: at least what accrues.
+      const apy = "supplyApyPercent" in at ? at.supplyApyPercent : at.borrowApyPercent;
+      const used = "totalSupplied" in at ? at.totalSupplied : at.totalBorrowed;
+      const later = used + (used * BigInt(Math.round(apy * 1000)) * 35n) / (100_000n * 525_600n);
+      const grown = reserve("totalSupplied" in at ? { ...at, totalSupplied: later } : { ...at, totalBorrowed: later });
+      expect(() => checkReserve(grown, action, offered, SIDE)).not.toThrow();
+      // Checked against the room now, as the pool would.
+      expect(() => checkReserve(capped, action, usdc(100), SIDE)).not.toThrow();
+    },
+  );
 
   it.each(["borrow", "withdraw"] as const)("refuses a %s above the pool's liquidity", async action => {
     const short = reserve({ availableLiquidity: units(10) + 999n });
@@ -192,6 +218,12 @@ describe("a payout", () => {
     expect(refusal.explain).toContain("never fits");
   });
 
+  it("passes any amount of the vault token itself, which the vault bounds none of", async () => {
+    const unbounded = { held: null, rateLimit: null, available: null };
+    vi.mocked(payoutRoom).mockResolvedValue(unbounded);
+    await expect(checkPayout(SIDE, usdc(10 ** 9))).resolves.toEqual(unbounded);
+  });
+
   it("offers no amount when the vault holds none", async () => {
     vi.mocked(payoutRoom).mockResolvedValue(room(0));
     const refusal = await refusalOf(() => checkPayout(SIDE, usdc(1)));
@@ -208,10 +240,18 @@ describe("a payout", () => {
 describe("the wallet", () => {
   it("refuses an amount above its balance", async () => {
     vi.mocked(walletBalance).mockResolvedValue(usdc(3));
-    await expect(checkBalance(SIDE, ADDRESS, usdc(3))).resolves.toBeUndefined();
+    await expect(checkBalance(SIDE, ADDRESS, usdc(3))).resolves.toBe(usdc(3));
     const refusal = await refusalOf(() => checkBalance(SIDE, ADDRESS, usdc(4)));
     expect(refusal).toMatchObject({ code: "AMOUNT_TOO_LARGE", details: { reason: "balance", maxAmount: "3" } });
     expect(walletBalance).toHaveBeenCalledWith(ARBITRUM, ADDRESS, ARB_USDC);
+  });
+
+  it("gives all it holds where no amount is asked, refusing none", async () => {
+    vi.mocked(walletBalance).mockResolvedValue(usdc(3));
+    await expect(checkBalance(SIDE, ADDRESS, undefined)).resolves.toBe(usdc(3));
+    vi.mocked(walletBalance).mockResolvedValue(null);
+    const refusal = await refusalOf(() => checkBalance(SIDE, ADDRESS, undefined));
+    expect(refusal).toMatchObject({ message: "The wallet holds no USDC on Arbitrum.", details: { reason: "balance" } });
   });
 
   it("is CHAIN_UNAVAILABLE on a failed balance read", async () => {
@@ -234,6 +274,8 @@ describe("the wallet", () => {
   ] as const)("refuses a %s with %d there as %s", async (action, there, reason) => {
     const refusal = await refusalOf(() => checkWithin(action, SIDE, usdc(11), usdc(there)));
     expect(refusal).toMatchObject({ code: "AMOUNT_TOO_LARGE", details: { reason, maxAmount: String(there) } });
+    // Where the address's other positions are found.
+    expect(refusal.explain).toContain("sodax_mm_position without a chain");
     if (there > 0) expect(() => checkWithin(action, SIDE, usdc(there), usdc(there))).not.toThrow();
   });
 
@@ -317,6 +359,9 @@ describe("the health factor", () => {
       checkBorrowPower(summary({ availableToBorrowUsd: 0 }), USDC_RESERVE, SIDE, usdc(1)),
     );
     expect(none.details).toMatchObject({ reason: "borrow_power", maxAmount: "0" });
+    // What adds collateral, and where the address's other positions are.
+    expect(none.explain).toContain("sodax_mm_supply_prepare adds some");
+    expect(none.explain).toContain("sodax_mm_position without a chain");
   });
 
   it("refuses with no amount offered where a price near zero gives none, not as an error of this server", async () => {
@@ -375,8 +420,10 @@ describe("the most a withdraw or a borrow can be", () => {
 
   it("is bounded by the pool: liquidity, a borrow's cap", () => {
     expect(mostOut(summary(), reserve({ availableLiquidity: units(40) }), "withdraw")).toBe(units(40));
-    const capped = reserve({ borrowCap: units(100_020), totalBorrowed: units(100_000) });
+    const capped = reserve({ borrowCap: units(100_020), totalBorrowed: units(100_000), borrowApyPercent: 0 });
     expect(mostOut(summary(), capped, "borrow")).toBe(units(20));
+    // With interest, what the total earns until a late build runs is left out.
+    expect(mostOut(summary(), { ...capped, borrowApyPercent: 6.5 }, "borrow")).toBeLessThan(units(20));
   });
 
   it("draws a bnUSD withdraw on what its reserve holds, and a borrow on what can still be minted", () => {
@@ -390,5 +437,12 @@ describe("the most a withdraw or a borrow can be", () => {
     expect(mostOut(summary(), reserve({ frozen: true }), "borrow")).toBe(0n);
     expect(mostOut(summary(), reserve({ frozen: true }), "withdraw")).toBe(units(500));
     expect(mostOut(summary(), reserve({ priceUsd: null }), "borrow")).toBeNull();
+  });
+
+  it("leaves the health factor at a floor asked for, never one under the guards' own", () => {
+    // (1,000 × 0.8 − 1.6 × 400) ÷ 0.8 and 800 ÷ 1.6 − 400; a floor of 1.6 leaves room the LTV bound doesn't.
+    expect(mostOut(summary(), USDC_RESERVE, "withdraw", 1.6)).toBe(units(200));
+    expect(mostOut(summary(), USDC_RESERVE, "borrow", 1.6)).toBe(units(100));
+    expect(mostOut(summary(), USDC_RESERVE, "withdraw", 0.5)).toBe(units(500));
   });
 });

@@ -676,6 +676,9 @@ export function cancelPayload(intent: IntentJson): string | undefined {
 // `route((address,uint256,bytes)[])` on the Sonic wallet router: it runs the calls as the sender's hub wallet.
 const ROUTE_SELECTOR = "0x65a3b0a5";
 
+/** The Sonic wallet router, as the SDK config spells it: what a transaction from the hub to a hub wallet calls. */
+export const hubWalletRouter = (): string => spokeChainConfig.sonic.addresses.walletRouter;
+
 /**
  * Whether a hub tx is exactly the sender's wallet router running `calls` (a hub-wallet payload: ABI-encoded
  * `(address,uint256,bytes)[]`) as the sender's hub wallet, with no value: how the SDK sends anything to a hub wallet
@@ -688,7 +691,7 @@ export function routesCalls(
 ) {
   return (
     sameHex(tx.from, sender) &&
-    sameHex(tx.to, spokeChainConfig.sonic.addresses.walletRouter) &&
+    sameHex(tx.to, hubWalletRouter()) &&
     BigInt(tx.value) === 0n &&
     sameHex(tx.data, `${ROUTE_SELECTOR}${calls.slice(2)}`)
   );
@@ -745,21 +748,21 @@ export function buildMessage(params: {
   });
 }
 
-/**
- * A non-EVM spoke's swap tx, built by the SDK as its own swaps build theirs: a deposit of `amount` (gross) of `token`
- * to the user's hub wallet `to`, carrying `payload`. Unsigned, as the SDK returns it raw. Reads the chain (account,
- * blockhash, coins, fees), so it fails as a bare error.
- */
-export function buildNonEvmDeposit(params: {
+interface DepositParams {
   srcChainKey: string;
   srcAddress: string;
   token: string;
   amount: bigint;
   to: string;
   payload: string;
-}): Promise<unknown> {
-  const { srcChainKey, srcAddress, token, amount, to, payload } = params;
-  return bounded({ label: "deposit build", chainKey: srcChainKey }, async () => {
+}
+
+/**
+ * A deposit of `amount` (gross) of `token` to the user's hub wallet `to`, carrying `payload`, as the SDK builds one from
+ * any chain (`spoke.deposit`): unsigned and raw. Fails as a bare error.
+ */
+const sdkDeposit = ({ srcChainKey, srcAddress, token, amount, to, payload }: DepositParams): Promise<unknown> =>
+  bounded({ label: "deposit build", chainKey: srcChainKey }, async () => {
     // Only the values are cast: a parameter the SDK renames fails the type check, not the deposit.
     const result = await sdk().sodax.spoke.deposit({
       srcChainKey: srcChainKey as SpokeChainKey,
@@ -769,13 +772,18 @@ export function buildNonEvmDeposit(params: {
       amount,
       data: payload as `0x${string}`,
       raw: true,
-      // As the EVM rebuild: the Swaps API's own build of this swap already ran the hub simulation.
+      // Each caller has the hub checked: a swap by the Swaps API's own build, a money market action by its simulation.
       skipSimulation: true,
     });
     if (!result.ok) throw new Error("deposit build failed");
     return result.value;
   });
-}
+
+/**
+ * A non-EVM spoke's swap tx, built by the SDK as its own swaps build theirs (`sdkDeposit`). Reads the chain (account,
+ * blockhash, coins, fees), so it fails as a bare error.
+ */
+export const buildNonEvmDeposit = (params: DepositParams): Promise<unknown> => sdkDeposit(params);
 
 /**
  * The cancel of a swap from a non-EVM spoke, as the SDK builds its own: a `connection` message from the intent's
@@ -1090,6 +1098,13 @@ export function mmUserSummary(hubWallet: string): Promise<MmUserSummary> {
   });
 }
 
+/**
+ * Whether a hub asset is a SODAX vault token itself (sodaUSDC, …), as the SDK tells one: it moves as it is, so no vault
+ * takes it in or holds a share of it.
+ */
+export const isVaultHubAsset = (hubAsset: string): boolean =>
+  sdk().sodax.config.isSodaVaultHubAsset(hubAsset as `0x${string}`);
+
 // A `maxDeposit` from here up is read as no cap (`room: null`): the largest uint256 is how a contract spells one, and
 // no token amount comes near 2^255. Every token read live so far had a real cap, far below it.
 const NO_DEPOSIT_CAP = 2n ** 255n;
@@ -1105,7 +1120,7 @@ export function vaultShares(vault: string): Promise<VaultShare[]> {
     const { sdk: lib, sodax } = sdk();
     const tokens = Object.entries(sodax.moneyMarket.getSupportedTokens()).flatMap(([chainKey, list]) =>
       list
-        .filter(token => sameHex(token.vault, vault) && !sameHex(token.hubAsset, vault))
+        .filter(token => sameHex(token.vault, vault) && !isVaultHubAsset(token.hubAsset))
         .map(token => ({ chainKey, token })),
     );
     if (tokens.length === 0) return [];
@@ -1312,19 +1327,42 @@ export interface MmDepositParams {
 }
 
 /**
- * The deposit transaction for a supply or a repay, built by the SDK the way it builds a swap's: `deposit` on the
- * spoke's asset manager, to the hub wallet, carrying `payload`. Unsigned and raw. `undefined` if the SDK can't.
+ * The deposit transaction for a supply or a repay, as the SDK's `spoke.deposit` builds one: on a spoke `deposit` on its
+ * asset manager, to the hub wallet, carrying `payload`; on Sonic the wallet router's `route`, which pulls the token
+ * into the hub wallet (wraps native S) and runs `payload`. Unsigned and raw, with the SDK's own simulation off: the
+ * server runs its own (`simulateMmDeposit`, `simulateHubTx`). `undefined` if the SDK can't.
  */
 export async function buildMmDeposit(params: MmDepositParams): Promise<SwapTx | undefined> {
-  const { srcChainKey, srcAddress, token, amount, hubWallet, payload } = params;
-  // The hub has no asset manager to deposit on: from there the wallet router runs the calls. The SDK's EVM builder
-  // doesn't look at the chain's family, and would encode this call for any chain with an asset manager.
-  if (isHubChain(srcChainKey) || evmChainIdFor(srcChainKey) === undefined) return undefined;
-  try {
-    return await evmSpokeDeposit({ srcChainKey, srcAddress, token, to: hubWallet, amount, data: payload });
-  } catch {
-    return undefined;
-  }
+  const { srcChainKey, hubWallet, ...rest } = params;
+  // The SDK's EVM builder doesn't look at the chain's family, and would encode this call for any chain with an asset
+  // manager.
+  if (evmChainIdFor(srcChainKey) === undefined) return undefined;
+  const built = await sdkDeposit({ srcChainKey, to: hubWallet, ...rest }).catch(() => undefined);
+  if (!isRecord(built)) return undefined;
+  const { to, value, data } = built as { to: string; value: bigint | string; data: string };
+  return { to, value: BigInt(value), data };
+}
+
+/**
+ * Whether the hub would run a transaction sent on it: an `eth_call` of it from its sender. From Sonic the wallet router
+ * runs the calls in the user's own transaction, and a call that fails reverts it whole. A yes or a no, never why; fails
+ * as a bare error when it can't be run.
+ */
+export function simulateHubTx(tx: { from: string; to: string; value: bigint; data: string }): Promise<boolean> {
+  return bounded({ label: "hub simulation", chainKey: HUB_CHAIN_KEY, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+    try {
+      await sdk().sodax.hubProvider.publicClient.call({
+        account: tx.from as `0x${string}`,
+        to: tx.to as `0x${string}`,
+        value: tx.value,
+        data: tx.data as `0x${string}`,
+      });
+      return true;
+    } catch (error) {
+      if (isContractRevert(error)) return false;
+      throw new Error("hub simulation not run");
+    }
+  });
 }
 
 type SimulationResult = Awaited<ReturnType<ReturnType<typeof spokeClients>["simulateRecvMessage"]>>;

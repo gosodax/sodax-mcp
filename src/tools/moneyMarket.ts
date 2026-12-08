@@ -9,8 +9,14 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { HUB_CHAIN_KEY } from "@sodax/types";
 import { z } from "zod";
 import { sameHex } from "../constants.js";
-import { mostOut } from "../services/moneyMarket/guards.js";
-import { positionOf, shownHealthFactor, shownRows } from "../services/moneyMarket/position.js";
+import { HEALTH_FACTOR_WARN, mostOut } from "../services/moneyMarket/guards.js";
+import {
+  collateralDropToLiquidation,
+  positionOf,
+  positionsOf,
+  shownHealthFactor,
+  shownRows,
+} from "../services/moneyMarket/position.js";
 import { prepareBorrow, prepareRepay, prepareSupply, prepareWithdraw } from "../services/moneyMarket/prepare.js";
 import { SIGN_WINDOW_TEXT } from "../services/moneyMarket/records.js";
 import {
@@ -21,25 +27,31 @@ import {
   tokensOf,
 } from "../services/moneyMarket/reserves.js";
 import { trackMoneyMarketWaiting } from "../services/moneyMarket/track.js";
-import type { MmReserve, MmUserRow } from "../services/moneyMarket/types.js";
+import type { MmPosition, MmReserve, MmUserRow } from "../services/moneyMarket/types.js";
 import { getRequestContext } from "../services/requestContext.js";
-import { ActionError } from "../services/shared/errors.js";
+import { ActionError, TRACK_TOOL } from "../services/shared/errors.js";
 import { amountText, formatUnits } from "../services/shared/units.js";
 import { mmReserves } from "../services/sodax.js";
 import { registerActionTool } from "./actionTool.js";
-import { marketsDecision, positionDecision, prepareDecision, trackDecision } from "./decisions/moneyMarket.js";
+import {
+  marketsDecision,
+  positionDecision,
+  positionsDecision,
+  prepareDecision,
+  trackDecision,
+} from "./decisions/moneyMarket.js";
 import { addressArg, amountArg, chainArg, screened, textArg, tokenArg, txHashArg } from "./swap.js";
 
 const MONEY_MARKET_MODULE = { module: "moneyMarket" } as const;
-const TRACK = "sodax_mm_submit_and_track";
+const TRACK = TRACK_TOOL.moneyMarket;
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 const PREPARE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 
 const CHAIN_FORMS = 'name, ticker or key, e.g. "Arbitrum", "Solana" or "0xa4b1.arbitrum", or EVM chain id';
 const SOURCES =
-  "It can start from an EVM chain other than Sonic, or from Solana, Stellar, NEAR or Injective; another chain is refused with the ones that work.";
+  "It can start from any EVM chain, Sonic included, or from Solana, Stellar, NEAR or Injective; another chain is refused with the ones that work.";
 const PAYOUT_SOURCES =
-  "It can start from an EVM chain other than Sonic, or from Solana, Sui, Stellar, NEAR or Injective; another chain is refused with the ones that work.";
+  "It can start from any EVM chain, Sonic included, or from Solana, Sui, Stellar, NEAR or Injective; another chain is refused with the ones that work.";
 const PAYOUT =
   "paid out on that chain or another (toChain; toAddress is then required unless both are EVM chains). Off an EVM chain the payout chain's rate limit can't be read, and the result says so (payoutUnchecked)";
 
@@ -49,8 +61,9 @@ const unitsOrNull = (amount: bigint | null, decimals: number) =>
   amount === null ? null : formatUnits(amount, decimals);
 
 const HELD = `It holds the action for ${SIGN_WINDOW_TEXT} to be sent in (expiresAt), so call it once the user is ready to sign. This server never signs or moves funds.`;
-const OWN_POSITION =
-  "It must be signed on the chain and from the address the position was supplied from: a position belongs to that pair.";
+const OWN_POSITION = "It must be signed on the position's chain and from its address: a position belongs to that pair.";
+const ANY_POSITION =
+  "It can be paid from any chain it starts from, for the signer's own position there or another one (toChain, toAddress).";
 
 // What a supply and a repay take; a function, so each tool gets its own schema.
 const sendArgs = (verb: string, amount: string) => ({
@@ -58,16 +71,24 @@ const sendArgs = (verb: string, amount: string) => ({
   token: tokenArg().describe(`Token the user ${verb} on that chain: symbol ("USDC"), contract address, or "native".`),
   amount: amountArg(amount),
   address: textArg(128, 1).describe(
-    "The user's wallet on that chain, which sends it and whose position it goes to. Supplying or repaying for another wallet isn't offered.",
+    "The user's wallet on that chain, which sends it; its position there is the one acted on unless toChain or toAddress names another.",
+  ),
+  toChain: chainArg()
+    .optional()
+    .describe(
+      "The chain of the position acted on, when it isn't the one signed on: one a withdraw can start from here, so what is put in can be taken back out. Omit it for that chain.",
+    ),
+  toAddress: addressArg().describe(
+    "The address whose position on toChain (or on chain) is acted on. Omit it for the signing wallet's own address, which works on the chain it signs on and from one EVM chain to another; any other pair needs it. Only that address can withdraw the position, signing on its chain: a wallet's own address, never a token account, a program or contract, or a hubWallet from a result.",
   ),
 });
 
 // What a withdraw and a borrow take: where the position is, and where the tokens go.
 const payoutArgs = (noun: string, amount: string) => ({
   chain: chainArg().describe(
-    `The chain the position was supplied from (sodax_mm_position reads it): only there can the ${noun} be signed. ${CHAIN_FORMS}.`,
+    `The position's chain (sodax_mm_position finds it): only there can the ${noun} be signed. ${CHAIN_FORMS}.`,
   ),
-  address: textArg(128, 1).describe(`The wallet that supplied, which signs the ${noun}.`),
+  address: textArg(128, 1).describe(`The position's own address, which signs the ${noun}.`),
   token: tokenArg().describe(
     `Token the user receives: symbol ("USDC"), contract address, or "native". It is looked up on toChain when that is given, else on chain.`,
   ),
@@ -75,10 +96,10 @@ const payoutArgs = (noun: string, amount: string) => ({
   toChain: chainArg()
     .optional()
     .describe(
-      "The chain the tokens are paid out to: an EVM chain other than Sonic, Solana, Sui, Stellar, NEAR or Injective. Omit it to be paid on the chain it is signed on.",
+      "The chain the tokens are paid out to: an EVM chain (Sonic included), Solana, Sui, Stellar, NEAR or Injective. Omit it to be paid on the chain it is signed on.",
     ),
   toAddress: addressArg().describe(
-    "Recipient on the payout chain, as that chain spells an address. Omit it to pay the signing wallet's own address, which works on the chain it signs on and from one EVM chain to another; any other pair needs it.",
+    "Recipient on the payout chain, as that chain spells an address. Omit it to pay the signing wallet's own address, which works on the chain it signs on and from one EVM chain to another; any other pair needs it. Never a hubWallet from a result.",
   ),
 });
 
@@ -89,8 +110,8 @@ const stateOf = (reserve: MmReserve) =>
 function payoutOut(payout: PayoutRoom, decimals: number) {
   const { rateLimit } = payout;
   return {
-    available: formatUnits(payout.available, decimals),
-    held: formatUnits(payout.held, decimals),
+    available: unitsOrNull(payout.available, decimals),
+    held: unitsOrNull(payout.held, decimals),
     ...(payout.rateLimitUnchecked && { rateLimitUnchecked: true }),
     rateLimit: rateLimit && {
       available: formatUnits(rateLimit.available, decimals),
@@ -103,7 +124,9 @@ function payoutOut(payout: PayoutRoom, decimals: number) {
 const chainOut = ({ chain, token, supply, payout, payoutUnread }: MarketChain) => ({
   chain,
   token: { symbol: token.symbol, address: token.address },
-  ...(supply && { supply: { supported: supply.supported, room: unitsOrNull(supply.room, token.decimals) } }),
+  ...(supply !== undefined && {
+    supply: supply && { supported: supply.supported, room: unitsOrNull(supply.room, token.decimals) },
+  }),
   ...(payout !== undefined && { payout: payout && payoutOut(payout, token.decimals) }),
   ...(payoutUnread && { payoutUnread }),
 });
@@ -163,6 +186,22 @@ const rowOut = (row: MmUserRow, chainKey: string, maxWithdraw: bigint | null | u
   tokens: tokensOf(row.vault, chainKey).map(({ symbol, address }) => ({ symbol, address })),
 });
 
+/** A position's figures in token units, USD and percents: what every read of one shows. */
+function positionOut({ summary }: MmPosition, rows: ReturnType<typeof rowOut>[]) {
+  return {
+    hubWallet: summary.hubWallet,
+    healthFactor: summary.healthFactor === null ? null : shownHealthFactor(summary.healthFactor),
+    collateralUsd: usdText(summary.collateralUsd),
+    debtUsd: usdText(summary.debtUsd),
+    availableToBorrowUsd: usdText(summary.availableToBorrowUsd),
+    collateralDropToLiquidationPercent: collateralDropToLiquidation(summary.healthFactor),
+    loanToValuePercent: percentOf(Math.round(summary.loanToValue * 10_000)),
+    liquidationThresholdPercent: percentOf(Math.round(summary.liquidationThreshold * 10_000)),
+    eModeCategoryId: summary.eModeCategoryId,
+    rows,
+  };
+}
+
 /** A failed read of the pool, as the tools say it. */
 function hubUnavailable(error: unknown): never {
   if (error instanceof ActionError) throw error;
@@ -208,43 +247,69 @@ export function registerMoneyMarketTools(server: McpServer): void {
   registerActionTool(
     server,
     "sodax_mm_position",
-    "Read an address's money market position: what it supplied and borrowed per reserve, in the token and USD, its health factor (under 1 it can be liquidated; null with no debt) and what it can still borrow: in USD, and per reserve the most a withdraw (a row's maxWithdraw) and a borrow (maxBorrow; a reserve left out can't be borrowed now) can be, before the payout chain's own bound, which a prepare checks. A position belongs to the chain and address it was supplied from: it sits in the SODAX account (hub wallet) of that chain and address, so the same address has a separate position per chain, and the chain is required.",
+    "Read an address's money market position: what it supplied and borrowed per reserve, in the token and USD, its health factor (under 1 it can be liquidated; null with no debt), how far every collateral price can fall before that (collateralDropToLiquidationPercent, debt's prices as they are) and what it can still borrow: in USD, and per reserve the most a withdraw (a row's maxWithdraw) and a borrow (maxBorrow; a reserve left out can't be borrowed now) can be, before the payout chain's own bound, which a prepare checks. Those leave the health factor at 1 at the least, unless targetHealthFactor asks for more room. A position belongs to a chain and an address (those it was supplied from, unless a supply named others): it sits in the SODAX account (hubWallet: no key signs for it, so never a toAddress) of that chain and address, so the same address has a separate position per chain. Without a chain, every chain the address is one on is read, and each position found is listed (positions), without the max figures.",
     {
-      address: textArg(128, 1).describe("The wallet address that supplied."),
-      chain: chainArg().describe(`The chain it supplied from: ${CHAIN_FORMS}.`),
+      address: textArg(128, 1).describe(
+        "The position's own address: the one that supplied, unless a supply named it as toAddress.",
+      ),
+      chain: chainArg()
+        .optional()
+        .describe(
+          `The position's chain, the one it supplied from unless a supply named another: ${CHAIN_FORMS}. Omit it to find the address's positions on every chain.`,
+        ),
+      targetHealthFactor: z
+        .number()
+        .min(1)
+        .max(100)
+        .optional()
+        .describe(
+          `With a chain: the health factor maxWithdraw and maxBorrow leave the position at, at the least; 1 when omitted, which a prepare refuses to go under. A prepare warns under ${HEALTH_FACTOR_WARN} (low_health_factor), so ${HEALTH_FACTOR_WARN} gives the most without that warning.`,
+        ),
     },
     READ,
     async args => {
+      if (args.chain === undefined) {
+        const read = await positionsOf(args.address);
+        const { address, chainsRead, positions, unread } = read;
+        return {
+          status: "ok",
+          address,
+          chainsRead: chainsRead.map(({ key }) => key),
+          positions: positions.map(position => ({
+            chain: position.chain,
+            ...positionOut(
+              position,
+              shownRows(position.summary).map(row => rowOut(row, position.chain.key, undefined)),
+            ),
+          })),
+          ...(unread.length > 0 && { unread }),
+          ...positionsDecision(read),
+        };
+      }
       // Read beside the position, of the same snapshot, and awaited after it: a refusal of the position stands.
       const reading = mmReserves();
       reading.catch(() => {});
       const position = await positionOf(args.chain, args.address);
       const { chain, address, summary } = position;
       const reserves = await reading.catch(hubUnavailable);
+      const floor = args.targetHealthFactor;
       const rows = shownRows(summary).map(row => {
         const reserve = row.supplied > 0n ? reserves.find(({ vault }) => sameHex(vault, row.vault)) : undefined;
-        return rowOut(row, chain.key, reserve && mostOut(summary, reserve, "withdraw"));
+        return rowOut(row, chain.key, reserve && mostOut(summary, reserve, "withdraw", floor));
       });
       return {
         status: "ok",
         chain,
         address,
-        hubWallet: summary.hubWallet,
-        healthFactor: summary.healthFactor === null ? null : shownHealthFactor(summary.healthFactor),
-        collateralUsd: usdText(summary.collateralUsd),
-        debtUsd: usdText(summary.debtUsd),
-        availableToBorrowUsd: usdText(summary.availableToBorrowUsd),
-        loanToValuePercent: percentOf(Math.round(summary.loanToValue * 10_000)),
-        liquidationThresholdPercent: percentOf(Math.round(summary.liquidationThreshold * 10_000)),
-        eModeCategoryId: summary.eModeCategoryId,
-        rows,
+        ...positionOut(position, rows),
+        ...(floor !== undefined && { maxAtHealthFactor: floor }),
         maxBorrow: reserves.flatMap(reserve => {
-          const most = tokensOf(reserve.vault).length > 0 ? mostOut(summary, reserve, "borrow") : null;
+          const most = tokensOf(reserve.vault).length > 0 ? mostOut(summary, reserve, "borrow", floor) : null;
           return most
             ? [{ symbol: reserve.symbol, vault: reserve.vault, amount: formatUnits(most, reserve.decimals) }]
             : [];
         }),
-        ...positionDecision(position, rows.length),
+        ...positionDecision(position, rows.length, floor),
       };
     },
     MONEY_MARKET_MODULE,
@@ -254,13 +319,16 @@ export function registerMoneyMarketTools(server: McpServer): void {
   const sends = [
     {
       name: "sodax_mm_supply_prepare",
-      description: `Prepare a supply to the SODAX money market for the user's wallet to sign: the transactions in order (on an EVM chain an approve if the allowance is short, then a deposit that carries the supply; on any other chain the deposit alone) and the actionId ${TRACK} needs. What is supplied earns the reserve's rate and, where the reserve counts as collateral, backs a borrow; it sits in the position of the chain and address that sent it, not in the wallet. ${SOURCES} It refuses an amount the wallet doesn't hold or the reserve or the chain's cap can't take, naming what fits. ${HELD}`,
-      args: sendArgs("supplies", "Amount the user supplies, in token units"),
+      description: `Prepare a supply to the SODAX money market for the user's wallet to sign: the transactions in order (on an EVM chain an approve if the allowance is short, then a deposit that carries the supply; on any other chain the deposit alone) and the actionId ${TRACK} needs. What is supplied earns the reserve's rate and, where the reserve counts as collateral, backs a borrow; it sits in the position of the chain and address that sent it, or of toChain and toAddress, not in the wallet. ${SOURCES} An amount of "max" supplies the wallet's whole balance of a token as read now; not of the native coin, which pays the fees too. It refuses an amount the wallet doesn't hold or the reserve or the chain's cap can't take, naming what fits. ${HELD}`,
+      args: sendArgs(
+        "supplies",
+        'Amount the user supplies, in token units, or "max" for the wallet\'s whole balance of a token (not the native coin)',
+      ),
       prepare: prepareSupply,
     },
     {
       name: "sodax_mm_repay_prepare",
-      description: `Prepare a repay of a money market debt for the user's wallet to sign: the transactions in order (on an EVM chain an approve if the allowance is short, then a deposit that carries the repay; on any other chain the deposit alone), the health factor before and after, and the actionId ${TRACK} needs. ${OWN_POSITION} ${SOURCES} An amount of "max" repays the debt as read now, never more: interest that accrues before the hub runs it may leave dust owed. It refuses an amount above the debt or the wallet's balance. ${HELD}`,
+      description: `Prepare a repay of a money market debt for the user's wallet to sign: the transactions in order (on an EVM chain an approve if the allowance is short, then a deposit that carries the repay; on any other chain the deposit alone), the health factor before and after, and the actionId ${TRACK} needs. ${ANY_POSITION} ${SOURCES} An amount of "max" repays the debt as read now, never more: interest that accrues before the hub runs it may leave dust owed. It refuses an amount above the debt or the wallet's balance. ${HELD}`,
       args: sendArgs("repays", 'Amount the user repays, in token units, or "max" for the whole debt as read now'),
       prepare: prepareRepay,
     },
@@ -283,7 +351,7 @@ export function registerMoneyMarketTools(server: McpServer): void {
   const payouts = [
     {
       name: "sodax_mm_withdraw_prepare",
-      description: `Prepare a withdraw from a money market position for the user's wallet to sign: one message from the wallet to its SODAX account, which takes the tokens out of the pool, ${PAYOUT}; no token leaves the wallet. It returns the step, the health factor before and after, and the actionId ${TRACK} needs. ${OWN_POSITION} ${PAYOUT_SOURCES} An amount of "max" withdraws everything supplied as read now. It refuses an amount that would leave the health factor under 1, more than is supplied, or more than the payout chain can pay now, naming what it can; under 1.5 the result says so, for the user to agree before signing. ${HELD}`,
+      description: `Prepare a withdraw from a money market position for the user's wallet to sign: one message from the wallet to its SODAX account, which takes the tokens out of the pool, ${PAYOUT}; no token leaves the wallet. It returns the step, the health factor before and after, and the actionId ${TRACK} needs. ${OWN_POSITION} ${PAYOUT_SOURCES} An amount of "max" withdraws everything supplied of that token as read now; a whole position is one withdraw per row of sodax_mm_position. It refuses an amount that would leave the health factor under 1, more than is supplied, or more than the payout chain can pay now, naming what it can; under 1.5 the result says so, for the user to agree before signing. ${HELD}`,
       args: payoutArgs("withdraw", 'Amount to withdraw, in token units, or "max" for everything supplied'),
       prepare: prepareWithdraw,
     },
@@ -313,7 +381,7 @@ export function registerMoneyMarketTools(server: McpServer): void {
   registerActionTool(
     server,
     TRACK,
-    "Where a sent money market supply, repay, borrow or withdraw is, and safe to call again at any time. Call it right after the user's wallet sends the action's transaction, since its first call is what hands the transaction to the SODAX relay; then follow each result's nextAction until terminal is true, or its nextStep. It reports the relay's status of the transaction, then whether the lending pool on the SODAX hub did the action, and for a borrow or a withdraw whether the tokens arrived, with a SodaxScan link to the action (sodaxScanUrl). This server never signs or moves funds.",
+    "Where a sent money market supply, repay, borrow or withdraw is, and safe to call again at any time. Call it right after the user's wallet sends the action's transaction, since its first call is what hands the transaction to the SODAX relay (from Sonic, only a payout to another chain goes through it); then follow each result's nextAction until terminal is true, or its nextStep. It reports the relay's status of the transaction where the relay carries it, then whether the lending pool on the SODAX hub did the action, and for a borrow or a withdraw whether the tokens arrived, with a SodaxScan link to the action (sodaxScanUrl). This server never signs or moves funds.",
     {
       txHash: txHashArg().describe(
         "Hash of the supply, repay, borrow or withdraw step's transaction on the chain it was signed on, as that chain's wallet shows it (EVM: 0x and 64 hex characters; Solana: a base58 signature), not the approve's. From a batch, the transaction hash wallet_getCallsStatus reports, not the batch id.",

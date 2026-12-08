@@ -78,6 +78,14 @@ export const SOURCE_WORDS: Record<Product, { many: string; one: string }> = {
   moneyMarket: { many: "Money market actions", one: NOUN.moneyMarket },
 };
 
+/** The tool a product's sent transfer is tracked with. */
+export const TRACK_TOOL = {
+  swap: "sodax_swap_submit_and_track",
+  bridge: "sodax_bridge_submit_and_track",
+  leverage: "sodax_leverage_submit_and_track",
+  moneyMarket: "sodax_mm_submit_and_track",
+} as const satisfies Record<Product, string>;
+
 /** The argument that names a product's record, as its track tool takes it. */
 export const ID_FIELD = {
   swap: "quoteId",

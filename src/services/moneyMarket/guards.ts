@@ -16,7 +16,8 @@ import { formatUnits, rescale } from "../shared/units.js";
 import { walletBalance } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { eModeBarring, healthFactorAfter, largestSafe, toBase } from "./position.js";
-import { type PayoutRoom, isBnUsd, liquidityFor, payoutRoom, reserveRoom, supplyRoom } from "./reserves.js";
+import { MM_LATEST_SEND_MS } from "./records.js";
+import { type PayoutRoom, capLeft, isBnUsd, liquidityFor, payoutRoom, reserveRoom, supplyRoom } from "./reserves.js";
 import type { HealthFactors, MmAction, MmOutAction, MmReserve, MmUserSummary } from "./types.js";
 
 /** Under it after a withdraw or a borrow, the action is refused: the position could be liquidated at once. */
@@ -145,14 +146,20 @@ export function checkReserve(reserve: MmReserve, action: MmAction, amount: bigin
   }
   const most = (vaultUnits: bigint) => toChainUnits(vaultUnits, reserve, side);
   const asked = toVaultUnits(amount, side, reserve);
-  if (action === "supply" && reserve.supplyCap !== null && reserve.totalSupplied + asked > reserve.supplyCap) {
-    throw tooLarge("supply_cap", side, most(reserve.supplyCap - reserve.totalSupplied), {
+  // Checked against the cap as the pool would now; the amount offered leaves the interest until a late build runs.
+  const capped = (on: "supply" | "borrow") => {
+    const left = capLeft(reserve, on);
+    return action === on && left !== null && asked > left;
+  };
+  const offered = (on: "supply" | "borrow") => most(capLeft(reserve, on, MM_LATEST_SEND_MS) ?? 0n);
+  if (capped("supply")) {
+    throw tooLarge("supply_cap", side, offered("supply"), {
       some: left => `The lending pool's ${symbol} supply cap leaves room for ${left}.`,
       none: `The lending pool's ${symbol} supply cap is reached: it takes no more now.`,
     });
   }
-  if (action === "borrow" && reserve.borrowCap !== null && reserve.totalBorrowed + asked > reserve.borrowCap) {
-    throw tooLarge("borrow_cap", side, most(reserve.borrowCap - reserve.totalBorrowed), {
+  if (capped("borrow")) {
+    throw tooLarge("borrow_cap", side, offered("borrow"), {
       some: left => `The lending pool's ${symbol} borrow cap leaves ${left} to borrow.`,
       none: `The lending pool's ${symbol} borrow cap is reached: it lends no more now.`,
     });
@@ -220,8 +227,8 @@ export async function checkPayout(
 ): Promise<PayoutRoom> {
   const { chain, token } = side;
   const room = await read;
+  if (room.held === null || amount <= room.available) return room;
   const { held, rateLimit, available } = room;
-  if (amount <= available) return room;
   const overHeld = amount > held;
   // A vault that holds too little doesn't refill: the wait is the rate limit's alone.
   const seconds = overHeld ? undefined : refillSec(amount, available, rateLimit);
@@ -260,13 +267,17 @@ function refill(amount: bigint, seconds: number | undefined, rateLimit: { max: b
 }
 
 /** The wallet holds `amount` of the token on its chain. A failed read is the chain's, never a balance of 0. */
-export async function checkBalance(side: ChainSide, address: string, amount: bigint): Promise<void> {
+/**
+ * What the wallet holds covers `amount`; `undefined` asks for all it holds, refused only when that is none. Returns
+ * the balance read.
+ */
+export async function checkBalance(side: ChainSide, address: string, amount: bigint | undefined): Promise<bigint> {
   const { chain, token } = side;
   // `null`: an account that doesn't exist yet holds nothing.
   const balance = (await reading(chain, () => walletBalance(chain.key, address, token))) ?? 0n;
-  if (balance >= amount) return;
+  if (amount === undefined ? balance > 0n : balance >= amount) return balance;
   throw tooLarge("balance", side, balance, {
-    some: held => `The wallet holds ${held} on ${chain.name}, less than the ${shown(amount, side)} asked.`,
+    some: held => `The wallet holds ${held} on ${chain.name}, less than the ${shown(amount ?? 0n, side)} asked.`,
     none: `The wallet holds no ${token.symbol} on ${chain.name}.`,
   });
 }
@@ -297,7 +308,8 @@ export function checkWithin(action: "withdraw" | "repay", side: ChainSide, amoun
         ? `The position has ${left} supplied: a withdraw takes no more.`
         : `The position owes ${left}: a repay sends no more than the debt.`,
     none: withdraw ? `The position has no ${symbol} supplied to withdraw.` : `The position owes no ${symbol} to repay.`,
-    explain: "A position belongs to the chain and address it was supplied from.",
+    explain:
+      "A position belongs to a chain and an address: the same address has another one on each other chain, and sodax_mm_position without a chain finds them.",
   });
 }
 
@@ -326,8 +338,9 @@ export function checkBorrowPower(summary: MmUserSummary, reserve: MmReserve, sid
   if (most === null) throw unbounded("borrow_power", "That is more than the position's collateral lets it borrow.");
   throw tooLarge("borrow_power", side, most, {
     some: left => `The position's collateral lets it borrow ${left} more.`,
-    none: "The position has no collateral left to borrow against.",
-    explain: "A borrow draws on what the same chain and address supplied as collateral.",
+    none: "The position's collateral lets it borrow nothing more.",
+    explain:
+      "A borrow draws on the collateral in the position of this chain and address: sodax_mm_supply_prepare adds some, and sodax_mm_position without a chain finds the address's positions on other chains.",
   });
 }
 
@@ -394,13 +407,19 @@ export function checkHealthFactor(
 /**
  * The most a withdraw or a borrow of `reserve` can be now, in its vault token base units, by the bounds the guards
  * check: the reserve's room (`reserveRoom`), what is supplied, what the collateral lets it borrow, and a health factor
- * of at least `HEALTH_FACTOR_MIN`. The payout chain's own bound (`checkPayout`) depends on the chain paid out to and
- * is left out. `null` where the pool gives no price the maths need, or they give no finite amount.
+ * of at least `floor` (`HEALTH_FACTOR_MIN`, the guards' own, unless a caller asks for more room). The payout chain's
+ * own bound (`checkPayout`) depends on the chain paid out to and is left out. `null` where the pool gives no price the
+ * maths need, or they give no finite amount.
  */
-export function mostOut(summary: MmUserSummary, reserve: MmReserve, action: MmOutAction): bigint | null {
+export function mostOut(
+  summary: MmUserSummary,
+  reserve: MmReserve,
+  action: MmOutAction,
+  floor = HEALTH_FACTOR_MIN,
+): bigint | null {
   const room = reserveRoom(reserve, action);
   if (room === 0n || (action === "borrow" && eModeBarring(reserve, summary.eModeCategoryId))) return 0n;
-  const safe = largestSafe(summary, reserve, action, HEALTH_FACTOR_MIN);
+  const safe = largestSafe(summary, reserve, action, Math.max(floor, HEALTH_FACTOR_MIN));
   const power = action === "borrow" ? borrowPower(summary, reserve, reserve.decimals) : undefined;
   if (safe === null || power === null) return null;
   const most = [room, power].reduce<bigint>((least, bound) => (bound != null && bound < least ? bound : least), safe);

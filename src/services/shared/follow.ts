@@ -43,6 +43,12 @@ export interface Followed<T extends StoredRecord, Row> {
   belongs?(sent: Sent<T>, row: Row): boolean | undefined;
   /** The state the row says; it may ask the service one thing more (a filled swap's arrival). */
   toState(sent: Sent<T>, row: Row, now: number): FollowState | Promise<FollowState>;
+  /**
+   * The state of a transaction that ran where it was sent, once shown to be the record's own: one with no row of its
+   * own to wait for (a money market action from Sonic, which hands only a payout to another chain on to the relay).
+   * `undefined`: submit it.
+   */
+  ran?(sent: Sent<T>, now: number): Promise<FollowState | undefined>;
   /** Epoch ms past which one still waiting is a person's to look at. */
   waitUntil(record: T, trackedSince: number): number;
 }
@@ -236,6 +242,8 @@ async function read<T extends StoredRecord, Row>(
     if (stillAwaited(source, txHash, now)) return NOT_MINED;
     throw wrongTx(product, source.chain.name, "unseen");
   }
+  const ran = await of.ran?.(sent, now);
+  if (ran) return bounded(ran);
 
   try {
     await of.submit(sent);

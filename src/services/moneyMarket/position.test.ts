@@ -13,7 +13,14 @@ import {
   summary,
   units,
 } from "./__fixtures__/reads.js";
-import { healthFactorAfter, largestSafe, positionOf, shownRows } from "./position.js";
+import {
+  collateralDropToLiquidation,
+  healthFactorAfter,
+  largestSafe,
+  positionOf,
+  positionsOf,
+  shownRows,
+} from "./position.js";
 
 vi.mock("../sodax.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../sodax.js")>()),
@@ -87,6 +94,62 @@ describe("a position", () => {
     await expect(positionOf("arbitrum", USER)).rejects.toMatchObject({ code: "CHAIN_UNAVAILABLE" });
     vi.mocked(userHubWallet).mockRejectedValue(new Error("rpc down"));
     await expect(positionOf("arbitrum", USER)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
+  });
+});
+
+describe("every position of an address", () => {
+  it("is read on each chain the address is one on, keeping those that hold something", async () => {
+    const OTHER = `0x${"b".repeat(40)}`;
+    vi.mocked(userHubWallet).mockImplementation(async chainKey => (chainKey === ARBITRUM ? HUB_WALLET : OTHER));
+    vi.mocked(mmUserSummary).mockImplementation(async wallet => (wallet === HUB_WALLET ? summary() : EMPTY));
+    const { positions, unread } = await positionsOf(USER);
+    expect(positions.map(({ chain }) => chain.key)).toEqual([ARBITRUM]);
+    expect(unread).toEqual([]);
+    const read = vi.mocked(userHubWallet).mock.calls.map(([chainKey]) => chainKey);
+    expect(read).toContain("sonic");
+    expect(read).not.toContain("solana");
+  });
+
+  it("reads a NEAR account on NEAR alone", async () => {
+    await positionsOf("alice.near");
+    expect(vi.mocked(userHubWallet).mock.calls.map(([chainKey]) => chainKey)).toEqual(["near"]);
+  });
+
+  it("names the chains whose read failed, apart from those read", async () => {
+    vi.mocked(userHubWallet).mockImplementation(async chainKey => (chainKey === ARBITRUM ? HUB_WALLET : USER));
+    vi.mocked(mmUserSummary).mockImplementation(async wallet => {
+      if (wallet === HUB_WALLET) throw new Error("rpc down");
+      return EMPTY;
+    });
+    const { positions, unread, chainsRead } = await positionsOf(USER);
+    expect(positions).toEqual([]);
+    expect(unread.map(({ key }) => key)).toEqual([ARBITRUM]);
+    expect(chainsRead.map(({ key }) => key)).not.toContain(ARBITRUM);
+    expect(chainsRead.length).toBeGreaterThan(0);
+  });
+
+  it("fails as the hub unavailable when no chain could be read, never as no position", async () => {
+    vi.mocked(mmUserSummary).mockRejectedValue(new Error("rpc down"));
+    await expect(positionsOf(USER)).rejects.toMatchObject({ code: "CHAIN_UNAVAILABLE" });
+  });
+
+  it("refuses a 64-hex value and an address no chain takes, before any read", async () => {
+    await expect(positionsOf(`0x${"ab".repeat(32)}`)).rejects.toMatchObject({ code: "SECRET_REJECTED" });
+    await expect(positionsOf("ab".repeat(32))).rejects.toMatchObject({ code: "SECRET_REJECTED" });
+    await expect(positionsOf("nope!")).rejects.toMatchObject({ code: "INVALID_ADDRESS" });
+    expect(userHubWallet).not.toHaveBeenCalled();
+  });
+});
+
+describe("how far collateral can fall before liquidation", () => {
+  it("is 1 − 1 ÷ the health factor, none with no debt, and nothing at or under 1", () => {
+    expect(collateralDropToLiquidation(2)).toBe(50);
+    expect(collateralDropToLiquidation(4)).toBe(75);
+    // Rounded down: 1 − 1 ÷ 3 is 66.66…%.
+    expect(collateralDropToLiquidation(3)).toBe(66.66);
+    expect(collateralDropToLiquidation(null)).toBeNull();
+    expect(collateralDropToLiquidation(1)).toBe(0);
+    expect(collateralDropToLiquidation(0.8)).toBe(0);
   });
 });
 

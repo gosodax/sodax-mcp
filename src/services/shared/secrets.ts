@@ -13,7 +13,7 @@ import { wordlist as italian } from "@scure/bip39/wordlists/italian";
 import { wordlist as portuguese } from "@scure/bip39/wordlists/portuguese";
 import { wordlist as spanish } from "@scure/bip39/wordlists/spanish";
 import { BASE58, BASE58_64_BYTES, HEX_64, SODAX_KEY_PATTERN, base58Bytes, isSodaxKey } from "../../constants.js";
-import { ActionError, type Product } from "./errors.js";
+import { ActionError, type Product, TRACK_TOOL } from "./errors.js";
 import { ask } from "./recovery.js";
 import { AMOUNT_PATTERN } from "./units.js";
 
@@ -114,9 +114,7 @@ function secretRefusal(kind: SecretKind, field?: string): ActionError {
   );
 }
 
-const trackTool = (product: Product) => `sodax_${product}_submit_and_track`;
-
-function hex64Refusal(notA: string, field?: string, track = trackTool("swap")): ActionError {
+function hex64Refusal(notA: string, field?: string, track: string = TRACK_TOOL.swap): ActionError {
   return new ActionError("SECRET_REJECTED", `That's a 64-hex value, not ${notA}.`, {
     details: { field },
     ...askAgain(field),
@@ -137,7 +135,7 @@ export function screenSecrets(args: Record<string, unknown>, product: Product): 
     if (kind) throw secretRefusal(kind, field);
     const notA = NOT_HEX64_FIELDS.get(field);
     // 64 decimal digits are an amount, if a huge one.
-    if (notA && HEX_64.test(value) && !AMOUNT_PATTERN.test(value)) throw hex64Refusal(notA, field, trackTool(product));
+    if (notA && HEX_64.test(value) && !AMOUNT_PATTERN.test(value)) throw hex64Refusal(notA, field, TRACK_TOOL[product]);
   }
 }
 
@@ -153,7 +151,11 @@ export function rejectHex64(
   product: Product,
 ): void {
   if (!HEX_64.test(value)) return;
-  throw hex64Refusal(`${expected === "address" ? "an address" : "a token"} on ${chainName}`, field, trackTool(product));
+  throw hex64Refusal(
+    `${expected === "address" ? "an address" : "a token"} on ${chainName}`,
+    field,
+    TRACK_TOOL[product],
+  );
 }
 
 /**

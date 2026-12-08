@@ -4,12 +4,15 @@
  */
 
 import { HUB_CHAIN_KEY } from "@sodax/types";
-import { sameHex } from "../../constants.js";
-import { ActionError } from "../shared/errors.js";
+import { HEX_64, sameHex } from "../../constants.js";
+import { ActionError, SOURCE_WORDS } from "../shared/errors.js";
 import { hubWalletOf } from "../shared/intent/prepare.js";
-import { checkAddress, resolveChain } from "../shared/resolver.js";
+import { ask } from "../shared/recovery.js";
+import { checkAddress, resolveChain, toChain } from "../shared/resolver.js";
+import { pinnedSourceOf } from "../shared/sources/index.js";
 import { formatUnits } from "../shared/units.js";
 import { mmUserSummary } from "../sodax.js";
+import type { ChainInfo } from "../sodaxApi.js";
 import { getMoneyMarketCatalog } from "./catalog.js";
 import type { MmAction, MmOutAction, MmPosition, MmReserve, MmUserRow, MmUserSummary } from "./types.js";
 
@@ -36,6 +39,85 @@ export async function positionOf(chainQuery: string, given: string): Promise<MmP
     });
   }
 }
+
+/** Every position of an address, read on each chain it is an address on; `unread`: chains whose read failed. */
+export interface MmPositions {
+  address: string;
+  /** The chains the address is one on that were read, those holding nothing included. */
+  chainsRead: ChainInfo[];
+  positions: MmPosition[];
+  unread: ChainInfo[];
+}
+
+/**
+ * The chains `address` is one on, as the money market lists them: an EVM address is one on every EVM chain. An
+ * address no action starts from on a chain (a NEAR one spelled as an EVM address) holds nothing there either.
+ */
+export const addressChains = (address: string): ChainInfo[] =>
+  Object.keys(getMoneyMarketCatalog().chains)
+    .map(toChain)
+    .filter(chain => {
+      try {
+        checkAddress(address, chain, "address", "moneyMarket");
+        pinnedSourceOf(chain.key)?.adapter.checkSender?.(address, {
+          many: SOURCE_WORDS.moneyMarket.many,
+          field: "address",
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    });
+
+/**
+ * `addressChains`, for a read without a chain. A 64-hex value is read nowhere without its chain: a Sui address is
+ * spelled so, and so is a private key, which no read may carry. An address no chain takes is `INVALID_ADDRESS`.
+ */
+function chainsOf(given: string): ChainInfo[] {
+  if (HEX_64.test(given.trim())) {
+    throw new ActionError("SECRET_REJECTED", "That's a 64-hex value: without a chain it isn't read anywhere.", {
+      details: { field: "address" },
+      explain:
+        'A Sui address is spelled so, and so is a private key. If it is a Sui address, read it with chain "sui"; if it is a key, the user should treat it as exposed and move their funds.',
+      recovery: ask("address", "chain"),
+    });
+  }
+  const chains = addressChains(given);
+  if (chains.length > 0) return chains;
+  throw new ActionError("INVALID_ADDRESS", "That isn't an address on any chain the money market lists.", {
+    details: { field: "address" },
+    recovery: ask("address"),
+  });
+}
+
+/**
+ * The positions of `given` on every chain it is an address on: the same address has a separate one per chain. Only
+ * those that hold something are kept. A chain whose read failed is named in `unread`, never taken as empty.
+ */
+export async function positionsOf(given: string): Promise<MmPositions> {
+  const chains = chainsOf(given);
+  const reads = await Promise.allSettled(chains.map(chain => positionOf(chain.key, given)));
+  const positions = reads.flatMap(read =>
+    read.status === "fulfilled" && shownRows(read.value.summary).length > 0 ? [read.value] : [],
+  );
+  const unread = chains.filter((_, i) => reads[i]?.status === "rejected");
+  // Every position is on the hub: none read is the hub's read failing, not an empty answer.
+  if (unread.length === chains.length) {
+    throw new ActionError("CHAIN_UNAVAILABLE", "Couldn't read the money market positions on the SODAX hub right now.", {
+      details: { chainKey: HUB_CHAIN_KEY },
+    });
+  }
+  const chainsRead = chains.filter((_, i) => reads[i]?.status === "fulfilled");
+  return { address: given, chainsRead, positions, unread };
+}
+
+/**
+ * How far every collateral price can fall, in percent, before the position can be liquidated: with debt's prices as
+ * they are, a fall of `x` takes the health factor to `factor × (1 − x)`. Rounded down, as the health factor, so a fall
+ * shown is never one past liquidation. `null` with no debt; 0 at or under 1.
+ */
+export const collateralDropToLiquidation = (factor: number | null): number | null =>
+  factor === null ? null : Math.floor(Math.max(1 - 1 / factor, 0) * 10_000) / 100;
 
 /** A health factor as it is shown, to two digits: rounded down, so one shown as 1.00 is never one under 1. */
 export const shownHealthFactor = (factor: number): number => Math.floor(factor * 100) / 100;

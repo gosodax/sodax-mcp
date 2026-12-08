@@ -95,12 +95,18 @@ beforeEach(() => {
 describe("an amount above a limit offers the amount that fits", () => {
   // 1,000 USDC of collateral at 80% and 400 USDC of debt: a health factor of 2.
   const position = summary();
-  const capped = reserve({ supplyCap: units(300_100), totalSupplied: units(300_000) });
+  // No interest: the figures offered are the rooms now.
+  const capped = reserve({ supplyCap: units(300_100), totalSupplied: units(300_000), supplyApyPercent: 0 });
   const lent = reserve({ availableLiquidity: units(10) });
 
   it.each<[string, ActionToolName, () => unknown, string]>([
     ["supply_cap", SUPPLY, () => checkReserve(capped, "supply", usdc(101), SIDE), "100"],
-    ["borrow_cap", BORROW, () => checkReserve(reserve({ borrowCap: units(100_050) }), "borrow", usdc(60), SIDE), "50"],
+    [
+      "borrow_cap",
+      BORROW,
+      () => checkReserve(reserve({ borrowCap: units(100_050), borrowApyPercent: 0 }), "borrow", usdc(60), SIDE),
+      "50",
+    ],
     ["liquidity", WITHDRAW, () => checkReserve(lent, "withdraw", usdc(11), SIDE), "10"],
     [
       "vault_room",
@@ -154,7 +160,7 @@ describe("an amount above a limit offers the amount that fits", () => {
     const { error, decision } = await refused(tool, run);
     expect(error.details).toMatchObject({ reason, maxAmount: "0" });
     expect(decision).toMatchObject({ terminal: true, nextAction: { type: "done" } });
-    expect(decision.nextStep).toContain("A position belongs to the chain and address it was supplied from");
+    expect(decision.nextStep).toContain("A position belongs to a chain and an address");
   });
 });
 
@@ -178,13 +184,15 @@ describe("a payout the chain can't make now", () => {
 
   it("offers the payout chains that list the token for one nothing is paid out to", async () => {
     const { error, decision } = await refused(WITHDRAW, () =>
-      prepareWithdraw({ chain: "arbitrum", token: "S", amount: "1", address: ADDRESS, toChain: "sonic" }),
+      prepareWithdraw({ chain: "arbitrum", token: "BTC", amount: "1", address: ADDRESS, toChain: "bitcoin" }),
     );
     expect(error).toMatchObject({ code: "UNSUPPORTED_CHAIN", details: { field: "toChain" } });
     const options = offered(decision, WITHDRAW);
-    // The S reserve has a token on LightLink, none on Arbitrum.
+    // The BTC reserve has a token on LightLink and on Sonic, none on Optimism; Stacks lists one, and pays out nothing.
     expect(options).toContainEqual(["LightLink", { toChain: "lightlink" }]);
-    expect(options).not.toContainEqual(["Arbitrum", { toChain: ARBITRUM }]);
+    expect(options).toContainEqual(["Sonic", { toChain: "sonic" }]);
+    expect(options).not.toContainEqual(["Optimism", { toChain: "0xa.optimism" }]);
+    expect(options.map(([, set]) => (set as { toChain: string }).toChain)).not.toContain("stacks");
     // Never the chain the position is on: that would name another position.
     for (const [, set] of options) expect(Object.keys(set as object)).toEqual(["toChain"]);
   });

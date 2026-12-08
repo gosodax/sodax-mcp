@@ -67,20 +67,35 @@ describe("a reserve list's decision", () => {
 });
 
 describe("a position's decision", () => {
-  const OWNERSHIP = "A position belongs to the chain and address it was supplied from";
+  const OWNERSHIP = "A position belongs to a chain and an address";
 
   it("says whose position it is, and where its actions are signed", () => {
     const decision = positionDecision(position(), 1);
     expect(decision).toMatchObject({ terminal: true, nextAction: { type: "done" } });
     expect(decision.nextStep).toContain(OWNERSHIP);
     expect(decision.nextStep).toContain("is signed on Arbitrum from this address");
-    expect(decision.nextStep).toContain("sodax_mm_withdraw_prepare, sodax_mm_borrow_prepare, sodax_mm_repay_prepare");
+    expect(decision.nextStep).toContain(
+      "(sodax_mm_withdraw_prepare, sodax_mm_borrow_prepare); a repay (sodax_mm_repay_prepare) can come from any chain one starts from",
+    );
     expect(decision.nextStep).toContain("Its health factor is 2.00: under 1 the position can be liquidated.");
+  });
+
+  it("says a position on a chain no action is signed on can only be read", () => {
+    const { nextStep } = positionDecision({ ...position(), chain: { key: "bitcoin", name: "Bitcoin" } }, 1);
+    expect(nextStep).toContain("These tools can only read a position on Bitcoin");
+    expect(nextStep).not.toContain("toChain");
   });
 
   it("warns of a health factor close to 1, rounded down", () => {
     const { nextStep } = positionDecision(position({ healthFactor: 1.009 }), 1);
     expect(nextStep).toContain("Its health factor is 1.00: under 1 the position can be liquidated, and it is close");
+  });
+
+  it("names how far prices can fall only above 1: at or under it the position can already be liquidated", () => {
+    expect(positionDecision(position({ healthFactor: 2 }), 1).nextStep).toContain(
+      "Every collateral price falling by 50%",
+    );
+    expect(positionDecision(position({ healthFactor: 0.9 }), 1).nextStep).not.toContain("falling by");
   });
 
   it("says there is no health factor with no debt", () => {
@@ -91,7 +106,12 @@ describe("a position's decision", () => {
     const { nextStep } = positionDecision(position({ rows: [] }), 0);
     expect(nextStep).toContain("no money market position through Arbitrum");
     expect(nextStep).toContain(OWNERSHIP);
-    expect(nextStep).toContain("If it supplied from another chain, read that one");
+    expect(nextStep).toContain("sodax_mm_position without a chain finds its positions on every chain");
+  });
+
+  it("doesn't send a 64-hex address to the read without a chain, which refuses it", () => {
+    const sui = { ...position({ rows: [] }), address: `0x${"ab".repeat(32)}` };
+    expect(positionDecision(sui, 0).nextStep).not.toContain("without a chain");
   });
 });
 
@@ -133,6 +153,24 @@ describe("a prepared action's decision", () => {
     expect(action.confirm).not.toHaveProperty("healthFactor");
   });
 
+  it("names another position a supply or a repay goes to, in the words and in what the user confirms", () => {
+    const supplied = send(MM_READY["supply, another position"]);
+    expect(supplied.nextStep).toContain(
+      `held in the position of ${USER} on Base (only that address can withdraw it, signing on Base, their own address: make sure they control it on Base), not in the wallet`,
+    );
+    expect(supplied.action.confirm).toMatchObject({
+      position: { chain: "0x2105.base", address: USER },
+      warnings: ["own_address_other_chain"],
+    });
+    const repaid = send(MM_READY["repay, another position"]);
+    expect(repaid.nextStep).toContain(
+      `repay 5 USDC of the money market debt of the position of 0x${"7".repeat(40)} on Base`,
+    );
+    expect(repaid.nextStep).not.toContain("their own address");
+    expect(repaid.action.confirm).toMatchObject({ position: { address: `0x${"7".repeat(40)}` }, warnings: [] });
+    expect(send(MM_READY.supply).action.confirm).not.toHaveProperty("position");
+  });
+
   it("sends one step with no approve when the allowance covers it", () => {
     const { action, nextStep } = send(MM_READY["supply, approved"]);
     expect(nextStep).toContain("(chain id 42161) send the supply step.");
@@ -147,6 +185,15 @@ describe("a prepared action's decision", () => {
     expect(nextStep).toContain("the whole debt as read just now: interest since may leave a little dust owed");
     expect(nextStep).toContain("health factor goes from 2.00 to none (no debt)");
     expect(action.confirm).toMatchObject({ warnings: ["max_as_read"], healthFactor: { before: 2, after: null } });
+  });
+
+  it("says a supply of max is the balance as read, which a change before the send refuses", () => {
+    const { action, nextStep } = send(MM_READY["supply, max"]);
+    expect(nextStep).toContain("the wallet's whole balance as read just now");
+    // Only a balance that falls fails the deposit.
+    expect(nextStep).toContain("if it falls before the send, the deposit fails");
+    expect(nextStep).not.toContain("debt");
+    expect(action.confirm).toMatchObject({ warnings: ["max_as_read"] });
   });
 
   it("says a withdraw is a message that moves no token, and where it pays out", () => {
@@ -259,6 +306,8 @@ describe("what follows a tracked money market action", () => {
         answer: { fields: [{ name: "actionId" }], call: { tool: TRACK, args: { txHash: TX } } },
       },
     });
+    // The question goes to a person: no tool's name in it.
+    expect((decision.nextAction as { question: string }).question).not.toMatch(/sodax_/);
     expect(decision.nextStep).toContain("This server has no actionId like that");
     expect(decision.nextStep).toContain("sodax_mm_supply_prepare or sodax_mm_withdraw_prepare");
     expect(decision.nextStep).toContain("can't follow the money market action");
@@ -282,15 +331,33 @@ describe("what follows a tracked money market action", () => {
     const decision = tracked("supply", { status: "delivered", arrival: "confirmed", hubTxHash: HUB_TX });
     expect(decision).toMatchObject({ terminal: true, outcome: "succeeded" });
     expect(decision.nextStep).toBe(
-      `The supply is complete (hub transaction ${HUB_TX}): the user's money market position now holds it. Tell the user sodax_mm_position with Arbitrum and the address that sent it shows it; their wallet's balance won't, as the tokens are in the pool.`,
+      `The supply is complete (hub transaction ${HUB_TX}): the user's position now holds it. Tell the user sodax_mm_position with Arbitrum and the address that sent it shows it; their wallet's balance won't, as the tokens are in the pool.`,
     );
+  });
+
+  it.each(["supply", "repay"] as const)("ends a %s for another position at that position", action => {
+    const decision = trackDecision({
+      txHash: TX,
+      actionId: ID,
+      action,
+      chain: TRACKED_CHAIN,
+      position: { chain: BASE, address: USER },
+      status: "delivered",
+      arrival: "confirmed",
+      hubTxHash: HUB_TX,
+    });
+    expect(decision).toMatchObject({ terminal: true, outcome: "succeeded" });
+    expect(decision.nextStep).toContain(`sodax_mm_position with Base and ${USER}`);
+    // Someone else's position, named as such: not the user's.
+    expect(decision.nextStep).toContain(`the position of ${USER} on Base`);
+    expect(decision.nextStep).not.toContain("the user's position");
   });
 
   it("ends a repay at the debt it lowered", () => {
     const decision = tracked("repay", { status: "delivered", arrival: "confirmed", hubTxHash: HUB_TX });
     expect(decision).toMatchObject({ terminal: true, outcome: "succeeded" });
     expect(decision.nextStep).toContain("The repay is complete");
-    expect(decision.nextStep).toContain("the user's debt is down by it");
+    expect(decision.nextStep).toContain("the debt of the user's position is down by it");
     expect(decision.nextStep).toContain("sodax_mm_position with Arbitrum and the address that sent it");
   });
 

@@ -3,6 +3,7 @@
  * it carries what its record's own must (`Mark`). Other chain families aren't read here at all.
  */
 
+import { moneyMarketConfig } from "@sodax/types";
 import { sameHex as same } from "../../constants.js";
 import { getEvmReceipt, getEvmTxInput } from "../sodax.js";
 import { chainRead } from "./chain.js";
@@ -34,6 +35,13 @@ export type SentTx =
  */
 export type Mark = string | { calldata: string };
 
+/**
+ * What a record's own transaction carries: from a spoke its message's payload; from Sonic, where the transaction is
+ * the hub's own, its calldata whole.
+ */
+export const markOf = (source: Source, payload: string, hubCalldata: string | undefined): Mark =>
+  source.kind === "hub" ? { calldata: hubCalldata ?? "" } : payload;
+
 /** A mark's bytes, to look for: never none, which every transaction would carry. */
 function bytesOf(hex: string): string {
   const bytes = hex.replace(/^0x/i, "").toLowerCase();
@@ -62,23 +70,28 @@ export async function checkSent(source: Source, txHash: string, kind: Product | 
   const receipt = await chainRead(source.chain, () => getEvmReceipt(key, txHash));
   if (!receipt) return (input ?? (await calldata())) === null ? "unseen" : "not_mined";
   if (receipt.reverted) return "reverted";
-  /** Whether a log of that topic (from that emitter) is there, and whether one of them carries the mark. */
-  const logged = (topic: string, emitter?: string): SentTx => {
+  /** Whether a log of that topic (any, unnamed) from that emitter is there, and whether one of them carries the mark. */
+  const logged = (topic: string | undefined, emitter?: string): SentTx => {
     const logs = receipt.logs.filter(
-      log => same(log.topics[0] ?? "", topic) && (emitter === undefined || same(log.address, emitter)),
+      log =>
+        (topic === undefined || same(log.topics[0] ?? "", topic)) &&
+        (emitter === undefined || same(log.address, emitter)),
     );
     if (logs.length === 0) return "no_log";
     return !inLog || logs.some(log => carries(log.data, inLog)) ? "ok" : "other";
   };
   // A spoke sends everything to the hub through its connection: a deposit and a cancel alike. On the hub a swap or a
   // vault swap creates its intent and a cancel cancels it there; a bridge sends the tokens on through the hub's
-  // connection, which the SDK's config doesn't name, so any `Message` counts, and the build it sends is in its calldata.
+  // connection, which the SDK's config doesn't name, so any `Message` counts, and the build it sends is in its calldata;
+  // a money market action is the lending pool's, which logs every one, and the build is in its calldata too.
   const sent =
     source.kind === "spoke"
       ? logged(MESSAGE_TOPIC, source.connection)
       : kind === "bridge"
         ? logged(MESSAGE_TOPIC)
-        : logged(kind === "cancel" ? INTENT_CANCELLED_TOPIC : INTENT_CREATED_TOPIC, source.swapContract);
+        : kind === "moneyMarket"
+          ? logged(undefined, moneyMarketConfig.lendingPool)
+          : logged(kind === "cancel" ? INTENT_CANCELLED_TOPIC : INTENT_CREATED_TOPIC, source.swapContract);
   if (sent !== "ok" || input === undefined || inCalldata === undefined) return sent;
   return carries(input, inCalldata) ? "ok" : "other";
 }

@@ -15,6 +15,8 @@ import {
   type AbiFunction,
   decodeAbiParameters,
   decodeFunctionData,
+  parseAbi,
+  parseAbiParameters,
   toFunctionSelector,
   toFunctionSignature,
 } from "viem";
@@ -31,6 +33,7 @@ import {
   mmPayload,
   mmReserves,
   mmUserSummary,
+  simulateHubTx,
   simulateMmDeposit,
   simulateMmMessage,
   spokeClients,
@@ -711,9 +714,69 @@ describe("buildMmDeposit", () => {
     expect(await buildMmDeposit({ ...deposit, token: native, amount: 7n })).toMatchObject({ value: 7n });
   });
 
-  it("is undefined from the hub, which deposits on no asset manager, and from a chain the SDK can't build for", async () => {
-    expect(await buildMmDeposit({ ...deposit, srcChainKey: "sonic" })).toBeUndefined();
+  it("is undefined from a chain the SDK's EVM builder can't build for", async () => {
     expect(await buildMmDeposit({ ...deposit, srcChainKey: "solana" })).toBeUndefined();
+  });
+
+  describe("from Sonic", () => {
+    const { walletRouter, wrappedSonic } = spokeChainConfig.sonic.addresses;
+    const SONIC_USDC = "0x29219dd400f2Bf60E5a23d13Be72B486D4038894";
+    const ROUTE = parseAbi(["function route((address addr, uint256 value, bytes data)[] calls) payable"]);
+    const hub = { ...deposit, srcChainKey: "sonic", token: SONIC_USDC };
+    const listed = () =>
+      decodeAbiParameters(
+        parseAbiParameters("(address addr, uint256 value, bytes data)[]"),
+        payload as `0x${string}`,
+      )[0];
+    const routed = (data: string) => decodeFunctionData({ abi: ROUTE, data: data as `0x${string}` }).args[0];
+
+    // The SDK's own build, taken as it is: these pin what it is, as the spoke's deposit is taken.
+    it("is the wallet router pulling the token into the hub wallet, then running the call list, from the sender", async () => {
+      const tx = await buildMmDeposit(hub);
+      expect(tx).toMatchObject({ to: walletRouter, value: 0n });
+      const [pull, ...calls] = routed(tx?.data ?? "");
+      expect(pull).toMatchObject({ addr: SONIC_USDC, value: 0n });
+      expect(decodeFunctionData({ abi: erc20Abi, data: pull.data })).toEqual({
+        functionName: "transferFrom",
+        args: [USER, HUB_WALLET, 1_000_000n],
+      });
+      expect(calls).toEqual(listed());
+    });
+
+    it("wraps the native coin first, paid by the transaction's value", async () => {
+      const tx = await buildMmDeposit({ ...hub, token: spokeChainConfig.sonic.nativeToken, amount: 7n });
+      expect(tx).toMatchObject({ to: walletRouter, value: 7n });
+      const [wrap, ...calls] = routed(tx?.data ?? "");
+      expect(wrap).toEqual({ addr: wrappedSonic, value: 7n, data: toFunctionSelector("deposit()") });
+      expect(calls).toEqual(listed());
+    });
+
+    it("is undefined when the SDK throws", async () => {
+      vi.spyOn(spokeClients().sonic, "deposit").mockRejectedValue(new Error(FAILED));
+      expect(await buildMmDeposit(hub)).toBeUndefined();
+    });
+  });
+});
+
+describe("simulateHubTx", () => {
+  const tx = { from: USER, to: spokeChainConfig.sonic.addresses.walletRouter, value: 0n, data: "0x65a3b0a5" };
+
+  it("is an eth_call of the transaction from its sender: a yes when it returns", async () => {
+    const call = vi.spyOn(hubClient(), "call").mockResolvedValue({ data: "0x" } as never);
+    expect(await simulateHubTx(tx)).toBe(true);
+    expect(call).toHaveBeenCalledWith({ account: USER, to: tx.to, value: 0n, data: tx.data });
+  });
+
+  it("is a no when the hub reverts it", async () => {
+    vi.spyOn(hubClient(), "call").mockRejectedValue(named("CallExecutionError", named("ExecutionRevertedError")));
+    expect(await simulateHubTx(tx)).toBe(false);
+  });
+
+  it("fails as a bare error when the call can't be made", async () => {
+    vi.spyOn(hubClient(), "call").mockRejectedValue(requestFailed());
+    const error = await simulateHubTx(tx).catch((caught: Error) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(String((error as Error).message)).not.toContain("rpc.example");
   });
 });
 

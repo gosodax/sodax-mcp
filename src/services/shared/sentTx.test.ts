@@ -1,6 +1,8 @@
 import { IntentCreatedEventAbi, IntentsAbi } from "@sodax/sdk";
+import { moneyMarketConfig } from "@sodax/types";
 import { decodeAbiParameters, getAbiItem, parseAbiParameters, toEventSelector } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import HUB_RECEIPTS from "../moneyMarket/__fixtures__/track/hub-receipts.json" with { type: "json" };
 import { type EvmReceipt, getEvmReceipt, getEvmTxInput, initSodax } from "../sodax.js";
 import { DEPOSIT_RECEIPT, DEPOSIT_TX } from "./__fixtures__/deposit.js";
 import { toChain } from "./resolver.js";
@@ -110,6 +112,25 @@ describe("checkSent", () => {
     expect(await checkSent(SONIC, TX, "bridge", { calldata: MARK })).toBe("ok");
     mined([[SONIC.swapContract, APPROVAL_TOPIC]]);
     expect(await checkSent(SONIC, TX, "bridge", { calldata: MARK })).toBe("no_log");
+  });
+
+  it("takes a hub money market action by the lending pool's own log, on a real hub receipt", async () => {
+    const calldata = "0xAbCdEf12";
+    vi.mocked(getEvmTxInput).mockResolvedValue(`0x65a3b0a5${"0".repeat(56)}abcdef12`);
+    for (const action of ["supply", "borrow", "withdraw", "repay"] as const) {
+      vi.mocked(getEvmReceipt).mockResolvedValue(HUB_RECEIPTS[action].receipt);
+      expect(await checkSent(SONIC, TX, "moneyMarket", { calldata })).toBe("ok");
+    }
+    // Another action's build, or no pool log at all (an approve's transaction), is not this one.
+    vi.mocked(getEvmTxInput).mockResolvedValue("0xabcdef13");
+    expect(await checkSent(SONIC, TX, "moneyMarket", { calldata })).toBe("other");
+    mined([
+      [SONIC.swapContract, APPROVAL_TOPIC],
+      [OTHER, MESSAGE_TOPIC],
+    ]);
+    expect(await checkSent(SONIC, TX, "moneyMarket", { calldata })).toBe("no_log");
+    mined([[moneyMarketConfig.lendingPool, APPROVAL_TOPIC]], true);
+    expect(await checkSent(SONIC, TX, "moneyMarket", { calldata })).toBe("reverted");
   });
 
   describe("with what this record's own transaction must carry", () => {

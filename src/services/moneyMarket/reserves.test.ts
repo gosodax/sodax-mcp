@@ -5,6 +5,7 @@ import {
   ARB_USDC,
   BASE,
   BASE_USDC,
+  ETH_RESERVE,
   ETH_VAULT,
   ORPHAN_RESERVE,
   RESERVES,
@@ -24,6 +25,10 @@ vi.mock("../sodax.js", async importOriginal => ({
   vaultShares: vi.fn(),
   spokeRateLimit: vi.fn(),
 }));
+// The vault token test is the SDK's own config.
+const actual = await vi.importActual<typeof import("../sodax.js")>("../sodax.js");
+await actual.initSodax();
+
 const paysOut = vi.hoisted(() => ({ chains: [] as string[] }));
 vi.mock("./sources.js", async importOriginal => ({
   ...(await importOriginal<typeof import("./sources.js")>()),
@@ -155,6 +160,31 @@ describe("a listing narrowed by chain or token", () => {
       payout: { held: units(616, 6), available: units(616, 6) },
     });
     expect(spokeRateLimit).toHaveBeenCalledWith(BASE, BASE_USDC.address);
+  });
+
+  it("shows no supply room on a chain no supply starts from here, as a supply from there is refused", async () => {
+    const [{ chains }] = await listMarkets({ token: "USDC" });
+    // Sui takes a withdraw or a borrow, not a supply, though the vault takes its USDC.
+    expect(chains.find(({ chain }) => chain.key === "sui")?.supply).toBeNull();
+    expect(chains.find(({ chain }) => chain.key === ARBITRUM)?.supply).toMatchObject({ supported: true });
+  });
+
+  it("bounds a chain's supply room by the reserve's cap where that is smaller", async () => {
+    // Room for 100 in all, under every chain's 1,000 in the vault; no interest, so the figure is exact.
+    const nearlyFull = { ...USDC_RESERVE, supplyCap: units(300_100), supplyApyPercent: 0 };
+    vi.mocked(mmReserves).mockResolvedValue([nearlyFull, ETH_RESERVE, ORPHAN_RESERVE]);
+    const [{ chains }] = await listMarkets({ token: "USDC" });
+    expect(chains.find(({ chain }) => chain.key === ARBITRUM)?.supply).toEqual({
+      supported: true,
+      room: units(100, 6),
+    });
+    // A chain the vault takes nothing from stays at nothing.
+    vi.mocked(vaultShares).mockImplementation(async vault =>
+      sharesOf(vault, { [BASE]: { supported: false, room: 0n } }),
+    );
+    clearMarketsCache();
+    const [{ chains: again }] = await listMarkets({ token: "USDC" });
+    expect(again.find(({ chain }) => chain.key === BASE)?.supply).toEqual({ supported: false, room: 0n });
   });
 
   it("reads a rate limit only on a chain that pays out", async () => {
@@ -306,5 +336,17 @@ describe("one token's reserve and rooms", () => {
   it("takes a token the vault's read doesn't name as one it takes nothing of", async () => {
     vi.mocked(vaultShares).mockResolvedValue([]);
     expect(await supplyRoom(ARBITRUM, ARB_USDC.address)).toEqual({ supported: false, room: 0n });
+  });
+
+  it("bounds the vault token itself on Sonic by nothing of the vault's: it moves as it is", async () => {
+    vi.mocked(vaultShares).mockResolvedValue([]);
+    vi.mocked(spokeRateLimit).mockResolvedValue(null);
+    // sodaUSDC on Sonic is USDC's vault.
+    expect(await supplyRoom("sonic", USDC_VAULT)).toEqual({ supported: true, room: null });
+    expect(await payoutRoom("sonic", USDC_VAULT)).toEqual({ held: null, rateLimit: null, available: null });
+    // The token the vault holds a share of for Sonic is bounded by that share, as anywhere.
+    const sonicUsdc = "0x29219dd400f2Bf60E5a23d13Be72B486D4038894";
+    expect(await supplyRoom("sonic", sonicUsdc)).toEqual({ supported: false, room: 0n });
+    expect(await payoutRoom("sonic", sonicUsdc)).toMatchObject({ held: 0n, available: 0n });
   });
 });

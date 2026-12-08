@@ -132,6 +132,13 @@ export function approvesExactly(
   );
 }
 
+/**
+ * Who an EVM deposit's approve names, as the SDK's `resolveEvmApprovalSpender`: from a spoke the contract the deposit
+ * calls, from Sonic the user's hub wallet, which pulls the token itself.
+ */
+export const approveSpender = (source: Source, depositTo: string, hubWallet: string): string =>
+  source.kind === "hub" ? hubWallet : depositTo;
+
 export const chainIdOf = (source: Source) => {
   if (source.chainId === undefined) throw new Error("an EVM source without its chain id");
   return source.chainId;

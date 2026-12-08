@@ -10,6 +10,7 @@ import { ActionError } from "../shared/errors.js";
 import { type Followed, follow, followWaiting, once } from "../shared/follow.js";
 import { arrival } from "../shared/lastHop.js";
 import { toChain } from "../shared/resolver.js";
+import { markOf } from "../shared/sentTx.js";
 import type { Source } from "../shared/sources/types.js";
 import type { FollowState } from "../shared/states.js";
 import type { ChainInfo } from "../sodaxApi.js";
@@ -47,8 +48,7 @@ const BRIDGE: Followed<BridgeRecord, BridgeTxStatus> = {
     );
   },
   // From a spoke the deposit's message carries the build's relay payload; from Sonic its calldata is the build's own.
-  mark: ({ record, source }) =>
-    source.kind === "spoke" ? record.relayData.payload : { calldata: record.depositCalldata ?? "" },
+  mark: ({ record, source }) => markOf(source, record.relayData.payload, record.depositCalldata),
   toState: ({ record }, row, now) => arrival(record, bridgeState(record, row), now),
   waitUntil: (_record, trackedSince) => trackedSince + BRIDGE_WAIT_MS,
 };

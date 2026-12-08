@@ -76,7 +76,8 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
     case "not_found":
       return ongoing(
         `This server has no ${field} like that: it expired, or the server restarted since. Ask the user for the ${field} ${prepare} returned for this transaction, and call again with it. Without it this server can't follow the ${what}: tell the user not to send it again, and to ${helpDesk(txHash)}.`,
-        askAnswer(`What is the ${field} ${prepare} returned for this transaction?`, [field], {
+        // Asked of a person, who never saw a tool's name.
+        askAnswer(`Do you have the ${field} this ${what} was given when it was prepared?`, [field], {
           tool,
           args: { txHash },
         }),

@@ -5,7 +5,7 @@ import { wordlist as italian } from "@scure/bip39/wordlists/italian";
 import { wordlist as portuguese } from "@scure/bip39/wordlists/portuguese";
 import { wordlist as spanish } from "@scure/bip39/wordlists/spanish";
 import { describe, expect, it } from "vitest";
-import type { ActionError } from "./errors.js";
+import { type ActionError, type Product, TRACK_TOOL } from "./errors.js";
 import { findSecret, screenSecrets, secretRefusalText } from "./secrets.js";
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -155,6 +155,12 @@ describe("screenSecrets", () => {
     );
     expect(() => screenSecrets({ amount: "1".repeat(64) }, "swap")).not.toThrow();
     expect(() => screenSecrets({ address: hex64 }, "swap")).not.toThrow();
+  });
+
+  it.each(Object.entries(TRACK_TOOL))("points a 64-hex value of %s at its own track tool, %s", (product, tool) => {
+    expect(() => screenSecrets({ amount: "ab".repeat(32) }, product as Product)).toThrow(
+      expect.objectContaining({ explain: expect.stringContaining(`it goes to ${tool}`) }),
+    );
   });
 
   it("skips tx-hash fields: a value that passed their check is a tx hash", () => {

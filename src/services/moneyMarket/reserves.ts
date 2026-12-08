@@ -10,11 +10,12 @@ import { ActionError } from "../shared/errors.js";
 import { resolveChain, toChain } from "../shared/resolver.js";
 import { type CatalogToken, findToken } from "../shared/tokens.js";
 import { rescale } from "../shared/units.js";
-import { clearReservesSnapshot, mmReserves, spokeRateLimit, vaultShares } from "../sodax.js";
+import { clearReservesSnapshot, isVaultHubAsset, mmReserves, spokeRateLimit, vaultShares } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { TtlCache } from "../ttlCache.js";
 import { getMoneyMarketCatalog } from "./catalog.js";
-import { payoutChains, rateLimitReadable } from "./sources.js";
+import { MM_LATEST_SEND_MS } from "./records.js";
+import { payoutChains, rateLimitReadable, supplyChains } from "./sources.js";
 import type { MmAction, MmReserve, RateLimit, VaultShare } from "./types.js";
 
 /** Which reserves a listing keeps. `action`: only those open for it now. */
@@ -33,24 +34,32 @@ export interface SupplyRoom {
 }
 
 /** What a withdraw or a borrow can pay out to a chain now, for one token. */
-export interface PayoutRoom {
-  /** What the vault holds of this chain's token, in the chain token's base units. */
-  held: bigint;
+export type PayoutRoom = {
   /** The chain's rate limit on the token; `null` where it has none to read (not an EVM spoke). */
   rateLimit: RateLimit | null;
   /** The chain has a rate limit this server can't read (not an EVM spoke): `available` is what the vault holds alone. */
   rateLimitUnchecked?: true;
-  /** The smaller of `held` and the rate limit's `available`, in the chain token's base units. */
-  available: bigint;
-}
+} & (
+  | {
+      /** What the vault holds of this chain's token, in the chain token's base units. */
+      held: bigint;
+      /** The smaller of `held` and the rate limit's `available`, in the chain token's base units. */
+      available: bigint;
+    }
+  /** The vault token itself, paid out as it is: the pool's liquidity alone bounds it. */
+  | { held: null; available: null }
+);
 
 /** A reserve's token on one chain, with what can be supplied from there and paid out there now. */
 export interface MarketChain {
   chain: ChainInfo;
   /** The token on that chain: its address, symbol and decimals there. */
   token: { address: string; symbol: string; decimals: number };
-  /** Unset in a listing no chain or token narrowed: a chain's figures are a read per vault, and per token on it. */
-  supply?: SupplyRoom;
+  /**
+   * Unset in a listing no chain or token narrowed: a chain's figures are a read per vault, and per token on it. `null`:
+   * no supply starts from this chain here.
+   */
+  supply?: SupplyRoom | null;
   /** Unset likewise. `null`: nothing is paid out to this chain here, or its rate limit couldn't be read now. */
   payout?: PayoutRoom | null;
   /** The chain pays out, and its rate limit couldn't be read now: unknown, not zero. */
@@ -148,8 +157,12 @@ const shareOf = (shares: VaultShare[], token: CatalogToken) =>
       share.chainKey === token.chainKey && findToken(getMoneyMarketCatalog(), share.chainKey, share.token) === token,
   );
 
-/** A token the vault's read doesn't name is one it takes nothing of. */
+/**
+ * A token the vault's read doesn't name is one it takes nothing of. A vault token itself, which the hub lists as a
+ * token too, is supplied as it is: no vault caps it (`isVaultHubAsset`).
+ */
 function supplyOf(shares: VaultShare[], token: CatalogToken): SupplyRoom {
+  if (isVaultHubAsset(token.hubAsset)) return { supported: true, room: null };
   const share = shareOf(shares, token);
   if (!share) return { supported: false, room: 0n };
   return {
@@ -158,7 +171,16 @@ function supplyOf(shares: VaultShare[], token: CatalogToken): SupplyRoom {
   };
 }
 
+/** A chain's room under the reserve's own room for a supply too, in the chain token's base units. */
+function within(room: SupplyRoom, reserve: MmReserve, token: CatalogToken): SupplyRoom {
+  const left = reserveRoom(reserve, "supply");
+  if (!room.supported || left === null) return room;
+  const capped = rescale(left, reserve.decimals, token.decimals);
+  return { supported: true, room: room.room !== null && room.room < capped ? room.room : capped };
+}
+
 function payoutOf(shares: VaultShare[], token: CatalogToken, rateLimit: RateLimit | null): PayoutRoom {
+  if (isVaultHubAsset(token.hubAsset)) return { held: null, rateLimit, available: null };
   const share = shareOf(shares, token);
   const held = share ? rescale(share.held, share.decimals, token.decimals) : 0n;
   // A bucket of size 0 is a token with no limit set, not one that lets nothing out.
@@ -176,20 +198,38 @@ function payoutOf(shares: VaultShare[], token: CatalogToken, rateLimit: RateLimi
 export const liquidityFor = (reserve: MmReserve, action: MmAction) =>
   action === "withdraw" ? (reserve.withdrawable ?? reserve.availableLiquidity) : reserve.availableLiquidity;
 
+const YEAR_MS = 365 * 24 * 3600 * 1000;
+
+/**
+ * What the reserve's supply or borrow cap leaves, in its vault token base units; `null` with no cap. `aheadMs` grows
+ * the total by that long of interest at its APY, at least what it accrues (the pool checks the cap against the total
+ * with interest to the block), so an amount offered now still fits when it is prepared again or runs.
+ */
+export function capLeft(reserve: MmReserve, action: "supply" | "borrow", aheadMs = 0): bigint | null {
+  const supply = action === "supply";
+  const cap = supply ? reserve.supplyCap : reserve.borrowCap;
+  if (cap === null) return null;
+  const used = supply ? reserve.totalSupplied : reserve.totalBorrowed;
+  const apy = supply ? reserve.supplyApyPercent : reserve.borrowApyPercent;
+  // In parts per 10^8, rounded up; an APY the pool doesn't give as a number grows nothing.
+  const parts = Number.isFinite(apy) && apy > 0 ? Math.ceil((apy * 1e6 * aheadMs) / YEAR_MS) : 0;
+  const grown = used + (used * BigInt(parts)) / 100_000_000n;
+  return cap > grown ? cap - grown : 0n;
+}
+
 /**
  * How much `action` can still move through the reserve by its state, cap and liquidity, in its vault token base
  * units: 0 where its state shuts the action, `null` where nothing bounds it. A frozen reserve still takes a withdraw
- * or a repay.
+ * or a repay. A figure offered to an agent: the caps leave the interest until a build sent at the latest runs.
  */
 export function reserveRoom(reserve: MmReserve, action: MmAction): bigint | null {
   if (!reserve.active || reserve.paused) return 0n;
   if ((action === "supply" || action === "borrow") && reserve.frozen) return 0n;
-  const left = (cap: bigint | null, used: bigint) => (cap === null ? null : cap > used ? cap - used : 0n);
-  if (action === "supply") return left(reserve.supplyCap, reserve.totalSupplied);
+  if (action === "supply") return capLeft(reserve, action, MM_LATEST_SEND_MS);
   if (action === "withdraw") return liquidityFor(reserve, action);
   if (action === "repay") return null;
   if (!reserve.borrowingEnabled) return 0n;
-  const cap = left(reserve.borrowCap, reserve.totalBorrowed);
+  const cap = capLeft(reserve, action, MM_LATEST_SEND_MS);
   return cap !== null && cap < reserve.availableLiquidity ? cap : reserve.availableLiquidity;
 }
 
@@ -215,13 +255,23 @@ function shown(reserve: MmReserve, { token }: MarketFilter, chain?: ChainInfo): 
   return named.length > 0 || sameHex(reserve.symbol, token) || sameHex(reserve.vault, token) ? tokens : undefined;
 }
 
-/** A chain row with its figures: the vault's share of the chain, and the chain's rate limit where it pays out. */
-async function withRooms(token: CatalogToken, vault: string, payouts: Set<string>): Promise<MarketChain> {
+/**
+ * A chain row with its figures: what a supply from the chain can still be (the smaller of its room in the vault and
+ * the reserve's cap), and what can be paid out to it, under its rate limit where it pays out.
+ */
+async function withRooms(
+  token: CatalogToken,
+  reserve: MmReserve,
+  { supplies, payouts }: { supplies: Set<string>; payouts: Set<string> },
+): Promise<MarketChain> {
   const pays = payouts.has(token.chainKey);
   // Started with the shares' read; `undefined` once it failed: one chain's RPC down doesn't fail the listing.
   const limit = pays ? listedLimit(token).catch(() => undefined) : undefined;
-  const shares = await sharesOf(vault);
-  const row = { ...rowOf(token), supply: supplyOf(shares, token) };
+  const shares = await sharesOf(reserve.vault);
+  const row = {
+    ...rowOf(token),
+    supply: supplies.has(token.chainKey) ? within(supplyOf(shares, token), reserve, token) : null,
+  };
   if (!limit) return { ...row, payout: null };
   const rateLimit = await limit;
   // An unread rate limit isn't shown as nothing to pay out.
@@ -249,11 +299,11 @@ export async function listMarkets(filter: MarketFilter = {}): Promise<Market[]> 
     return [{ reserve, readOnly, tokens }];
   });
   if (!narrowed) return kept.map(({ tokens, ...market }) => ({ ...market, chains: tokens.map(rowOf) }));
-  const payouts = new Set(payoutChains());
+  const chains = { supplies: new Set(supplyChains()), payouts: new Set(payoutChains()) };
   return Promise.all(
     kept.map(async ({ tokens, ...market }) => ({
       ...market,
-      chains: await Promise.all(tokens.map(token => withRooms(token, market.reserve.vault, payouts))),
+      chains: await Promise.all(tokens.map(token => withRooms(token, market.reserve, chains))),
     })),
   );
 }

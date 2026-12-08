@@ -87,7 +87,7 @@ describe("the token tools, for the money market", () => {
     const client = await mcpClient({ ...OFF, moneyMarket: true });
     const instructions = client.getInstructions() ?? "";
     await client.close();
-    expect(instructions).toContain("A position belongs to the chain and address it was supplied from");
+    expect(instructions).toContain("A position belongs to a chain and an address");
     expect(instructions).toContain("carries nextAction");
     expect(instructions).not.toContain("sodax_get_user_position");
   });
@@ -108,6 +108,8 @@ type Out = ToolResult & {
   rows: Record<string, unknown>[];
   error?: { code: string };
   nextAction: { type: string };
+  positions: { chain: { key: string }; rows: Record<string, unknown>[] }[];
+  chainsRead: string[];
 };
 
 async function call(name: string, args: Record<string, unknown>): Promise<Out> {
@@ -142,8 +144,9 @@ describe("the money market's read tools", () => {
     expect(reads.map(({ name }) => name).sort()).toEqual(READS);
     for (const { annotations } of reads) expect(annotations).toMatchObject({ readOnlyHint: true });
     const position = reads.find(({ name }) => name === "sodax_mm_position");
-    expect(position?.inputSchema.required).toEqual(expect.arrayContaining(["address", "chain"]));
-    expect(position?.description).toContain("A position belongs to the chain and address it was supplied from");
+    // Without a chain it reads every chain the address is one on.
+    expect(position?.inputSchema.required).toEqual(["address"]);
+    expect(position?.description).toContain("A position belongs to a chain and an address");
   });
 });
 
@@ -296,8 +299,36 @@ describe("sodax_mm_position", () => {
     ]);
     // The collateral's 350 USD left, under the health factor's 400 and the pool's liquidity.
     expect(out.maxBorrow).toContainEqual({ symbol: "sodaUSDC", vault: ARB_USDC.vault, amount: "350" });
+    // At a health factor of 2, every collateral price can fall by half before liquidation.
+    expect(out.collateralDropToLiquidationPercent).toBe(49.97);
+    expect(out.nextStep).toContain("Every collateral price falling by 49.97%");
+    expect(out.nextStep).toContain("go as far as a health factor of 1, the edge of liquidation");
+    expect(out).not.toHaveProperty("maxAtHealthFactor");
     expect(out.nextAction).toEqual({ type: "done" });
-    expect(out.nextStep).toContain("A position belongs to the chain and address it was supplied from");
+    expect(out.nextStep).toContain("A position belongs to a chain and an address");
+  });
+
+  it("leaves the health factor at targetHealthFactor at the least in its max figures", async () => {
+    vi.mocked(mmUserSummary).mockResolvedValue(
+      summary({ healthFactor: 2, rows: [row({ borrowed: units(400), borrowedUsd: 400 })] }),
+    );
+    const out = await call("sodax_mm_position", { address: USER, chain: "arbitrum", targetHealthFactor: 1.6 });
+    expect(out.maxAtHealthFactor).toBe(1.6);
+    // (1,000 × 0.8 − 1.6 × 400) ÷ 0.8, and 1,000 × 0.8 ÷ 1.6 − 400.
+    expect(out.rows[0].maxWithdraw).toBe("200");
+    expect(out.maxBorrow).toContainEqual({ symbol: "sodaUSDC", vault: ARB_USDC.vault, amount: "100" });
+    expect(out.nextStep).toContain("leave the health factor at 1.6 at the least");
+  });
+
+  it("refuses a targetHealthFactor under 1, where a prepare refuses anyway", async () => {
+    const client = await mcpClient({ ...OFF, moneyMarket: true });
+    const result = await client.callTool({
+      name: "sodax_mm_position",
+      arguments: { address: USER, chain: "arbitrum", targetHealthFactor: 0.5 },
+    });
+    await client.close();
+    expect(result.isError).toBe(true);
+    expect(userHubWallet).not.toHaveBeenCalled();
   });
 
   it("has a null health factor with no debt", async () => {
@@ -316,12 +347,72 @@ describe("sodax_mm_position", () => {
     expect(out.nextStep).toContain("no money market position through Base");
   });
 
-  it("needs the chain: the same address has a position per chain", async () => {
-    const client = await mcpClient({ ...OFF, moneyMarket: true });
-    const result = await client.callTool({ name: "sodax_mm_position", arguments: { address: USER } });
-    await client.close();
-    expect(result.isError).toBe(true);
-    expect(userHubWallet).not.toHaveBeenCalled();
+  describe("without a chain", () => {
+    const BASE_WALLET = `0x${"b".repeat(40)}`;
+    const SONIC_WALLET = `0x${"5".repeat(40)}`;
+    beforeEach(() => {
+      vi.mocked(userHubWallet).mockImplementation(async chainKey =>
+        chainKey === BASE ? BASE_WALLET : chainKey === "sonic" ? SONIC_WALLET : HUB_WALLET,
+      );
+      vi.mocked(mmUserSummary).mockImplementation(async hubWallet =>
+        hubWallet === BASE_WALLET
+          ? summary({ hubWallet, healthFactor: 4, rows: [row({ borrowed: units(100), borrowedUsd: 100 })] })
+          : summary({ hubWallet, healthFactor: null, collateralUsd: 0, debtUsd: 0, availableToBorrowUsd: 0, rows: [] }),
+      );
+    });
+
+    it("reads every chain the address is one on and lists the positions it holds there", async () => {
+      const out = await call("sodax_mm_position", { address: USER });
+      const read = vi.mocked(userHubWallet).mock.calls.map(([chainKey]) => chainKey);
+      // Every EVM chain the money market lists, Sonic included; no chain of another family.
+      expect(read).toEqual(expect.arrayContaining([ARBITRUM, BASE, "sonic"]));
+      expect(read).not.toEqual(expect.arrayContaining(["solana"]));
+      expect(read).not.toContain("near");
+      expect(out.positions).toHaveLength(1);
+      expect(out.positions[0]).toMatchObject({
+        chain: { key: BASE, name: "Base" },
+        hubWallet: BASE_WALLET,
+        healthFactor: 4,
+        collateralDropToLiquidationPercent: 75,
+      });
+      // The max figures are a chain's read.
+      expect(out.positions[0].rows[0]).not.toHaveProperty("maxWithdraw");
+      expect(out).not.toHaveProperty("maxBorrow");
+      expect(out).not.toHaveProperty("unread");
+      expect(out.nextStep).toContain("call sodax_mm_position again with its chain");
+    });
+
+    it("names a chain it couldn't read, never taking it as empty", async () => {
+      vi.mocked(userHubWallet).mockImplementation(async chainKey => {
+        if (chainKey === "sonic") throw new Error("rpc down");
+        return chainKey === BASE ? BASE_WALLET : HUB_WALLET;
+      });
+      const out = await call("sodax_mm_position", { address: USER });
+      expect(out.positions.map(({ chain }) => chain.key)).toEqual([BASE]);
+      expect(out.unread).toEqual([expect.objectContaining({ key: "sonic" })]);
+      expect(out.nextStep).toContain("Sonic couldn't be read just now");
+    });
+
+    it("says there is none on any chain", async () => {
+      vi.mocked(mmUserSummary).mockResolvedValue(
+        summary({ healthFactor: null, collateralUsd: 0, debtUsd: 0, availableToBorrowUsd: 0, rows: [] }),
+      );
+      const out = await call("sodax_mm_position", { address: USER });
+      expect(out.positions).toEqual([]);
+      // Which chains were read, and that the user's wallets of other families hold positions of their own.
+      expect(out.chainsRead).toEqual(expect.arrayContaining([ARBITRUM, BASE, "sonic"]));
+      expect(out.chainsRead).not.toContain("solana");
+      expect(out.nextStep).toContain(`no money market position on any of the ${out.chainsRead.length} chains read`);
+      expect(out.nextStep).toContain("A wallet of another family");
+    });
+
+    it("refuses a 64-hex value, a Sui address or a key, and an address no chain takes, before any read", async () => {
+      const hex64 = await call("sodax_mm_position", { address: `0x${"ab".repeat(32)}` });
+      expect(hex64.error?.code).toBe("SECRET_REJECTED");
+      expect(hex64.nextStep).toContain('chain "sui"');
+      expect((await call("sodax_mm_position", { address: "not-an-address!" })).error?.code).toBe("INVALID_ADDRESS");
+      expect(userHubWallet).not.toHaveBeenCalled();
+    });
   });
 
   it("refuses a 64-hex address before any read, as it may be a private key", async () => {
@@ -372,8 +463,10 @@ describe("the money market toolset", () => {
     };
     for (const action of ["supply", "repay"]) {
       const tool = prepare(action);
-      expect(tool.args).toEqual(["address", "amount", "chain", "token"]);
+      expect(tool.args).toEqual(["address", "amount", "chain", "toAddress", "toChain", "token"]);
       expect(tool.inputSchema.required).toEqual(expect.arrayContaining(["address", "amount", "chain", "token"]));
+      expect(tool.inputSchema.required).not.toContain("toChain");
+      expect(tool.inputSchema.required).not.toContain("toAddress");
       expect(tool.description).toContain("an approve if the allowance is short, then a deposit");
     }
     for (const action of ["withdraw", "borrow"]) {
@@ -386,11 +479,10 @@ describe("the money market toolset", () => {
       expect(tool.description).toContain("toAddress is then required unless both are EVM chains");
       expect(tool.description).toContain("from Solana, Sui, Stellar, NEAR or Injective");
     }
-    for (const action of ["repay", "withdraw", "borrow"]) {
-      expect(prepare(action).description).toContain(
-        "signed on the chain and from the address the position was supplied from",
-      );
+    for (const action of ["withdraw", "borrow"]) {
+      expect(prepare(action).description).toContain("signed on the position's chain and from its address");
     }
+    expect(prepare("repay").description).toContain("for the signer's own position there or another one");
     expect(prepare("repay").description).toContain("may leave dust owed");
   });
 });

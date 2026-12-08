@@ -66,24 +66,27 @@ describe("where a money market action starts", () => {
     expect(supply.explain).toContain("Solana");
     expect(supply.recovery).toMatchObject({ kind: "pick" });
     const repay = refusalOf(() => mmSourceFor(toChain(SUI), "repay"));
-    expect(repay.explain).toBe(
-      "A repay acts on the position of the chain it is signed on, and these tools can't sign one on Sui yet.",
+    expect(repay.explain).toMatch(
+      /^A repay can start only from .*Arbitrum.*: one from there pays a position on Sui that names it as toChain and its address as toAddress\.$/,
+    );
+    expect(refusalOf(() => mmSourceFor(toChain("no-such-chain"), "withdraw")).explain).toBe(
+      "A withdraw acts on the position of the chain it is signed on, and these tools can't sign one on No-such-chain yet.",
     );
     expect(repay.recovery).toBeUndefined();
+    // A position on a chain nothing is signed on can't be named either: no hint to.
+    expect(refusalOf(() => mmSourceFor(toChain("bitcoin"), "repay")).explain).toMatch(
+      /^A repay can start only from .*Arbitrum.*, and a position on Bitcoin can't be repaid here yet\.$/,
+    );
   });
 
-  it("refuses the hub, naming the chains that work", () => {
-    const refusal = refusalOf(() => mmSourceFor(toChain(SONIC), "supply"));
-    expect(refusal.code).toBe("UNSUPPORTED_SOURCE");
-    expect(refusal.details.field).toBe("chain");
-    const keys = refusal.details.sourceChains.map(({ key }) => key);
-    expect(keys).toEqual(expect.arrayContaining([ARBITRUM, SOLANA]));
-    expect(keys).not.toContain(SONIC);
-    expect(refusal.explain).toContain("Arbitrum");
-    expect(() => checkMmSource(sourceOn(SONIC), "withdraw")).toThrow(/can't start from/);
-    // A withdraw can start from Sui, which a supply can't.
-    const withdraw = refusalOf(() => mmSourceFor(toChain(SONIC), "withdraw"));
-    expect(withdraw.details.sourceChains.map(({ key }) => key)).toContain(SUI);
+  it.each(MM_ACTIONS)("takes a %s from the hub, where the wallet router runs it", action => {
+    expect(mmSourceFor(toChain(SONIC), action)).toMatchObject({ kind: "hub", chain: { key: SONIC } });
+    expect(() => checkMmSource(sourceOn(SONIC), action)).not.toThrow();
+  });
+
+  it("names the hub among the chains that work when it refuses one", () => {
+    const refusal = refusalOf(() => mmSourceFor(toChain(SUI), "supply"));
+    expect(refusal.details.sourceChains.map(({ key }) => key)).toEqual(expect.arrayContaining([SONIC, ARBITRUM]));
   });
 
   it("refuses a chain with no pinned source the same way", () => {
@@ -94,15 +97,15 @@ describe("where a money market action starts", () => {
 });
 
 describe("the payout chains", () => {
-  it("are the spokes of every family the money market lists: not the hub, and none without a pinned source", () => {
+  it("are the chains of every family the money market lists, the hub included, and none without a pinned source", () => {
     const keys = payoutChains();
-    expect(keys).toEqual(expect.arrayContaining([ARBITRUM, BASE, SUI, ...NON_EVM]));
-    expect(keys).not.toContain(SONIC);
-    for (const key of keys) expect(pinnedSourceOf(key)).toMatchObject({ kind: "spoke" });
+    expect(keys).toEqual(expect.arrayContaining([SONIC, ARBITRUM, BASE, SUI, ...NON_EVM]));
+    for (const key of keys) expect(pinnedSourceOf(key)).toBeDefined();
+    expect(keys).not.toEqual(expect.arrayContaining(["bitcoin"]));
   });
 
-  it("have a rate limit to read on EVM spokes alone", () => {
-    expect(rateLimitReadable(ARBITRUM)).toBe(true);
+  it("leave no rate limit unread on an EVM spoke or on the hub, which has none", () => {
+    for (const key of [ARBITRUM, SONIC]) expect(rateLimitReadable(key)).toBe(true);
     for (const key of [SUI, ...NON_EVM, "no-such-chain"]) expect(rateLimitReadable(key)).toBe(false);
   });
 });

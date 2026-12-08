@@ -235,6 +235,17 @@ describe("instructions", () => {
     expect(
       await instructions({ builder: false, swap: true, bridge: true, leverage: false, moneyMarket: false }, true),
     ).not.toContain(said);
+    // A money market connection takes it on a borrow, from what is paid out.
+    const moneyMarket = await instructions({
+      builder: false,
+      swap: false,
+      bridge: false,
+      leverage: false,
+      moneyMarket: true,
+    });
+    expect(moneyMarket).toContain(said);
+    expect(moneyMarket).toContain("money market borrow");
+    expect(moneyMarket).toContain("a borrow's is taken from what it pays out");
   });
 
   it("tell a swap connection where the user gets help, with the requestId to give", async () => {

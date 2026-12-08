@@ -17,7 +17,15 @@ import { ActionError } from "../shared/errors.js";
 import { type EvmTx, asEvmTx } from "../shared/evmTx.js";
 import { ask } from "../shared/recovery.js";
 import { toChain } from "../shared/resolver.js";
-import { approveBatch, approveSteps, approveTxs, approvesExactly, chainIdOf, toStepTx } from "../shared/sources/evm.js";
+import {
+  approveBatch,
+  approveSpender,
+  approveSteps,
+  approveTxs,
+  approvesExactly,
+  chainIdOf,
+  toStepTx,
+} from "../shared/sources/evm.js";
 import { TRUSTLINE_QUESTION } from "../shared/sources/stellar.js";
 import type { Batch, EvmStep, NonEvmStep, Source } from "../shared/sources/types.js";
 import type { CatalogToken } from "../shared/tokens.js";
@@ -60,9 +68,7 @@ export async function buildEvmBridge(
   ]);
   if (mismatch) throw bridgeMismatch(request, mismatch, built.tx);
 
-  // The spender: from a spoke the asset manager the deposit calls, from Sonic the user's hub wallet, which pulls the
-  // token (the SDK's `resolveEvmApprovalSpender`).
-  const spender = isHubChain(request.srcChainKey) ? rebuilt.relayData.address : deposit.to;
+  const spender = approveSpender(source, deposit.to, rebuilt.relayData.address);
   const approvals = approved ? [] : approveTxs(await buildBridgeApproval(request), request.amount);
   const approval = { from: request.srcAddress, token: request.srcToken, spender };
   if (!approvals.every(step => approvesExactly(step, approval))) {
