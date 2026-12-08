@@ -8,7 +8,6 @@ import type { CancelResult } from "../../services/shared/intent/cancel.js";
 import type { IntentSummary, ReadyIntent } from "../../services/shared/intent/prepare.js";
 import type { NotCancellable } from "../../services/shared/intent/state.js";
 import {
-  type ActionToolName,
   type ConfirmSummary,
   type Decision,
   type IntentConfirmKind,
@@ -17,7 +16,7 @@ import {
   done,
   ongoing,
 } from "../nextAction.js";
-import { SEND_BATCH, SIGN_NON_EVM_TX, approveOf, sendStepsText } from "./common.js";
+import { SIGN_NON_EVM_TX, approveField, approveOf, legOf, sendStepsText, walletSend } from "./common.js";
 import { DEFAULT_RETRY_AFTER_SEC } from "./errors.js";
 import { PRODUCT_TOOLS } from "./products.js";
 import { helpDesk, stateDecision } from "./track.js";
@@ -68,11 +67,9 @@ export function sendDecision(
   quote: ReadyIntent,
   {
     kind,
-    track,
     ownAddress,
   }: {
     kind: IntentConfirmKind;
-    track: ActionToolName;
     /** The recipient is the sender's own address on another chain. */
     ownAddress: boolean;
   },
@@ -83,25 +80,17 @@ export function sendDecision(
     ...kind,
     quoteId: quote.quoteId,
     expiresAt: quote.expiresAt,
-    send: { amount: from.amount, symbol: from.symbol, chain: from.chain.key },
+    send: legOf(from),
     receiveAtLeast: { amount: to.minimumAmount, symbol: to.symbol, chain: to.chain.key },
     expected: { amount: to.expectedAmount, symbol: to.symbol },
     recipient: quote.toAddress,
     ...(partnerFee && { partnerFee: { amount: partnerFee.amount, symbol: partnerFee.symbol } }),
     usdValue: quote.usdValue,
     usdOut: quote.usdOut,
-    ...(allowance && { approve: { spender: allowance.spender, amount: allowance.amount, symbol: allowance.symbol } }),
+    ...approveField(allowance),
     warnings: [...usdChecks(quote), ...(ownAddress ? (["own_address_other_chain"] as const) : [])],
   };
-  return ongoing(nextStep, {
-    type: "wallet_send",
-    chain: from.chain.key,
-    stepsAt: "steps",
-    ...(quote.batch && { batchAt: "batch" as const }),
-    confirm,
-    expiresAt: quote.expiresAt,
-    afterSend: { tool: track, args: { quoteId: quote.quoteId }, needs: "txHash" },
-  });
+  return walletSend(nextStep, { ...quote, chain: from.chain.key }, confirm, kind.kind, quote.quoteId);
 }
 
 // ── Cancelling ──────────────────────────────────────────────────────────

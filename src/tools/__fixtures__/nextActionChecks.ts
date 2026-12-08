@@ -4,8 +4,6 @@
  * agent that follows the action as written makes a call the server accepts.
  */
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
 import { ACTION_TOOL_NAMES, type ActionToolName, type Call, type Decision, type NextAction } from "../nextAction.js";
 import { nextActionSchema } from "../nextActionSchema.js";
 import { toolSchemas } from "./toolInputs.js";

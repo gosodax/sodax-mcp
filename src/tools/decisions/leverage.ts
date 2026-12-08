@@ -13,7 +13,14 @@ import { NOUN } from "../../services/shared/errors.js";
 import type { CancelResult } from "../../services/shared/intent/cancel.js";
 import { isHubChain } from "../../services/sodax.js";
 import { type Decision, askAnswer, askOptions, done, ongoing } from "../nextAction.js";
-import { approveOf, approveText, readyQuestion, sendsToOwnAddressElsewhere, walletFirst } from "./common.js";
+import {
+  HUB_ACCOUNT,
+  approveOf,
+  approveText,
+  readyQuestion,
+  sendsToOwnAddressElsewhere,
+  walletFirst,
+} from "./common.js";
 import { cancelDecisionFor, sendDecision, sendStep, usd, usdWarning } from "./intent.js";
 import { PRODUCT_TOOLS } from "./products.js";
 import { stateDecision } from "./track.js";
@@ -25,8 +32,6 @@ const PREPARE = { deposit: "sodax_leverage_deposit_prepare", withdraw: "sodax_le
 
 /** What the user calls each: the noun a sentence uses. */
 const NOUNS: Record<Operation, string> = { deposit: "deposit", withdraw: "withdrawal" };
-
-const ACCOUNT = "their SODAX account on Sonic (the hub wallet SODAX keeps for that address and chain)";
 
 const percent = (value: number) => `${value.toFixed(2)}%`;
 
@@ -102,7 +107,7 @@ function priceDecision(quote: LeverageQuote & { status: "price" }): Decision {
   const { operation, from, to } = quote;
   const prepare = PREPARE[operation];
   const call = { tool: prepare, args: prepareArgs(quote) };
-  const held = operation === "deposit" ? ` The shares go to ${ACCOUNT}, not to their wallet.` : "";
+  const held = operation === "deposit" ? ` The shares go to ${HUB_ACCOUNT}, not to their wallet.` : "";
   const needs = quote.prepareNeeds.length > 0 ? ` plus ${quote.prepareNeeds.join(" and ")}` : "";
   const nextStep = `Show the user they would ${sells(quote)}.${held}${caveats(quote)}${usdWarning(quote, NOUNS[operation])} Once the user is ready to sign, call ${prepare} with these arguments${needs}. ${walletFirst(from.chain.name)}`;
   if (quote.prepareNeeds.length === 0) {
@@ -120,8 +125,8 @@ function readyDecision(quote: LeverageQuote & { status: "ready" }): Decision {
   const ownAddress = operation === "withdraw" && sendsToOwnAddressElsewhere(quote);
   const show =
     operation === "deposit"
-      ? `Show the user they deposit ${from.amount} ${from.symbol} on ${from.chain.name}${fee} into ${vault.name} and receive about ${to.expectedAmount} shares (at least ${to.minimumAmount}), held in ${ACCOUNT} at ${quote.toAddress}, not in their wallet.${allowance ? approveText(allowance) : ""}`
-      : `Before their wallet opens, tell the user: they sell ${from.amount} ${vault.name} shares from ${ACCOUNT} for at least ${to.minimumAmount} ${to.symbol} on ${to.chain.name}, sent to ${quote.toAddress}${ownAddress ? ` (their own address: make sure they control it on ${to.chain.name})` : ""}; their wallet signs a message to that account, so no token leaves the wallet and it shows no amount.`;
+      ? `Show the user they deposit ${from.amount} ${from.symbol} on ${from.chain.name}${fee} into ${vault.name} and receive about ${to.expectedAmount} shares (at least ${to.minimumAmount}), held in ${HUB_ACCOUNT} at ${quote.toAddress}, not in their wallet.${allowance ? approveText(allowance) : ""}`
+      : `Before their wallet opens, tell the user: they sell ${from.amount} ${vault.name} shares from ${HUB_ACCOUNT} for at least ${to.minimumAmount} ${to.symbol} on ${to.chain.name}, sent to ${quote.toAddress}${ownAddress ? ` (their own address: make sure they control it on ${to.chain.name})` : ""}; their wallet signs a message to that account, so no token leaves the wallet and it shows no amount.`;
   const nextStep = [
     `${show}${caveats(quote)} The quote expires at ${quote.expiresAt}.${usdWarning(quote, what)}`,
     operation === "deposit" ? "Balances aren't checked here; sodax_get_balance reads them." : "",
@@ -132,7 +137,6 @@ function readyDecision(quote: LeverageQuote & { status: "ready" }): Decision {
     .join(" ");
   return sendDecision(nextStep, quote, {
     kind: { kind: "leverage", operation, vault: vault.name },
-    track: TRACK,
     ownAddress,
   });
 }

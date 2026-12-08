@@ -18,7 +18,6 @@ import {
   shownRows,
 } from "../services/moneyMarket/position.js";
 import { prepareBorrow, prepareRepay, prepareSupply, prepareWithdraw } from "../services/moneyMarket/prepare.js";
-import { SIGN_WINDOW_TEXT } from "../services/moneyMarket/records.js";
 import {
   type Market,
   type MarketChain,
@@ -30,9 +29,10 @@ import { trackMoneyMarketWaiting } from "../services/moneyMarket/track.js";
 import type { MmPosition, MmReserve, MmUserRow } from "../services/moneyMarket/types.js";
 import { getRequestContext } from "../services/requestContext.js";
 import { ActionError, TRACK_TOOL } from "../services/shared/errors.js";
+import { SIGN_WINDOW_TEXT } from "../services/shared/recordStore.js";
 import { amountText, formatUnits } from "../services/shared/units.js";
 import { mmReserves } from "../services/sodax.js";
-import { registerActionTool } from "./actionTool.js";
+import { HINTS, registerActionTool } from "./actionTool.js";
 import {
   marketsDecision,
   positionDecision,
@@ -40,12 +40,10 @@ import {
   prepareDecision,
   trackDecision,
 } from "./decisions/moneyMarket.js";
-import { addressArg, amountArg, chainArg, screened, textArg, tokenArg, txHashArg } from "./swap.js";
+import { BATCH_TX_HASH, addressArg, amountArg, chainArg, idArg, textArg, tokenArg, txHashArg } from "./swap.js";
 
 const MONEY_MARKET_MODULE = { module: "moneyMarket" } as const;
 const TRACK = TRACK_TOOL.moneyMarket;
-const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
-const PREPARE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 
 const CHAIN_FORMS = 'name, ticker or key, e.g. "Arbitrum", "Solana" or "0xa4b1.arbitrum", or EVM chain id';
 const SOURCES =
@@ -231,7 +229,7 @@ export function registerMoneyMarketTools(server: McpServer): void {
           "Keep only the reserves open for it now. supply: not frozen or paused and under its cap; borrow: borrowing on, liquidity left and under its cap.",
         ),
     },
-    READ,
+    HINTS.read,
     async args => {
       const markets = await listMarkets(args).catch(hubUnavailable);
       const narrowed = args.chain !== undefined || args.token !== undefined;
@@ -266,7 +264,7 @@ export function registerMoneyMarketTools(server: McpServer): void {
           `With a chain: the health factor maxWithdraw and maxBorrow leave the position at, at the least; 1 when omitted, which a prepare refuses to go under. A prepare warns under ${HEALTH_FACTOR_WARN} (low_health_factor), so ${HEALTH_FACTOR_WARN} gives the most without that warning.`,
         ),
     },
-    READ,
+    HINTS.read,
     async args => {
       if (args.chain === undefined) {
         const read = await positionsOf(args.address);
@@ -339,7 +337,7 @@ export function registerMoneyMarketTools(server: McpServer): void {
       name,
       description,
       args,
-      PREPARE,
+      HINTS.prepare,
       async input => {
         const quote = await prepare({ ...input, amount: amountText(input.amount) });
         return { ...quote, ...prepareDecision(quote) };
@@ -368,7 +366,7 @@ export function registerMoneyMarketTools(server: McpServer): void {
       name,
       description,
       args,
-      PREPARE,
+      HINTS.prepare,
       async input => {
         const { partnerFee } = getRequestContext();
         const quote = await prepare({ ...input, amount: amountText(input.amount) }, partnerFee);
@@ -384,14 +382,13 @@ export function registerMoneyMarketTools(server: McpServer): void {
     "Where a sent money market supply, repay, borrow or withdraw is, and safe to call again at any time. Call it right after the user's wallet sends the action's transaction, since its first call is what hands the transaction to the SODAX relay (from Sonic, only a payout to another chain goes through it); then follow each result's nextAction until terminal is true, or its nextStep. It reports the relay's status of the transaction where the relay carries it, then whether the lending pool on the SODAX hub did the action, and for a borrow or a withdraw whether the tokens arrived, with a SodaxScan link to the action (sodaxScanUrl). This server never signs or moves funds.",
     {
       txHash: txHashArg().describe(
-        "Hash of the supply, repay, borrow or withdraw step's transaction on the chain it was signed on, as that chain's wallet shows it (EVM: 0x and 64 hex characters; Solana: a base58 signature), not the approve's. From a batch, the transaction hash wallet_getCallsStatus reports, not the batch id.",
+        `Hash of the supply, repay, borrow or withdraw step's transaction on the chain it was signed on, as that chain's wallet shows it (EVM: 0x and 64 hex characters; Solana: a base58 signature), not the approve's. ${BATCH_TX_HASH}`,
       ),
-      actionId: screened(z.string().trim().toLowerCase().uuid(), {
-        notHex64: "an actionId",
-        trackTool: TRACK,
-      }).describe("The actionId from the sodax_mm_*_prepare call whose last step this transaction is."),
+      actionId: idArg("moneyMarket").describe(
+        "The actionId from the sodax_mm_*_prepare call whose last step this transaction is.",
+      ),
     },
-    { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    HINTS.follow,
     async args => {
       const result = await trackMoneyMarketWaiting(args);
       return { ...result, ...trackDecision(result) };

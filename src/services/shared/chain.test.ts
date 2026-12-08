@@ -6,7 +6,7 @@ import { fixtureCatalog } from "./__fixtures__/catalog.js";
 import { chainRead, sourceChainFor } from "./chain.js";
 import { ActionError } from "./errors.js";
 import { toChain } from "./resolver.js";
-import { EVM_SPOKE, HUB } from "./sources/evm.js";
+import { HUB } from "./sources/evm.js";
 import { pinnedSourceOf } from "./sources/index.js";
 import { SUI } from "./sources/sui.js";
 import { NON_EVM_SOURCE_TYPES } from "./sources/types.js";

@@ -37,7 +37,6 @@ import {
   checkSenderAddress,
   resolveAddresses,
   resolveSide,
-  sourceFor,
 } from "../shared/sides.js";
 import { formatUnits, parseUnits } from "../shared/units.js";
 import { usdValue } from "../shared/usd.js";

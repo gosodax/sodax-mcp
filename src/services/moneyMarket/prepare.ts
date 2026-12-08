@@ -17,11 +17,11 @@ import { ActionError } from "../shared/errors.js";
 import { hubWalletOf } from "../shared/intent/prepare.js";
 import { ask, pickOr } from "../shared/recovery.js";
 import { chainOptions, checkAddress, resolveChain, resolveExactly, toChain } from "../shared/resolver.js";
-import { EVM_BURN_ADDRESS, addressesNeeded, checkSenderAddress } from "../shared/sides.js";
-import { approveBatch, approveSpender, approveSteps, approveTxs, chainIdOf, toStepTx } from "../shared/sources/evm.js";
+import { addressesNeeded, checkNotBurnAddress, checkSenderAddress } from "../shared/sides.js";
+import { approveSpender, approveTxs, withApproves } from "../shared/sources/evm.js";
 import { pinnedSourceOf } from "../shared/sources/index.js";
 import { builtDeposit, toNonEvmStep } from "../shared/sources/nonEvm.js";
-import type { Batch, EvmStep, NonEvmStep, Source, Step } from "../shared/sources/types.js";
+import type { Batch, NonEvmStep, Source, Step } from "../shared/sources/types.js";
 import type { CatalogToken } from "../shared/tokens.js";
 import { formatUnits, parseUnits } from "../shared/units.js";
 import {
@@ -55,7 +55,7 @@ import {
   positionAmount,
 } from "./guards.js";
 import { addressChains, positionOf } from "./position.js";
-import { MM_KEEP_MS, SIGN_WINDOW_MS, mmRecords } from "./records.js";
+import { MM_KEEP_MS, mmRecords } from "./records.js";
 import { payoutRoom, reserveFor, tokensOf, vaultOf } from "./reserves.js";
 import { mmChains, mmSourceFor } from "./sources.js";
 import type {
@@ -393,18 +393,7 @@ function recipientOf(
   const own = to.key === from.chain.key || (toType === "EVM" && from.source.adapter.family === "EVM");
   if (!input.toAddress && !own) throw addressesNeeded(["toAddress"], from.chain, to, "moneyMarket");
   const toAddress = input.toAddress ? checkAddress(input.toAddress, to, "toAddress", "moneyMarket") : from.address;
-  if (toType === "EVM" && same(toAddress, EVM_BURN_ADDRESS)) {
-    const field = input.toAddress ? "toAddress" : "address";
-    // A payout to it, or a position named for it: nobody signs for it, so nothing comes back.
-    throw new ActionError(
-      "INVALID_ADDRESS",
-      `That is the burn address on ${to.name}: nothing sent or credited to it comes back.`,
-      {
-        details: { field },
-        recovery: ask(field),
-      },
-    );
-  }
+  checkNotBurnAddress(toAddress, to, toType, input.toAddress ? "toAddress" : "address");
   return toAddress;
 }
 
@@ -497,12 +486,12 @@ async function depositSteps(
     allowance >= amount
       ? []
       : approveTxs({ tx: approveOf(amount), ...(allowance > 0n && { resetTx: approveOf(0n) }) }, amount);
-  const chainId = chainIdOf(source);
-  const steps: EvmStep[] = [
-    ...approveSteps(approvals, chainId, { symbol: token.symbol, decimals: token.decimals, spender }),
-    { kind, chainId, tx: toStepTx(sent, chainId) },
-  ];
-  return { steps, ...(approvals.length > 0 && { batch: approveBatch(chainId, from, kind) }) };
+  return withApproves(source, approvals, {
+    kind,
+    tx: sent,
+    from,
+    token: { symbol: token.symbol, decimals: token.decimals, spender },
+  });
 }
 
 /**
@@ -588,18 +577,15 @@ async function ready(
   >,
 ): Promise<MmQuote> {
   const { payload, reserve, ...record } = built;
-  const prepared = Date.now();
-  const sendBy = prepared + SIGN_WINDOW_MS;
-  const kept = await mmRecords.put(
+  const { id, ...expiry } = await mmRecords.putForSigning(
     { ...record, relayData: { address: record.hubWallet, payload } },
-    prepared + MM_KEEP_MS,
+    MM_KEEP_MS,
   );
   return {
     status: "ready",
     action: record.action,
-    actionId: kept.id,
-    expiresAt: new Date(sendBy).toISOString(),
-    expiresInSec: Math.round((sendBy - Date.now()) / 1000),
+    actionId: id,
+    ...expiry,
     address: record.srcAddress,
     hubWallet: record.hubWallet,
     reserve: { vault: reserve.vault, symbol: reserve.symbol },

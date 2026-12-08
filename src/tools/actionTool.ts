@@ -33,6 +33,13 @@ export interface ActionModule {
 
 const SWAP_MODULE: ActionModule = { module: "swap" };
 
+/** An action tool's annotations: a read, a prepare (a new build each call) or a follow (safe to call again). */
+export const HINTS = {
+  read: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  prepare: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  follow: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+} as const satisfies Record<string, ToolAnnotations>;
+
 // When each caller's call, by tool and arguments, first failed in a way that is retried: its decision ends the
 // retries past a bound (`errorDecision`). A success clears it; a restart retries for that bound once more. Kept a
 // little past the longest wait a failure may name (an hour), so the call that comes back after it finds its clock.

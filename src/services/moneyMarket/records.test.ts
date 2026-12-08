@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { runWithRequestContext } from "../requestContext.js";
-import { LAST_ANSWER_MS, MemoryRecordBackend } from "../shared/recordStore.js";
-import { MM_KEEP_MS, MM_WAIT_MS, SIGN_WINDOW_MS, SIGN_WINDOW_TEXT, mmRecords } from "./records.js";
+import { LAST_ANSWER_MS, MemoryRecordBackend, SIGN_WINDOW_MS, SIGN_WINDOW_TEXT } from "../shared/recordStore.js";
+import { MM_KEEP_MS, MM_WAIT_MS, mmRecords } from "./records.js";
 import type { MmRecord } from "./types.js";
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");

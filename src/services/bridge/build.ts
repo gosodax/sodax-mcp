@@ -17,20 +17,11 @@ import { ActionError } from "../shared/errors.js";
 import { type EvmTx, asEvmTx } from "../shared/evmTx.js";
 import { ask } from "../shared/recovery.js";
 import { toChain } from "../shared/resolver.js";
-import {
-  approveBatch,
-  approveSpender,
-  approveSteps,
-  approveTxs,
-  approvesExactly,
-  chainIdOf,
-  toStepTx,
-} from "../shared/sources/evm.js";
+import { approveSpender, approveTxs, approvesExactly, withApproves } from "../shared/sources/evm.js";
 import { apiTarget } from "../shared/sources/nonEvm.js";
 import { TRUSTLINE_QUESTION } from "../shared/sources/stellar.js";
 import type { Batch, EvmStep, NonEvmStep, Source } from "../shared/sources/types.js";
 import type { CatalogToken } from "../shared/tokens.js";
-import { formatUnits } from "../shared/units.js";
 import { SdkRefusal, isHubChain, sdkBridge } from "../sodax.js";
 import {
   type BridgeRequest,
@@ -75,19 +66,17 @@ export async function buildEvmBridge(
   if (!approvals.every(step => approvesExactly(step, approval))) {
     throw bridgeMismatch(request, "approval", approvals.at(-1)?.tx);
   }
-  const chainId = chainIdOf(source);
-  // Each approve's calldata was just matched byte for byte to `approve(spender, amount)`: what the wallet signs.
-  const steps: EvmStep[] = [
-    ...approveSteps(approvals, chainId, { symbol: token.symbol, decimals: token.decimals, spender }),
-    { kind: "bridge", chainId, tx: toStepTx(deposit, chainId) },
-  ];
-  // A batch sends the deposit from the wallet's own code, in a tx a relayer or bundler may send. From Sonic the deposit
-  // is sent alone: whether the bridge service takes a batch's tx there isn't verified.
-  const batch =
-    approvals.length > 0 && !isHubChain(request.srcChainKey)
-      ? approveBatch(chainId, request.srcAddress, "bridge")
-      : undefined;
-  return { steps, ...(batch && { batch }), relayData: built.relayData, deposit };
+  // Each approve's calldata was just matched byte for byte to `approve(spender, amount)`: what the wallet signs. A batch
+  // sends the deposit from the wallet's own code, in a tx a relayer or bundler may send. From Sonic the deposit is sent
+  // alone: whether the bridge service takes a batch's tx there isn't verified.
+  const steps = withApproves(source, approvals, {
+    kind: "bridge",
+    tx: deposit,
+    from: request.srcAddress,
+    token: { symbol: token.symbol, decimals: token.decimals, spender },
+    batchable: !isHubChain(request.srcChainKey),
+  });
+  return { ...steps, relayData: built.relayData, deposit };
 }
 
 /**

@@ -14,18 +14,18 @@ import type { RelayPacketData } from "../../types.js";
 import { logger } from "../logger.js";
 import { getRelayTransactionPackets, submitRelayTx } from "../relay.js";
 import { alertOperator } from "../shared/alerts.js";
-import { chainRead, sourceChainFor, sourceTxHash } from "../shared/chain.js";
+import { chainRead, keptSourceOf, sourceTxHash } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
 import { type Followed, type Sent, follow, followWaiting, once } from "../shared/follow.js";
+import { relayIdOf } from "../shared/intent/records.js";
 import { arrival } from "../shared/lastHop.js";
 import { toChain } from "../shared/resolver.js";
 import { markOf } from "../shared/sentTx.js";
 import { HUB_RELAY_ID } from "../shared/sourceTx.js";
-import type { Source } from "../shared/sources/types.js";
 import { type FollowState, RETRY_AFTER_SEC } from "../shared/states.js";
 import { findToken } from "../shared/tokens.js";
 import { formatUnits } from "../shared/units.js";
-import { encodeRecipient, getEvmReceipt, hubBalances, intentChainId, isHubChain, packagedToken } from "../sodax.js";
+import { encodeRecipient, getEvmReceipt, hubBalances, isHubChain, packagedToken } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { TtlCache } from "../ttlCache.js";
 import { getMoneyMarketCatalog } from "./catalog.js";
@@ -94,13 +94,6 @@ async function packetsOf(chainId: string, txHash: string, chainKey: string): Pro
   throw relayDown();
 }
 
-/** The source chain's id as the relay names it: every source is in the packaged config. */
-function relayIdOf(source: Source): string {
-  const id = intentChainId(source.chain.key);
-  if (!id) throw new ActionError("INTERNAL", `The relay has no id for ${source.chain.name}.`, { retryable: false });
-  return id;
-}
-
 const HUB_ASSET_MANAGER = hubConfig.addresses.assetManager.toLowerCase().slice(2);
 const bare = (hex: string) => hex.toLowerCase().replace(/^0x/, "");
 
@@ -140,14 +133,14 @@ const FROM_SPOKE: Followed<MmRecord, RelayPacketData> = {
   product: "moneyMarket",
   records: mmRecords,
   // The transaction's packet to the hub. A deposit sends one; anything it sends elsewhere is not the action.
-  async status({ source, txHash }) {
-    const packets = await packetsOf(relayIdOf(source), txHash, source.chain.key);
+  async status({ record, source, txHash }) {
+    const packets = await packetsOf(relayIdOf(record), txHash, source.chain.key);
     return packets.find(packet => String(packet.dst_chain_id) === HUB_RELAY_ID.toString()) ?? null;
   },
   async submit({ record, source, txHash }) {
     const answer = await relay(() =>
       submitRelayTx({
-        chain_id: relayIdOf(source),
+        chain_id: relayIdOf(record),
         tx_hash: txHash,
         // Where the message carries the payload's hash only, the relay takes the payload with the transaction.
         ...(source.adapter.commitsHash && { data: record.relayData }),
@@ -257,19 +250,11 @@ async function strandedOf(record: MmRecord): Promise<MmRef["stranded"]> {
   return { amount: formatUnits(balance, token.decimals), symbol, hubWallet: record.hubWallet };
 }
 
-function sourceOf(record: MmRecord): Source {
-  const chain = toChain(record.srcChainKey);
-  return { ...sourceChainFor(getMoneyMarketCatalog(), chain, true), chain };
-}
-
 /** One look at a sent action: submits it to the relay the first time, then reports where it is. */
 export async function trackMoneyMarket({ txHash: named, actionId }: MmTrackInput): Promise<MmTrack> {
-  const record = await mmRecords.get(actionId);
-  if (record === "key_mismatch") {
-    throw new ActionError("QUOTE_KEY_MISMATCH", "That money market action was prepared with another SODAX API key.");
-  }
+  const record = await mmRecords.own(actionId);
   if (!record) return { txHash: named.trim(), actionId, status: "not_found" };
-  const source = sourceOf(record);
+  const source = keptSourceOf(getMoneyMarketCatalog(), record.srcChainKey);
   const txHash = sourceTxHash(source, named, "moneyMarket");
   const base: MmRef = {
     txHash,

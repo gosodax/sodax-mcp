@@ -5,13 +5,11 @@
  */
 
 import { logger } from "../logger.js";
-import { sourceChainFor, sourceTxHash } from "../shared/chain.js";
-import { ActionError } from "../shared/errors.js";
+import { keptSourceOf, sourceTxHash } from "../shared/chain.js";
 import { type Followed, follow, followWaiting, once } from "../shared/follow.js";
 import { arrival } from "../shared/lastHop.js";
 import { toChain } from "../shared/resolver.js";
 import { markOf } from "../shared/sentTx.js";
-import type { Source } from "../shared/sources/types.js";
 import type { FollowState } from "../shared/states.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { type BridgeTxStatus, getBridgeTxStatus, submitBridgeTx } from "./bridgeApi.js";
@@ -53,21 +51,13 @@ const BRIDGE: Followed<BridgeRecord, BridgeTxStatus> = {
   waitUntil: (_record, trackedSince) => trackedSince + BRIDGE_WAIT_MS,
 };
 
-function sourceOf(record: BridgeRecord): Source {
-  const chain = toChain(record.srcChainKey);
-  return { ...sourceChainFor(getBridgeCatalog(), chain, true), chain };
-}
-
 /** `trackBridge`, repeated every few seconds while the bridge waits. */
 export const trackBridgeWaiting = (input: TrackInput): Promise<BridgeTrack> => followWaiting(() => trackBridge(input));
 
 export async function trackBridge({ txHash: named, bridgeId }: TrackInput): Promise<BridgeTrack> {
-  const record = await bridgeRecords.get(bridgeId);
-  if (record === "key_mismatch") {
-    throw new ActionError("QUOTE_KEY_MISMATCH", "That bridge was prepared with another SODAX API key.");
-  }
+  const record = await bridgeRecords.own(bridgeId);
   if (!record) return { txHash: named.trim(), bridgeId, status: "not_found" };
-  const source = sourceOf(record);
+  const source = keptSourceOf(getBridgeCatalog(), record.srcChainKey);
   const txHash = sourceTxHash(source, named, "bridge");
   const base: BridgeRef = { txHash, bridgeId, chain: source.chain, toChain: toChain(record.dstChainKey) };
   const state = await once([bridgeId, txHash], () => follow(BRIDGE, { record, source, txHash }));

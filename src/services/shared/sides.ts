@@ -102,6 +102,15 @@ export function checkSenderAddress(
   return sender;
 }
 
+/** A recipient on an EVM chain that burns what it receives, named in `field`: nobody signs for it, so nothing comes back. */
+export function checkNotBurnAddress(address: string, chain: ChainInfo, chainType: string, field: string): void {
+  if (chainType !== "EVM" || !same(address, EVM_BURN_ADDRESS)) return;
+  throw new ActionError("INVALID_ADDRESS", `That address burns whatever it receives on ${chain.name}.`, {
+    details: { field },
+    recovery: ask(field),
+  });
+}
+
 /**
  * The sender and the recipient a call gives, checked, and the ones still needed to prepare. An EVM sender's address is
  * theirs on an EVM destination too, so the recipient defaults to it; any other pair needs the recipient given. A
@@ -123,12 +132,8 @@ export function resolveAddresses(
     : defaultsToSender
       ? fromAddress
       : undefined;
-  if (toAddress !== undefined && to.config.type === "EVM" && same(toAddress, EVM_BURN_ADDRESS)) {
-    const field = given.toAddress ? "toAddress" : "fromAddress";
-    throw new ActionError("INVALID_ADDRESS", `That address burns whatever it receives on ${to.chain.name}.`, {
-      details: { field },
-      recovery: ask(field),
-    });
+  if (toAddress !== undefined) {
+    checkNotBurnAddress(toAddress, to.chain, to.config.type, given.toAddress ? "toAddress" : "fromAddress");
   }
   const missing: AddressField[] = [];
   if (!fromAddress) missing.push("fromAddress");

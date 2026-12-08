@@ -8,11 +8,9 @@
 
 import { spokeChainConfig } from "@sodax/types";
 import { z } from "zod";
-import { CACHE_DURATION_MS, CHAIN_KEY_PATTERN, EVM_ADDRESS_PATTERN, ZERO_ADDRESS_PATTERN } from "../../constants.js";
+import { CHAIN_KEY_PATTERN, EVM_ADDRESS_PATTERN, ZERO_ADDRESS_PATTERN } from "../../constants.js";
 import { logger } from "../logger.js";
-import { getRequestContext, runWithRequestContext, withoutCredentials } from "../requestContext.js";
-import { getAllChainsConfigs } from "../sodaxApi.js";
-import { ActionError, type Product } from "./errors.js";
+import { type Product } from "./errors.js";
 
 const SYMBOL_PATTERN = /^[A-Za-z0-9 ._()+-]{1,32}$/;
 

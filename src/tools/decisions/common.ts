@@ -6,12 +6,21 @@
 import { ChainKeys } from "@sodax/types";
 import { BRIDGE_HELP, LEVERAGE_HELP, MONEY_MARKET_HELP, SWAP_HELP } from "../../constants.js";
 import type { BalanceResult } from "../../services/shared/balance.js";
-import type { Product } from "../../services/shared/errors.js";
+import { ID_FIELD, type Product, TRACK_TOOL } from "../../services/shared/errors.js";
 import { type Resolution, resolutionOptions, tokenLabel } from "../../services/shared/resolver.js";
 import type { AddressField } from "../../services/shared/sides.js";
-import type { EvmStep, NonEvmSourceType, Step } from "../../services/shared/sources/types.js";
+import type { Allowance, EvmStep, NonEvmSourceType, Step } from "../../services/shared/sources/types.js";
 import type { TokenPurpose } from "../../services/toolsets.js";
-import { type AnswerField, type Call, type Decision, askAnswer, askOptions, done, ongoing } from "../nextAction.js";
+import {
+  type AnswerField,
+  type Call,
+  type ConfirmSummary,
+  type Decision,
+  askAnswer,
+  askOptions,
+  done,
+  ongoing,
+} from "../nextAction.js";
 
 const HELP: Record<Product, string> = {
   swap: SWAP_HELP,
@@ -176,12 +185,47 @@ export const sendsToOwnAddressElsewhere = ({
 export const walletFirst = (chain: string) =>
   `Preparing needs a wallet tool that can send transactions on ${chain} and report each one mined; if there's none, ask the user to connect their wallet first.`;
 
+/** The user's hub wallet, as a sentence to the user names it. */
+export const HUB_ACCOUNT = "their SODAX account on Sonic (the hub wallet SODAX keeps for that address and chain)";
+
 /** That a result's `batch` may go in place of its steps: how is the contract's to say (`public/next-action.md`). */
 export const SEND_BATCH = ", or the batch if the wallet batches (sodax://next-action says how)";
 
 /** What the approve step, if any, lets its spender take. */
 export const approveOf = ({ steps }: { steps: readonly { kind: string }[] }) =>
   steps.find((step): step is EvmStep => step.kind === "approve")?.approves;
+
+/** A leg of a ready action as its confirm summary names it. */
+export const legOf = ({ amount, symbol, chain }: { amount: string; symbol: string; chain: { key: string } }) => ({
+  amount,
+  symbol,
+  chain: chain.key,
+});
+
+/** The confirm summary's approve, if the steps have one. */
+export const approveField = (allowance: Allowance | undefined) =>
+  allowance ? { approve: { spender: allowance.spender, amount: allowance.amount, symbol: allowance.symbol } } : {};
+
+/**
+ * A ready action's wallet send from `chain`: the summary the user confirms, its steps (or batch), and the track call
+ * with `product`'s id to make once the last one is broadcast.
+ */
+export const walletSend = (
+  nextStep: string,
+  { chain, batch, expiresAt }: { chain: string; batch?: unknown; expiresAt: string },
+  confirm: ConfirmSummary,
+  product: Product,
+  id: string,
+): Decision =>
+  ongoing(nextStep, {
+    type: "wallet_send",
+    chain,
+    stepsAt: "steps",
+    ...(batch ? { batchAt: "batch" as const } : {}),
+    confirm,
+    expiresAt,
+    afterSend: { tool: TRACK_TOOL[product], args: { [ID_FIELD[product]]: id }, needs: "txHash" },
+  });
 
 // How a family's wallet sends the SDK's raw tx (`steps[].tx`; bigints are decimal strings, bytes base64).
 export const SIGN_NON_EVM_TX: Record<NonEvmSourceType, string> = {

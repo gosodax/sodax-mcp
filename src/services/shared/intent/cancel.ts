@@ -16,7 +16,7 @@ import type { CancelStep, Source } from "../sources/types.js";
 import { RETRY_AFTER_SEC } from "../states.js";
 import { relaySpokeTx } from "./api.js";
 import type { IntentFlow } from "./flow.js";
-import { type IntentRecord, intentRecord, relayIdOf, sourceOf } from "./records.js";
+import { type IntentRecord, relayIdOf, sourceOf } from "./records.js";
 import { type NotCancellable, cancelWaited, followedUntil, whyNotCancellable } from "./state.js";
 import { intentRow } from "./track.js";
 import type { SubmitTxStatus } from "./types.js";
@@ -166,7 +166,7 @@ export const cancelIntent = (flow: IntentFlow, input: CancelInput): Promise<Canc
 
 async function cancelOnce(flow: IntentFlow, input: CancelInput): Promise<CancelResult> {
   const { quoteId } = input;
-  const found = await intentRecord(flow.records, quoteId);
+  const found = await flow.records.own(quoteId);
   if (!found) {
     const cancelTxHash = input.cancelTxHash?.trim();
     return { txHash: input.txHash.trim(), quoteId, status: "not_found", ...(cancelTxHash && { cancelTxHash }) };

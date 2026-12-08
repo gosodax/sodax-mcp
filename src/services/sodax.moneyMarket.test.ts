@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import {
   EvmSpokeService,
   EvmVaultTokenService,
-  LendingPoolService,
   MoneyMarketDataService,
   UiPoolDataProviderService,
   assetManagerAbi,

@@ -23,7 +23,7 @@ import {
   checkSupplyRoom,
   checkWithin,
 } from "../../services/moneyMarket/guards.js";
-import { prepareBorrow, prepareSupply, prepareWithdraw } from "../../services/moneyMarket/prepare.js";
+import { prepareSupply, prepareWithdraw } from "../../services/moneyMarket/prepare.js";
 import { payoutRoom, reserveFor, supplyRoom } from "../../services/moneyMarket/reserves.js";
 import { ActionError } from "../../services/shared/errors.js";
 import { toChain } from "../../services/shared/resolver.js";

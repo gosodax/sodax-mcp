@@ -45,6 +45,12 @@ export function sourceChainFor(catalog: TokenCatalog, chain: ChainInfo, sent = f
   return source;
 }
 
+/** The source a kept record was sent from, by the catalog it was prepared from (`sourceChainFor`, sent). */
+export function keptSourceOf(catalog: TokenCatalog, chainKey: string): Source {
+  const chain = toChain(chainKey);
+  return { ...sourceChainFor(catalog, chain, true), chain };
+}
+
 /**
  * Names the chains a swap can start from, so the agent needn't try each: a quote asks the user to pick
  * one, a swap already sent was sent from one of them. Without the live catalog, the SDK config's.

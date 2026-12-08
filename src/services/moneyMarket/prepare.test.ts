@@ -5,6 +5,7 @@ import { runWithRequestContext } from "../requestContext.js";
 // The SDK's own builds, recorded live: unsigned, as a wallet gets them.
 import builds from "../shared/__fixtures__/non-evm-builds.json" with { type: "json" };
 import { MemoryRecordBackend } from "../shared/recordStore.js";
+import { SIGN_WINDOW_MS } from "../shared/recordStore.js";
 import { toChain } from "../shared/resolver.js";
 import { HUB_RELAY_ID, decodeSendMessage } from "../shared/sourceTx.js";
 import { pinnedSourceOf } from "../shared/sources/index.js";
@@ -45,7 +46,7 @@ import {
 } from "./__fixtures__/reads.js";
 import { positionOf } from "./position.js";
 import { prepareBorrow, prepareRepay, prepareSupply, prepareWithdraw } from "./prepare.js";
-import { MM_KEEP_MS, SIGN_WINDOW_MS, mmRecords } from "./records.js";
+import { MM_KEEP_MS, mmRecords } from "./records.js";
 import { payoutRoom, reserveFor, supplyRoom } from "./reserves.js";
 import type { MmQuote, MmUserSummary } from "./types.js";
 
@@ -506,7 +507,11 @@ describe("a supply or a repay for another position", () => {
     });
     await expect(
       supply({ toChain: "base", toAddress: "0x000000000000000000000000000000000000dEaD" }),
-    ).rejects.toMatchObject({ code: "INVALID_ADDRESS", details: { field: "toAddress" } });
+    ).rejects.toMatchObject({
+      code: "INVALID_ADDRESS",
+      message: "That address burns whatever it receives on Base.",
+      details: { field: "toAddress" },
+    });
     await expect(supply({ toChain: "near", toAddress: OTHER })).rejects.toMatchObject({
       code: "INVALID_ADDRESS",
       message: "Money market actions from an Ethereum-style (0x) NEAR account aren't supported here.",

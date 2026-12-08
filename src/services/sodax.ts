@@ -18,7 +18,6 @@ import {
   isNativeToken,
   isStellarChainKey,
   isSuiChainKey,
-  moneyMarketConfig,
   solverConfig,
   spokeChainConfig,
 } from "@sodax/types";

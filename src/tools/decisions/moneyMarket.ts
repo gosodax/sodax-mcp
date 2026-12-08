@@ -15,15 +15,16 @@ import type { Market, MarketFilter } from "../../services/moneyMarket/reserves.j
 import { holdsPositions } from "../../services/moneyMarket/sources.js";
 import type { MmTrack } from "../../services/moneyMarket/track.js";
 import type { HealthFactors, MmPosition, MmQuote } from "../../services/moneyMarket/types.js";
-import type { ChainInfo } from "../../services/sodaxApi.js";
-import { type ConfirmSummary, type Decision, done, ongoing } from "../nextAction.js";
+import { type ConfirmSummary, type Decision, done } from "../nextAction.js";
 import {
-  SEND_BATCH,
-  SIGN_NON_EVM_TX,
+  HUB_ACCOUNT,
+  approveField,
   approveOf,
   approveText,
+  legOf,
   sendStepsText,
   sendsToOwnAddressElsewhere,
+  walletSend,
 } from "./common.js";
 import { PRODUCT_TOOLS } from "./products.js";
 import { helpDesk, stateDecision } from "./track.js";
@@ -121,8 +122,6 @@ export function positionDecision(
 
 // ── Prepare ─────────────────────────────────────────────────────────────
 
-const ACCOUNT = "their SODAX account on Sonic (the hub wallet SODAX keeps for that address and chain)";
-
 const healthText = ({ before, after }: HealthFactors) =>
   ` The position's health factor goes from ${factorText(before)} to ${factorText(after)}; under 1 it can be liquidated.`;
 
@@ -178,7 +177,7 @@ function showText(quote: MmQuote): string {
   const unchecked = quote.payoutUnchecked
     ? ` SODAX holds the amount for ${receive.chain.name}, but ${receive.chain.name}'s rate limit, which every user's payouts share, can't be read here: if it is used up, the payout waits until it refills.`
     : "";
-  return `Before their wallet opens, tell the user: they ${what}, paid out on ${receive.chain.name} to ${quote.toAddress}${own}; their wallet on ${chain.name} signs a message to ${ACCOUNT}, so no token leaves the wallet and it shows no amount.${health}${unchecked}`;
+  return `Before their wallet opens, tell the user: they ${what}, paid out on ${receive.chain.name} to ${quote.toAddress}${own}; their wallet on ${chain.name} signs a message to ${HUB_ACCOUNT}, so no token leaves the wallet and it shows no amount.${health}${unchecked}`;
 }
 
 /**
@@ -204,38 +203,25 @@ export function prepareDecision(quote: MmQuote): Decision {
     `Send before ${quote.expiresAt}; past it, prepare again${allowance ? " (an approve already mined still counts)" : ""}.`,
     `Right after the ${action} step is broadcast, call ${TRACK} with the actionId and its hash${allowance ? ", not the approve's" : ""}, even past expiresAt: it hands the transaction to the SODAX relay where one carries it.`,
   ].join(" ");
-  const amountOf = (leg: NonNullable<MmQuote["send"]>) => ({
-    amount: leg.amount,
-    symbol: leg.symbol,
-    chain: leg.chain.key,
-  });
   const summary: ConfirmSummary = {
     kind: "moneyMarket",
     action,
     actionId: quote.actionId,
     expiresAt: quote.expiresAt,
-    ...(send && { send: amountOf(send) }),
-    ...(receive && { receive: amountOf(receive) }),
+    ...(send && { send: legOf(send) }),
+    ...(receive && { receive: legOf(receive) }),
     ...(quote.toAddress && { recipient: quote.toAddress }),
     ...(quote.position && { position: { chain: quote.position.chain.key, address: quote.position.address } }),
     ...(quote.healthFactor && { healthFactor: quote.healthFactor }),
     ...(quote.partnerFee && receive && { partnerFee: { amount: quote.partnerFee.amount, symbol: receive.symbol } }),
-    ...(allowance && { approve: { spender: allowance.spender, amount: allowance.amount, symbol: allowance.symbol } }),
+    ...approveField(allowance),
     warnings: [
       ...(lowHealthFactor ? (["low_health_factor"] as const) : []),
       ...(ownAddress ? (["own_address_other_chain"] as const) : []),
       ...(quote.max ? (["max_as_read"] as const) : []),
     ],
   };
-  return ongoing(nextStep, {
-    type: "wallet_send",
-    chain: chain.key,
-    stepsAt: "steps",
-    ...(quote.batch && { batchAt: "batch" as const }),
-    confirm: summary,
-    expiresAt: quote.expiresAt,
-    afterSend: { tool: TRACK, args: { actionId: quote.actionId }, needs: "txHash" },
-  });
+  return walletSend(nextStep, { ...quote, chain: chain.key }, summary, "moneyMarket", quote.actionId);
 }
 
 // ── Track ───────────────────────────────────────────────────────────────

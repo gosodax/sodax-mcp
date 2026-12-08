@@ -10,7 +10,7 @@ import { getBridgeCatalog } from "../services/bridge/catalog.js";
 import { getMoneyMarketCatalog } from "../services/moneyMarket/catalog.js";
 import { getRequestContext } from "../services/requestContext.js";
 import { BALANCE_FRESH_SEC, readBalances } from "../services/shared/balance.js";
-import { ActionError, NOUN, type Product } from "../services/shared/errors.js";
+import { ID_FIELD, NOUN, type Product, TRACK_TOOL } from "../services/shared/errors.js";
 import { cancelIntent } from "../services/shared/intent/cancel.js";
 import { getSwapCatalog } from "../services/shared/intent/catalog.js";
 import { DEFAULT_DEADLINE_MINUTES, DEFAULT_SLIPPAGE_BPS } from "../services/shared/intent/pricing.js";
@@ -23,7 +23,7 @@ import { SWAP } from "../services/swap/flow.js";
 import { quoteSwap } from "../services/swap/quote.js";
 import { toolsetLabel } from "../services/toolsets.js";
 import { TRACK_WAIT_SEC } from "../services/trackWait.js";
-import { registerActionTool } from "./actionTool.js";
+import { HINTS, registerActionTool } from "./actionTool.js";
 import { type TokenPurpose, balanceDecision, resolveDecision, withFeeTip } from "./decisions/common.js";
 import { cancelDecision, quoteDecision, trackDecision } from "./decisions/swap.js";
 
@@ -49,9 +49,14 @@ export const addressArg = () => textArg(128).optional();
 // Any text here, checked by the handler against the source chain's format: a refusal there carries its nextAction, as
 // a schema's can't (a batch id, for one, is asked again rather than failed).
 export const txHashArg = () => textArg(128, 1, { txHash: true });
-/** `trackTool`: the product's own, where a tx hash passed here belongs; the swap's when left out. */
-export const quoteIdArg = (trackTool?: string) =>
-  screened(z.string().trim().toLowerCase().uuid(), { notHex64: "a quoteId", trackTool });
+/** The id `product`'s prepare returned (`ID_FIELD`): a tx hash passed for it is pointed at that product's track tool. */
+export const idArg = (product: Product) =>
+  screened(z.string().trim().toLowerCase().uuid(), {
+    notHex64: `${/^[aeiou]/.test(ID_FIELD[product]) ? "an" : "a"} ${ID_FIELD[product]}`,
+    trackTool: TRACK_TOOL[product],
+  });
+/** Which hash a track takes when the wallet sent a batch. */
+export const BATCH_TX_HASH = "From a batch, the transaction hash wallet_getCallsStatus reports, not the batch id.";
 /** An amount in token units: `what` it is, then how to spell it. */
 export const amountArg = (what: string) =>
   z.union([textArg(96, 1), z.number()]).describe(`${what}, as a plain decimal string: "0.5", not "1,000" or "1e6".`);
@@ -83,11 +88,12 @@ const pairArgs = () => ({
 // What track and cancel take to find the swap: its transaction and its quote, which only the API key that made it can use.
 const swapArgs = {
   txHash: txHashArg().describe(
-    "Hash of the swap step's transaction on the source chain, as the wallet shows it (EVM: 0x and 64 hex characters), not the approve's. From a batch, the transaction hash wallet_getCallsStatus reports, not the batch id.",
+    `Hash of the swap step's transaction on the source chain, as the wallet shows it (EVM: 0x and 64 hex characters), not the approve's. ${BATCH_TX_HASH}`,
   ),
-  quoteId: quoteIdArg().describe("The quoteId from sodax_swap_prepare: the swap is followed with what that call kept."),
+  quoteId: idArg("swap").describe(
+    "The quoteId from sodax_swap_prepare: the swap is followed with what that call kept.",
+  ),
 };
-const swapActionHints = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 
 export function registerSwapTools(server: McpServer): void {
   registerActionTool(
@@ -95,7 +101,7 @@ export function registerSwapTools(server: McpServer): void {
     "sodax_swap_price",
     "Price a cross-chain swap: what the user would receive and both sides' USD value. It builds and holds nothing, so use it to show or watch a price; call sodax_swap_prepare only once the user is ready to sign. Only some chains can start a swap: a price from another returns UNSUPPORTED_SOURCE naming the ones that can.",
     pairArgs(),
-    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    HINTS.read,
     async args => {
       const { partnerFee } = getRequestContext();
       const quote = await quoteSwap({ ...args, amount: amountText(args.amount), mode: "price" }, partnerFee);
@@ -120,7 +126,7 @@ export function registerSwapTools(server: McpServer): void {
         "Minutes the user has to send the swap before the quote expires (expiresAt): past it, a swap no solver filled is refunded.",
       ),
     },
-    { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    HINTS.prepare,
     async args => {
       const quote = await quoteSwap(
         { ...args, amount: amountText(args.amount), mode: "prepare" },
@@ -141,7 +147,7 @@ export function registerSwapTools(server: McpServer): void {
     "sodax_swap_submit_and_track",
     `Submit and track a swap once the user's wallet has sent its swap transaction. Call it right after sending, since its first call is what hands the swap to the SODAX swap service; then follow each result's nextAction until terminal is true (a call to make again waits up to ${TRACK_WAIT_SEC} seconds for the swap to move on), or its nextStep. It reports that service's own status of the swap, and a repeat does no harm. This server never signs or moves funds.`,
     swapArgs,
-    swapActionHints,
+    HINTS.follow,
     async args => {
       const result = await trackIntentWaiting(SWAP, args);
       return { ...result, ...trackDecision(result) };
@@ -160,7 +166,7 @@ export function registerSwapTools(server: McpServer): void {
           "Hash of the cancel transaction as the wallet shows it, once the user's wallet has sent the cancel step.",
         ),
     },
-    swapActionHints,
+    HINTS.follow,
     async args => {
       const result = await cancelIntent(SWAP, args);
       return { ...result, ...cancelDecision(result) };
@@ -250,7 +256,7 @@ export function registerTokenTools(
       query: tokenArg().describe('Token symbol ("USDC"), contract address, or "native" for the chain\'s gas token.'),
       for: purposeArg(purposes, module),
     },
-    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    HINTS.read,
     // The catalog names its toolset, so a lookup for a bridge fails in a bridge's words.
     async args => {
       const resolution = resolveToken(await catalogFor(args.for), args.chain, args.query);
@@ -273,7 +279,7 @@ export function registerTokenTools(
         .describe('Token symbol ("USDC"), contract address, or "native". Omit for the native balance only.'),
       for: purposeArg(purposes, module),
     },
-    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    HINTS.read,
     async args => {
       const balances = await readBalances(args, await catalogFor(args.for));
       return { ...balances, ...balanceDecision(balances, args.for) };
