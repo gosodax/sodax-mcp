@@ -3,6 +3,7 @@ import {
   EvmSpokeService,
   EvmVaultTokenService,
   LendingPoolService,
+  MoneyMarketDataService,
   UiPoolDataProviderService,
   assetManagerAbi,
   erc20Abi,
@@ -69,24 +70,13 @@ type Client = { multicall: Read; readContract: Read; call: Read };
 const hubClient = () =>
   (spokeClients() as unknown as { hubProvider: { publicClient: Client } }).hubProvider.publicClient;
 
-// What bnUSD's vault reserve has supplied, and holds, of the vault token: read beside the recording.
-const BNUSD_SUPPLIED = 250_000n * 10n ** 18n;
-const BNUSD_HELD = 240_000n * 10n ** 18n;
-// Its debt reserve's configuration: active, borrowing on, and frozen (bits 56, 58, 57), with an LTV in the low bits.
-const BNUSD_DEBT_CONFIG = (1n << 56n) | (1n << 57n) | (1n << 58n) | 7500n;
-
 /** The pool's reads answer from the recording; `reserves` replaces its reserves. */
 function stubPool(reserves: unknown = RECORDED.reserves) {
   return {
-    bnUsd: vi.spyOn(hubClient(), "multicall").mockResolvedValue([BNUSD_SUPPLIED, BNUSD_HELD]),
-    bnUsdDebt: vi
-      .spyOn(LendingPoolService.prototype, "getReserveData")
-      .mockResolvedValue({ configuration: BNUSD_DEBT_CONFIG } as never),
     reserves: vi
       .spyOn(UiPoolDataProviderService.prototype, "getReservesHumanized")
       .mockResolvedValue(reserves as never),
     eModes: vi.spyOn(UiPoolDataProviderService.prototype, "getEModesHumanized").mockResolvedValue(RECORDED.eModes),
-    list: vi.spyOn(LendingPoolService.prototype, "getReservesList").mockResolvedValue(RECORDED.poolList),
   };
 }
 
@@ -144,32 +134,19 @@ describe("mmReserves", () => {
     expect(usdc.totalSupplied).toBeLessThan(usdc.supplyCap as bigint);
   });
 
-  it("gives bnUSD its vault reserve's own supply and holdings, and no borrow cap past what can still be minted", async () => {
+  it("takes bnUSD as the SDK merges its two reserves, with no read of its own", async () => {
     setClock();
-    const { bnUsd: read, bnUsdDebt } = stubPool();
+    const pool = stubPool();
+    const read = vi.spyOn(hubClient(), "multicall");
     const bnUsd = await bySymbol("bnUSD");
     const raw = RECORDED.reserves.reservesData.find((reserve: { symbol: string }) => reserve.symbol === "bnUSD");
+    // The facilitator's room, as the SDK merged it in.
     expect(bnUsd).toMatchObject({
       vault: moneyMarketConfig.bnUSDVault.toLowerCase(),
-      // The facilitator's room, as the SDK merged it in.
       availableLiquidity: BigInt(raw.availableLiquidity),
-      borrowCap: null,
-      totalSupplied: BNUSD_SUPPLIED,
-      withdrawable: BNUSD_HELD,
-      // The debt reserve's, which a borrow and a repay go by: the merged entry carries the vault's.
-      debtState: { active: true, frozen: true, borrowingEnabled: true, paused: false },
     });
-    expect(bnUsdDebt).toHaveBeenCalledWith(moneyMarketConfig.bnUSD);
-    expect(read).toHaveBeenCalledOnce();
-    const [{ contracts }] = read.mock.calls[0] as unknown as [
-      { contracts: { address: string; functionName: string }[] },
-    ];
-    expect(contracts.map(({ address, functionName }) => [address.toLowerCase(), functionName])).toEqual([
-      [raw.aTokenAddress.toLowerCase(), "totalSupply"],
-      [moneyMarketConfig.bnUSDVault.toLowerCase(), "balanceOf"],
-    ]);
-    expect(await bySymbol("sodaUSDC")).not.toHaveProperty("debtState");
-    expect((await bySymbol("sodaUSDC")).withdrawable).toBeUndefined();
+    expect(pool.reserves).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("maps a frozen reserve, and an e-mode category with its own figures", async () => {
@@ -180,37 +157,34 @@ describe("mmReserves", () => {
       frozen: true,
       active: true,
       paused: false,
-      eModes: [],
     });
-    expect(await bySymbol("wstETH")).toMatchObject({
-      frozen: false,
-      eModes: [
-        {
-          categoryId: 1,
-          label: "ETH Staking",
-          ltvBps: 9500,
-          liquidationThresholdBps: 9700,
-          collateral: true,
-          borrowable: false,
-        },
-      ],
-    });
+    const categories = RECORDED.eModes as {
+      id: number;
+      eMode: { label: string; ltv: string; liquidationThreshold: string };
+    }[];
+    const modes = (await mmReserves()).flatMap(({ eModes }) => eModes);
+    expect(modes.length).toBeGreaterThan(0);
+    for (const mode of modes) {
+      const category = categories.find(({ id }) => id === mode.categoryId)?.eMode;
+      expect(mode).toMatchObject({
+        label: category?.label,
+        ltvBps: Number(category?.ltv),
+        liquidationThresholdBps: Number(category?.liquidationThreshold),
+      });
+    }
   });
 
-  it("reads each reserve's e-modes at its id in the pool, not at its place in the SDK's list", async () => {
+  it("takes each reserve's e-modes as the SDK formats them, by its own numbering", async () => {
     setClock();
     stubPool();
-    const eModesOf = async (symbol: string) =>
-      (await bySymbol(symbol)).eModes.map(({ categoryId, collateral, borrowable }) => ({
-        categoryId,
-        collateral,
-        borrowable,
-      }));
-    // "ETH Staking": borrow ETH against the staked ones. The SDK's own numbering gives the borrow to BNB.
-    expect(await eModesOf("sodaETH")).toEqual([{ categoryId: 1, collateral: false, borrowable: true }]);
-    expect(await eModesOf("weETH")).toEqual([{ categoryId: 1, collateral: true, borrowable: false }]);
-    expect(await eModesOf("wstETH")).toEqual([{ categoryId: 1, collateral: true, borrowable: false }]);
-    expect(await eModesOf("BNB")).toEqual([]);
+    const format = vi.spyOn(MoneyMarketDataService.prototype, "formatReservesUSD");
+    const reserves = await mmReserves();
+    const formatted = format.mock.results[0].value as { underlyingAsset: string; eModes: { id: number }[] }[];
+    for (const reserve of reserves) {
+      const given = formatted.find(entry => entry.underlyingAsset === reserve.vault)?.eModes.map(({ id }) => id);
+      expect(reserve.eModes.map(({ categoryId }) => categoryId)).toEqual(given);
+    }
+    expect(reserves.some(({ eModes }) => eModes.length > 0)).toBe(true);
   });
 
   it("gives no cap as null and a reserve that backs nothing as not collateral", async () => {
@@ -263,12 +237,9 @@ describe("mmReserves", () => {
     expect(pool.reserves).toHaveBeenCalledTimes(1);
   });
 
-  it("fails as a bare error when a read fails, or a reserve isn't in the pool's list", async () => {
+  it("fails as a bare error when a read fails", async () => {
     setClock();
     stubPool().eModes.mockRejectedValue(requestFailed());
-    await expect(mmReserves()).rejects.toThrow(new Error(FAILED));
-
-    stubPool().list.mockResolvedValue(RECORDED.poolList.slice(0, 5));
     await expect(mmReserves()).rejects.toThrow(new Error(FAILED));
   });
 });
@@ -505,6 +476,7 @@ describe("spokeRateLimit", () => {
     const { client } = stubSpoke();
     expect(await spokeRateLimit("sonic", USER)).toBeNull();
     expect(await spokeRateLimit("solana", USER)).toBeNull();
+    expect(await spokeRateLimit("near", USER)).toBeNull();
     expect(await spokeRateLimit("nowhere", USER)).toBeNull();
     expect(client).not.toHaveBeenCalled();
   });
@@ -518,44 +490,6 @@ describe("spokeRateLimit", () => {
     expect(await spokeRateLimit("0x2105.base", USER)).toBeNull();
     expect(unset.getter).toHaveBeenCalledTimes(1);
     expect(unset.tokenRead).not.toHaveBeenCalled();
-  });
-
-  describe("on NEAR", () => {
-    // Past 2^53, as a 24-decimal token's figures are: a float would round them.
-    const BIG = 123_456_789_012_345_678_901_234_567n;
-    const answer = (json: string) =>
-      vi
-        .spyOn(spokeClients().near.rpcProvider, "query")
-        .mockResolvedValue({ result: [...Buffer.from(json)], logs: [] } as never);
-
-    it("reads the chain's rate limit contract, its u128 figures to the last digit", async () => {
-      const query = answer(
-        `{"rate_per_second":2777777,"max_available":${BIG},"available":${BIG - 1n},"last_updated":1796693897}`,
-      );
-      expect(await spokeRateLimit("near", "usdc.near")).toEqual({
-        available: BIG - 1n,
-        max: BIG,
-        ratePerSecond: 2_777_777n,
-      });
-      expect(query).toHaveBeenCalledWith(
-        expect.objectContaining({
-          request_type: "call_function",
-          account_id: spokeChainConfig.near.addresses.rateLimit,
-          method_name: "get_rate_limit",
-          args_base64: Buffer.from('{"token":"usdc.near"}').toString("base64"),
-        }),
-      );
-    });
-
-    it("is null for a token with no limit set, not a bucket that lets nothing out", async () => {
-      answer("null");
-      expect(await spokeRateLimit("near", "usdc.near")).toBeNull();
-    });
-
-    it("fails as a bare error on an answer it can't read", async () => {
-      answer('{"available":"7"}');
-      await expect(spokeRateLimit("near", "usdc.near")).rejects.toThrow(new Error(FAILED));
-    });
   });
 
   it("fails as a bare error when a read fails, the getter's included", async () => {

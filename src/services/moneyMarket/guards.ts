@@ -22,7 +22,6 @@ import {
   type PayoutRoom,
   capLeft,
   isBnUsd,
-  liquidityFor,
   payoutRoom,
   reserveRoom,
   shutBy,
@@ -153,7 +152,7 @@ export function checkReserve(reserve: MmReserve, action: MmAction, amount: bigin
       none: `The lending pool's ${symbol} borrow cap is reached: it lends no more now.`,
     });
   }
-  const liquidity = liquidityFor(reserve, action);
+  const liquidity = reserve.availableLiquidity;
   if ((action === "borrow" || action === "withdraw") && asked > liquidity) {
     throw tooLarge(
       "liquidity",

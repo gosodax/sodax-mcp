@@ -87,20 +87,6 @@ describe("the reserve's state", () => {
     expect(() => checkReserve(reserve({ frozen: true }), "repay", usdc(1), SIDE)).not.toThrow();
   });
 
-  it("goes by bnUSD's debt reserve for a borrow and a repay, by its vault reserve for the rest", async () => {
-    const open = { active: true, paused: false, frozen: false, borrowingEnabled: true };
-    const frozenDebt = reserve({ debtState: { ...open, frozen: true } });
-    const borrow = await refusalOf(() => checkReserve(frozenDebt, "borrow", usdc(1), SIDE));
-    expect(borrow).toMatchObject({ code: "RESTRICTED_TOKEN", details: { reason: "frozen" } });
-    expect(() => checkReserve(frozenDebt, "supply", usdc(1), SIDE)).not.toThrow();
-    const pausedDebt = reserve({ debtState: { ...open, paused: true } });
-    const repay = await refusalOf(() => checkReserve(pausedDebt, "repay", usdc(1), SIDE));
-    expect(repay).toMatchObject({ details: { reason: "paused" } });
-    expect(() => checkReserve(pausedDebt, "withdraw", usdc(1), SIDE)).not.toThrow();
-    // The vault reserve's own state no longer shuts a borrow its debt reserve takes.
-    expect(() => checkReserve(reserve({ frozen: true, debtState: open }), "borrow", usdc(1), SIDE)).not.toThrow();
-  });
-
   it("refuses a supply over the cap with the room left, in the chain token's units", async () => {
     // No interest: the room offered is the room now.
     const capped = reserve({ supplyCap: units(300_100), totalSupplied: units(300_000), supplyApyPercent: 0 });
@@ -424,12 +410,6 @@ describe("the most a withdraw or a borrow can be", () => {
     expect(mostOut(summary(), capped, "borrow")).toBe(units(20));
     // With interest, what the total earns until a late build runs is left out.
     expect(mostOut(summary(), { ...capped, borrowApyPercent: 6.5 }, "borrow")).toBeLessThan(units(20));
-  });
-
-  it("draws a bnUSD withdraw on what its reserve holds, and a borrow on what can still be minted", () => {
-    const bnUsd = reserve({ availableLiquidity: units(30), withdrawable: units(70) });
-    expect(mostOut(summary(), bnUsd, "withdraw")).toBe(units(70));
-    expect(mostOut(summary(), bnUsd, "borrow")).toBe(units(30));
   });
 
   it("is 0 where the reserve's state stops the action, and null where there is no price to work it out", () => {

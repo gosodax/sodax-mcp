@@ -238,7 +238,7 @@ describe("a token or a chain that isn't the money market's", () => {
 
   it("offers the chains a supply starts from for one it doesn't", async () => {
     const { error, decision } = await refused(SUPPLY, () =>
-      prepareSupply({ chain: "sui", token: "USDC", amount: "1", address: ADDRESS }),
+      prepareSupply({ chain: "bitcoin", token: "BTC", amount: "1", address: ADDRESS }),
     );
     expect(error).toMatchObject({ code: "UNSUPPORTED_SOURCE", details: { field: "chain" } });
     expect(offered(decision, SUPPLY)).toContainEqual(["Base", { chain: BASE }]);

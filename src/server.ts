@@ -131,7 +131,7 @@ const LEVERAGE_INSTRUCTIONS = [
 
 const MONEY_MARKET_INSTRUCTIONS = [
   "The SODAX money market lends and borrows on the SODAX hub, from the user's own wallet on an EVM chain (Sonic,",
-  "the hub itself, included), Solana, Sui, Stellar, NEAR or Injective (from Sui a withdraw or a borrow only).",
+  "the hub itself, included), Solana, Sui, Stellar, NEAR or Injective.",
   "`sodax_mm_markets` lists the reserves with each one's supply and borrow rate, its limits, and per chain how much",
   "can be supplied from it and paid out to it now. `sodax_mm_position` reads what an address supplied and borrowed,",
   "with its health factor and the most it can still withdraw and borrow per reserve. A position belongs to a chain",
@@ -142,7 +142,7 @@ const MONEY_MARKET_INSTRUCTIONS = [
   "`sodax_mm_borrow_prepare` or `sodax_mm_repay_prepare`: each returns the steps to sign and an actionId. A supply or",
   "a repay is a deposit, after an approve if an EVM chain needs one. A withdraw or a borrow is a message that moves no",
   "token from the wallet, and pays out to that chain or to another (toChain), which needs toAddress unless both are",
-  "EVM chains. Only an EVM chain's or NEAR's rate limit on payouts can be read: to another the result says it wasn't",
+  "EVM chains. Only an EVM chain's rate limit on payouts can be read: to any other chain the result says it wasn't",
   "checked. Under a health factor of 1 a position can be liquidated: a withdraw or a borrow that would leave it",
   "there is refused with the most that passes, and one that leaves it under 1.5 says so in its result, for the user to",
   "agree to before signing.",

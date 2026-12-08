@@ -84,8 +84,7 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
         to: built.intent.creator,
         payload: built.relayData.payload,
       });
-      const to = isRecord(built.tx) ? built.tx.to : undefined;
-      return { steps: [stepOf(family, source, kind, finish(raw), to)] };
+      return { steps: [stepOf(family, source, kind, finish(raw), apiTarget(built.tx))] };
     },
     async cancelStep(source, intent) {
       const { chain } = source;
@@ -106,6 +105,9 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
       stepOf(family, source, kind, finish(raw), expected),
   };
 }
+
+/** What an API's own build calls (its `to`), "" when it names nothing: never the "none to compare" of `undefined`. */
+export const apiTarget = (tx: unknown): string => (isRecord(tx) && typeof tx.to === "string" ? tx.to : "");
 
 /** The SDK's build as the step a wallet signs, refused if it calls another program than it must. */
 function stepOf<K extends StepKind>(

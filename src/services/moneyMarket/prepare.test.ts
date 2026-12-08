@@ -259,7 +259,6 @@ describe("a supply", () => {
 
   it("refuses before any read: a chain nothing starts from, a pasted key, an amount that isn't one", async () => {
     await expect(supply({ chain: "bitcoin", token: "BTC" })).rejects.toMatchObject({ code: "UNSUPPORTED_SOURCE" });
-    await expect(supply({ chain: "sui" })).rejects.toMatchObject({ code: "UNSUPPORTED_SOURCE" });
     await expect(supply({ address: `0x${"a".repeat(64)}` })).rejects.toMatchObject({ code: "SECRET_REJECTED" });
     await expect(supply({ address: "0x1234" })).rejects.toMatchObject({
       code: "INVALID_ADDRESS",
@@ -690,18 +689,6 @@ describe("a withdraw", () => {
     warn.mockRestore();
   });
 
-  it("draws a withdraw of bnUSD on what its vault reserve holds, not on what can still be minted", async () => {
-    vi.mocked(payoutRoom).mockResolvedValue({ held: units(5000), rateLimit: null, available: units(5000) });
-    holds(summary({ rows: [row(), row({ vault: ARB_BNUSD.vault, supplied: units(100) })] }));
-    const minted = { ...BNUSD_RESERVE, availableLiquidity: units(5) };
-    vi.mocked(reserveFor).mockResolvedValue({ ...minted, withdrawable: units(1000) });
-    await expect(withdraw({ token: "bnUSD", amount: "10" })).resolves.toMatchObject({ receive: { amount: "10" } });
-    vi.mocked(reserveFor).mockResolvedValue({ ...minted, withdrawable: units(8) });
-    await expect(withdraw({ token: "bnUSD", amount: "10" })).rejects.toMatchObject({
-      details: { reason: "liquidity", maxAmount: "8" },
-    });
-  });
-
   it('takes "MAX" as "max"', async () => {
     holds(summary({ hubWallet: HUB_WALLET, healthFactor: null, debtUsd: 0, rows: [row()] }));
     await expect(withdraw({ amount: "MAX" })).resolves.toMatchObject({ max: true, receive: { amount: "1000" } });
@@ -834,41 +821,34 @@ describe("from a chain that isn't an EVM one", () => {
     return { chain: chainKey, token: "USDC", amount: "1", address };
   };
 
-  it.each(FAMILIES.filter(family => family !== "SUI"))(
-    "%s: a supply is the SDK's deposit alone, checked by its family, with no approve",
-    async family => {
-      const { chainKey, address, deposit } = NON_EVM[family];
-      vi.mocked(buildDeposit).mockResolvedValue(deposit);
-      const quote = await asKey(() => prepareSupply(from(family)));
-      const token = usdcOn(family);
-      const payload = mmInPayload("supply", {
-        srcChainKey: chainKey,
-        token: token.address,
-        amount: one(family),
-        hubWallet: HUB_WALLET,
-      }) as string;
-      expect(quote).toMatchObject({ action: "supply", chain: { key: chainKey }, address, hubWallet: HUB_WALLET });
-      expect(quote.send).toMatchObject({ chain: { key: chainKey }, address: token.address, amount: "1" });
-      expect(quote.batch).toBeUndefined();
-      expect(nonEvm(quote)).toEqual([{ kind: "supply", chainKey, chainType: family, tx: expect.any(Object) }]);
-      const sent = { srcChainKey: chainKey, srcAddress: address, token: token.address, amount: one(family), payload };
-      expect(buildDeposit).toHaveBeenCalledWith({ ...sent, to: HUB_WALLET });
-      expect(simulateMmDeposit).toHaveBeenCalledWith({ ...sent, hubWallet: HUB_WALLET });
-      expect(tokenAllowance).not.toHaveBeenCalled();
-      expect(buildMmDeposit).not.toHaveBeenCalled();
-      expect(walletBalance).toHaveBeenCalledWith(
-        chainKey,
-        address,
-        expect.objectContaining({ address: token.address }),
-      );
-      expect(await kept(quote)).toMatchObject({
-        action: "supply",
-        srcChainKey: chainKey,
-        srcAddress: address,
-        relayData: { address: HUB_WALLET, payload },
-      });
-    },
-  );
+  it.each(FAMILIES)("%s: a supply is the SDK's deposit alone, checked by its family, with no approve", async family => {
+    const { chainKey, address, deposit } = NON_EVM[family];
+    vi.mocked(buildDeposit).mockResolvedValue(deposit);
+    const quote = await asKey(() => prepareSupply(from(family)));
+    const token = usdcOn(family);
+    const payload = mmInPayload("supply", {
+      srcChainKey: chainKey,
+      token: token.address,
+      amount: one(family),
+      hubWallet: HUB_WALLET,
+    }) as string;
+    expect(quote).toMatchObject({ action: "supply", chain: { key: chainKey }, address, hubWallet: HUB_WALLET });
+    expect(quote.send).toMatchObject({ chain: { key: chainKey }, address: token.address, amount: "1" });
+    expect(quote.batch).toBeUndefined();
+    expect(nonEvm(quote)).toEqual([{ kind: "supply", chainKey, chainType: family, tx: expect.any(Object) }]);
+    const sent = { srcChainKey: chainKey, srcAddress: address, token: token.address, amount: one(family), payload };
+    expect(buildDeposit).toHaveBeenCalledWith({ ...sent, to: HUB_WALLET });
+    expect(simulateMmDeposit).toHaveBeenCalledWith({ ...sent, hubWallet: HUB_WALLET });
+    expect(tokenAllowance).not.toHaveBeenCalled();
+    expect(buildMmDeposit).not.toHaveBeenCalled();
+    expect(walletBalance).toHaveBeenCalledWith(chainKey, address, expect.objectContaining({ address: token.address }));
+    expect(await kept(quote)).toMatchObject({
+      action: "supply",
+      srcChainKey: chainKey,
+      srcAddress: address,
+      relayData: { address: HUB_WALLET, payload },
+    });
+  });
 
   it("a repay is the same deposit, as a repay step", async () => {
     holds(summary({ hubWallet: HUB_WALLET, rows: [row({ borrowed: units(400), borrowedUsd: 400 })] }));
@@ -909,11 +889,16 @@ describe("from a chain that isn't an EVM one", () => {
     });
   });
 
-  it("keeps a supply and a repay from Sui off: its deposit's target can't be checked here", async () => {
-    for (const prepare of [prepareSupply, prepareRepay]) {
-      await expect(asKey(() => prepare(from("SUI")))).rejects.toMatchObject({ code: "UNSUPPORTED_SOURCE" });
-    }
-    expect(buildDeposit).not.toHaveBeenCalled();
+  it("takes the Sui package the SDK reads from the chain, and refuses a deposit that calls anything else", async () => {
+    vi.mocked(buildDeposit).mockResolvedValue(NON_EVM.SUI.deposit);
+    holds(summary({ hubWallet: HUB_WALLET, rows: [row({ borrowed: units(400), borrowedUsd: 400 })] }));
+    const repay = await asKey(() => prepareRepay(from("SUI")));
+    expect(nonEvm(repay)).toEqual([{ kind: "repay", chainKey: "sui", chainType: "SUI", tx: expect.any(Object) }]);
+    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    // A message's build calls the connection alone.
+    vi.mocked(buildDeposit).mockResolvedValue(NON_EVM.SUI.message);
+    await expect(asKey(() => prepareSupply(from("SUI")))).rejects.toMatchObject({ code: "INTERNAL", retryable: false });
+    error.mockRestore();
   });
 
   it.each(FAMILIES)("%s: a withdraw is one message step, paid out there to the wallet itself", async family => {

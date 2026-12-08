@@ -214,7 +214,7 @@ export function registerMoneyMarketTools(server: McpServer): void {
   registerActionTool(
     server,
     "sodax_mm_markets",
-    "List the SODAX money market's reserves: what a supply earns and a borrow costs a year, how much can be borrowed against each (LTV) and its liquidation threshold, the liquidity left, the caps, and whether it is open, frozen or paused. With a chain or a token, each reserve also says per chain how much can still be supplied from it and how much can be paid out to it now: a payout is bounded by what SODAX holds of the token for that chain and by the chain's rate limit, not by the pool's liquidity alone. Only an EVM chain's or NEAR's rate limit can be read: elsewhere the figure is what SODAX holds, marked rateLimitUnchecked. A full list leaves those per-chain figures out.",
+    "List the SODAX money market's reserves: what a supply earns and a borrow costs a year, how much can be borrowed against each (LTV) and its liquidation threshold, the liquidity left, the caps, and whether it is open, frozen or paused. With a chain or a token, each reserve also says per chain how much can still be supplied from it and how much can be paid out to it now: a payout is bounded by what SODAX holds of the token for that chain and by the chain's rate limit, not by the pool's liquidity alone. Only an EVM chain's rate limit can be read: elsewhere the figure is what SODAX holds, marked rateLimitUnchecked. A full list leaves those per-chain figures out.",
     {
       chain: chainArg()
         .optional()

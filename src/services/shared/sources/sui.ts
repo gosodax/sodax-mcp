@@ -26,8 +26,8 @@ export const SUI = nonEvmAdapter({
   family: "SUI",
   txHash: { format: "a base58 digest", spell: base58Hash(32) },
   // What the wallet signs is checked, not the SDK's `to`. The SDK reads the upgraded asset manager package from the
-  // chain, so a swap must call the one the Swaps API's own build names; a message to the hub (a cancel), the packaged
-  // connection.
+  // chain: a deposit must call the one an API's own build names (`expected`), or with none to compare (a money market
+  // deposit) the SDK's; a message to the hub, the packaged connection.
   // The state objects it's given must be the packaged ones too, as Solana's accounts must.
   callsPinned(what, raw, expected) {
     const call = moveCallOf(raw);
@@ -35,8 +35,10 @@ export const SUI = nonEvmAdapter({
     const { assetManager, connection } = spokeChainConfig.sui.addresses;
     const given = (config: string) => call.objects.includes(fullAddress(config.split("::")[2] ?? ""));
     if (what === "message") return call.target === memberOf(connection, "send_message_ua") && given(connection);
-    const transfer = typeof expected === "string" && /::asset_manager::transfer$/.test(expected);
-    return transfer && call.target === target(expected) && given(assetManager) && given(connection);
+    const named = typeof expected === "string" ? target(expected) : call.target;
+    return (
+      /::asset_manager::transfer$/.test(named) && call.target === named && given(assetManager) && given(connection)
+    );
   },
   finish: withSender,
 });

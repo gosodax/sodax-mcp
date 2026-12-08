@@ -22,7 +22,6 @@ import {
   solverConfig,
   spokeChainConfig,
 } from "@sodax/types";
-import { z } from "zod";
 import {
   CHAIN_KEY_PATTERN,
   EVM_ADDRESS_PATTERN,
@@ -34,15 +33,7 @@ import {
   sameHex,
 } from "../constants.js";
 import { errorName, logger, redact } from "./logger.js";
-import type {
-  MmInAction,
-  MmOutAction,
-  MmReserve,
-  MmUserSummary,
-  RateLimit,
-  ReserveState,
-  VaultShare,
-} from "./moneyMarket/types.js";
+import type { MmInAction, MmOutAction, MmReserve, MmUserSummary, RateLimit, VaultShare } from "./moneyMarket/types.js";
 import { TtlCache } from "./ttlCache.js";
 
 type Sdk = typeof import("@sodax/sdk");
@@ -851,66 +842,6 @@ interface ReservesSnapshot {
   reserves: SdkReserves;
   eModes: SdkEModes;
   formatted: SdkFormattedReserve[];
-  /** Unset where the pool lists no bnUSD vault reserve. */
-  bnUsd?: BnUsdVaultReserve;
-}
-
-/**
- * bnUSD's vault reserve as the pool holds it. The SDK merges the bnUSD debt reserve into it and gives the merged entry
- * the facilitator's figures: what can still be minted as its liquidity, the mint cap as its borrow cap (in base units,
- * which the formatter scales again), and that liquidity plus the debt as what is supplied. A supply's cap and a
- * withdraw count against the vault reserve's own: its aToken's supply, and the vault tokens that aToken holds.
- */
-interface BnUsdVaultReserve {
-  supplied: bigint;
-  held: bigint;
-  /** Its debt reserve's, which the merged entry hides. */
-  debtState: ReserveState;
-}
-
-// Aave v3 `ReserveConfiguration` bits, those the SDK checks before a borrow.
-const isSet = (configuration: bigint, bit: bigint) => (configuration & (1n << bit)) !== 0n;
-const stateOf = (configuration: bigint): ReserveState => ({
-  active: isSet(configuration, 56n),
-  frozen: isSet(configuration, 57n),
-  borrowingEnabled: isSet(configuration, 58n),
-  paused: isSet(configuration, 60n),
-});
-
-// `totalSupply()` alone: an aToken's, what is supplied to its reserve with interest to now.
-const TOTAL_SUPPLY_ABI = [
-  {
-    type: "function",
-    name: "totalSupply",
-    stateMutability: "view",
-    inputs: [],
-    outputs: [{ name: "", type: "uint256" }],
-  },
-] as const;
-
-/**
- * The vault reserve behind the SDK's merged bnUSD entry, read through the entry's aToken (the vault side's), and the
- * debt reserve's state.
- */
-async function readBnUsdVaultReserve(aToken: string): Promise<BnUsdVaultReserve> {
-  const token = aToken as `0x${string}`;
-  const { hubProvider, moneyMarket } = sdk().sodax;
-  const [[supplied, held], debt] = await Promise.all([
-    hubProvider.publicClient.multicall({
-      contracts: [
-        { address: token, abi: TOTAL_SUPPLY_ABI, functionName: "totalSupply" },
-        {
-          address: moneyMarketConfig.bnUSDVault as `0x${string}`,
-          abi: BALANCE_OF_ABI,
-          functionName: "balanceOf",
-          args: [token],
-        },
-      ],
-      allowFailure: false,
-    }),
-    moneyMarket.data.getReserveData(moneyMarketConfig.bnUSD as `0x${string}`),
-  ]);
-  return { supplied, held, debtState: stateOf(debt.configuration) };
 }
 
 /**
@@ -940,31 +871,15 @@ const usablePrice = (priceInUsd: string) => {
 };
 
 /**
- * The reserves, the e-mode categories and the pool's own reserve list, in one bounded read on the hub, then the SDK's
- * formatting. The SDK numbers each reserve by its place in its own list, which leaves out the bnUSD debt reserve, and
- * then reads the e-mode bitmaps at that place: one bit off for most reserves. The pool's list gives the real ids.
+ * The reserves and the e-mode categories, in one bounded read on the hub, then the SDK's formatting, taken as it gives
+ * them: its e-mode figures follow its own reserve numbering (gosodax/sodax-sdks#738).
  */
 function readReserves(): Promise<ReservesSnapshot> {
   return bounded({ label: "mm reserves", chainKey: HUB_CHAIN_KEY, timeoutMs: MM_RESERVES_TIMEOUT_MS }, async () => {
     const { data } = sdk().sodax.moneyMarket;
-    const [read, eModes, poolList] = await Promise.all([
-      data.getReservesHumanized(),
-      data.getEModesHumanized(),
-      data.lendingPoolService.getReservesList(),
-    ]);
-    const ids = new Map(poolList.map((asset, id) => [asset.toLowerCase(), id]));
-    const reserves = {
-      ...read,
-      reservesData: read.reservesData.map(reserve => {
-        const id = ids.get(reserve.underlyingAsset.toLowerCase());
-        if (id === undefined) throw new Error("reserve not in the pool's list");
-        return { ...reserve, originalId: id };
-      }),
-    };
+    const [reserves, eModes] = await Promise.all([data.getReservesHumanized(), data.getEModesHumanized()]);
     const formatted = data.formatReservesUSD({ ...data.buildReserveDataWithPrice(reserves), eModes });
-    const merged = formatted.find(reserve => sameHex(reserve.underlyingAsset, moneyMarketConfig.bnUSDVault));
-    const bnUsd = merged && (await readBnUsdVaultReserve(merged.aTokenAddress));
-    return { reserves, eModes, formatted, ...(bnUsd && { bnUsd }) };
+    return { reserves, eModes, formatted };
   });
 }
 
@@ -999,7 +914,7 @@ export function clearReservesSnapshot(): void {
   reservesSnapshot = undefined;
 }
 
-function toMmReserve(reserve: SdkFormattedReserve, eModes: SdkEModes, bnUsd?: BnUsdVaultReserve): MmReserve {
+function toMmReserve(reserve: SdkFormattedReserve, eModes: SdkEModes): MmReserve {
   const { decimals } = reserve;
   // Caps come in whole tokens, "0" for none.
   const cap = (whole: string) => (whole === "0" ? null : toBaseUnits(whole, decimals));
@@ -1014,10 +929,8 @@ function toMmReserve(reserve: SdkFormattedReserve, eModes: SdkEModes, bnUsd?: Bn
     liquidationThresholdBps: toNumber(reserve.reserveLiquidationThreshold),
     availableLiquidity: BigInt(reserve.availableLiquidity),
     supplyCap: cap(reserve.supplyCap),
-    // bnUSD's mint cap is its liquidity's bound already: what can still be minted.
-    borrowCap: bnUsd ? null : cap(reserve.borrowCap),
-    totalSupplied: bnUsd ? bnUsd.supplied : toBaseUnits(reserve.totalLiquidity, decimals),
-    ...(bnUsd && { withdrawable: bnUsd.held, debtState: bnUsd.debtState }),
+    borrowCap: cap(reserve.borrowCap),
+    totalSupplied: toBaseUnits(reserve.totalLiquidity, decimals),
     totalBorrowed: toBaseUnits(reserve.totalDebt, decimals),
     priceUsd: usablePrice(reserve.priceInUSD),
     frozen: reserve.isFrozen,
@@ -1048,15 +961,9 @@ function toMmReserve(reserve: SdkFormattedReserve, eModes: SdkEModes, bnUsd?: Bn
 export function mmReserves(): Promise<MmReserve[]> {
   const held = heldReserves();
   if (!held.mapped) {
-    held.mapped = held.value.then(({ formatted, eModes, bnUsd }) => {
+    held.mapped = held.value.then(({ formatted, eModes }) => {
       try {
-        return formatted.map(reserve =>
-          toMmReserve(
-            reserve,
-            eModes,
-            sameHex(reserve.underlyingAsset, moneyMarketConfig.bnUSDVault) ? bnUsd : undefined,
-          ),
-        );
+        return formatted.map(reserve => toMmReserve(reserve, eModes));
       } catch {
         // A figure the SDK gave in a shape this can't read: as a failed read, never a 0.
         throw new Error("SDK call failed");
@@ -1214,70 +1121,28 @@ function rateLimitContract(chainKey: string, read: () => Promise<`0x${string}`>)
   return rateLimitContracts.shared(chainKey, contractOf, contract => contract !== null);
 }
 
-/** Read from the asset manager's rate limit contract; `null` where it names none. */
-async function evmRateLimit(chainKey: string, token: string): Promise<RateLimit | null> {
-  const assetManager = asEvmAddress(chainConfigs[chainKey]?.addresses?.assetManager);
-  if (evmChainIdFor(chainKey) === undefined || !assetManager) return null;
-  const client = sdk().sodax.spoke.evm.getPublicClient(chainKey as EvmSpokeOnlyChainKey);
-  const contract = await rateLimitContract(chainKey, () =>
-    client.readContract({ address: assetManager as `0x${string}`, abi: RATE_LIMIT_ABI, functionName: "rateLimit" }),
-  );
-  if (!contract) return null;
-  const read = { address: contract, abi: RATE_LIMIT_ABI, args: [token as `0x${string}`] } as const;
-  // Two plain reads: not every spoke has the multicall contract a batched read needs.
-  const [available, config] = await Promise.all([
-    client.readContract({ ...read, functionName: "getAvailable" }),
-    client.readContract({ ...read, functionName: "tokenConfigs" }),
-  ]);
-  return { available, max: config[3], ratePerSecond: config[0] };
-}
-
-const NEAR_CALL_RESULT = z.object({ result: z.array(z.number().int().min(0).max(255)) });
-const NEAR_RATE_LIMIT = z
-  .object({ available: z.bigint(), max_available: z.bigint(), rate_per_second: z.bigint() })
-  .nullable();
-
 /**
- * Read from the chain's rate limit contract; `null` where the token has none set. Its figures are u128s as JSON
- * numbers: read from their digits, never through a float (the SDK's `getRateLimit` does).
- */
-async function nearRateLimit(chainKey: string, token: string): Promise<RateLimit | null> {
-  const contract = chainConfigs[chainKey]?.addresses?.rateLimit;
-  if (typeof contract !== "string" || !contract) return null;
-  const response = await spokeClients().near.rpcProvider.query({
-    request_type: "call_function",
-    finality: "final",
-    account_id: contract,
-    method_name: "get_rate_limit",
-    args_base64: Buffer.from(JSON.stringify({ token })).toString("base64"),
-  });
-  const { result } = NEAR_CALL_RESULT.parse(response);
-  const integers = (_key: string, value: unknown, context?: { source?: string }) =>
-    typeof value === "number" && context?.source ? BigInt(context.source) : value;
-  const limit = NEAR_RATE_LIMIT.parse(JSON.parse(Buffer.from(result).toString(), integers));
-  return limit && { available: limit.available, max: limit.max_available, ratePerSecond: limit.rate_per_second };
-}
-
-const RATE_LIMIT_READS: Record<string, (chainKey: string, token: string) => Promise<RateLimit | null>> = {
-  EVM: evmRateLimit,
-  NEAR: nearRateLimit,
-};
-
-const rateLimitRead = (chainKey: string) =>
-  isHubChain(chainKey) ? undefined : RATE_LIMIT_READS[chainConfigs[chainKey]?.chain?.type ?? ""];
-
-/** Whether a spoke's rate limit is read here: an EVM one's or NEAR's. */
-export const readsRateLimit = (chainKey: string): boolean => rateLimitRead(chainKey) !== undefined;
-
-/**
- * A spoke's rate limit on a token, read on that chain: what can leave it now, the bucket's size and its refill.
- * `null` where there is none to read: the hub, a family whose limit isn't read here, a spoke that sets none. Fails as
- * a bare error.
+ * An EVM spoke's rate limit on a token, read on that chain: what can leave its asset manager now, the bucket's size
+ * and its refill. `null` where there is none to read: the chain isn't an EVM spoke, or its asset manager names no
+ * rate limit contract. Fails as a bare error.
  */
 export async function spokeRateLimit(chainKey: string, token: string): Promise<RateLimit | null> {
-  const read = rateLimitRead(chainKey);
-  if (!read) return null;
-  return bounded({ label: "rate limit", chainKey, timeoutMs: RPC_CALL_TIMEOUT_MS }, () => read(chainKey, token));
+  const assetManager = asEvmAddress(chainConfigs[chainKey]?.addresses?.assetManager);
+  if (isHubChain(chainKey) || evmChainIdFor(chainKey) === undefined || !assetManager) return null;
+  return bounded({ label: "rate limit", chainKey, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+    const client = sdk().sodax.spoke.evm.getPublicClient(chainKey as EvmSpokeOnlyChainKey);
+    const contract = await rateLimitContract(chainKey, () =>
+      client.readContract({ address: assetManager as `0x${string}`, abi: RATE_LIMIT_ABI, functionName: "rateLimit" }),
+    );
+    if (!contract) return null;
+    const read = { address: contract, abi: RATE_LIMIT_ABI, args: [token as `0x${string}`] } as const;
+    // Two plain reads: not every spoke has the multicall contract a batched read needs.
+    const [available, config] = await Promise.all([
+      client.readContract({ ...read, functionName: "getAvailable" }),
+      client.readContract({ ...read, functionName: "tokenConfigs" }),
+    ]);
+    return { available, max: config[3], ratePerSecond: config[0] };
+  });
 }
 
 /** What `spender` may take of `owner`'s `token` on an EVM chain, in the token's base units. Fails as a bare error. */

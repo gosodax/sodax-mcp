@@ -58,7 +58,7 @@ import {
 import { addressChains, positionOf } from "./position.js";
 import { MM_KEEP_MS, SIGN_WINDOW_MS, mmRecords } from "./records.js";
 import { payoutRoom, reserveFor, tokensOf, vaultOf } from "./reserves.js";
-import { mmSourceFor, payoutChains, positionChains } from "./sources.js";
+import { mmChains, mmSourceFor } from "./sources.js";
 import type {
   MmAction,
   MmBorrowInput,
@@ -335,7 +335,7 @@ function positionTarget(
   const catalog = getMoneyMarketCatalog();
   const chain = input.toChain ? resolveChain(catalog, input.toChain, false, "toChain") : from.chain;
   const toType = catalog.chains[chain.key]?.type ?? "";
-  const reachable = positionChains();
+  const reachable = mmChains();
   if (!reachable.some(({ key }) => key === chain.key)) {
     const names = reachable.map(({ name }) => name).join(", ");
     throw new ActionError("UNSUPPORTED_CHAIN", `A position on ${chain.name} can't be supplied to or repaid here yet.`, {
@@ -431,16 +431,17 @@ async function checkNotHubWallet(toAddress: string, signer: string): Promise<voi
 
 /** A payout goes only to a spoke a source is pinned for, where the vault's share can be read: the refusal names those. */
 function checkPayoutChain(action: MmOutAction, { chain, token }: ChainSide, field: string): void {
-  if (payoutChains().includes(chain.key)) return;
+  const chains = mmChains();
+  if (chains.some(({ key }) => key === chain.key)) return;
   // Only where the reserve has a token: one picked elsewhere wouldn't resolve.
   const vault = vaultOf(chain.key, token.address);
-  const payouts = payoutChains().filter(key => !vault || tokensOf(vault, key).length > 0);
-  const names = payouts.map(key => toChain(key).name).join(", ");
+  const payouts = chains.filter(({ key }) => !vault || tokensOf(vault, key).length > 0);
+  const names = payouts.map(({ name }) => name).join(", ");
   throw new ActionError("UNSUPPORTED_CHAIN", `A ${action} can't be paid out to ${chain.name} here yet.`, {
     explain: `${token.symbol} from a ${action} can be paid out to one of ${names}, where the money market lists it.`,
-    details: { field, payoutChains: payouts.map(toChain) },
+    details: { field, payoutChains: payouts },
     // A payout chain is always `toChain`: `chain` is where the position is, which a pick must not change.
-    recovery: pickOr("toChain", chainOptions(payouts.map(toChain), "toChain")),
+    recovery: pickOr("toChain", chainOptions(payouts, "toChain")),
   });
 }
 

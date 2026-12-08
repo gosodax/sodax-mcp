@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toChain } from "../shared/resolver.js";
 import { mmReserves, spokeRateLimit, vaultShares } from "../sodax.js";
 import {
   ARBITRUM,
@@ -32,7 +33,7 @@ await actual.initSodax();
 const paysOut = vi.hoisted(() => ({ chains: [] as string[] }));
 vi.mock("./sources.js", async importOriginal => ({
   ...(await importOriginal<typeof import("./sources.js")>()),
-  payoutChains: () => paysOut.chains,
+  mmChains: () => paysOut.chains.map(toChain),
 }));
 
 const limit = (available: number, max = 30_000) => ({
@@ -162,10 +163,9 @@ describe("a listing narrowed by chain or token", () => {
     expect(spokeRateLimit).toHaveBeenCalledWith(BASE, BASE_USDC.address);
   });
 
-  it("shows no supply room on a chain no supply starts from here, as a supply from there is refused", async () => {
+  it("shows no figures on a chain no action reaches here, as an action from or to there is refused", async () => {
     const [{ chains }] = await listMarkets({ token: "USDC" });
-    // Sui takes a withdraw or a borrow, not a supply, though the vault takes its USDC.
-    expect(chains.find(({ chain }) => chain.key === "sui")?.supply).toBeNull();
+    expect(chains.find(({ chain }) => chain.key === "sui")).toMatchObject({ supply: null, payout: null });
     expect(chains.find(({ chain }) => chain.key === ARBITRUM)?.supply).toMatchObject({ supported: true });
   });
 
@@ -187,11 +187,9 @@ describe("a listing narrowed by chain or token", () => {
     expect(again.find(({ chain }) => chain.key === BASE)?.supply).toEqual({ supported: false, room: 0n });
   });
 
-  it("reads a rate limit only on a chain that pays out", async () => {
+  it("reads a rate limit only on a chain an action reaches", async () => {
     const [{ chains }] = await listMarkets({ token: "USDC" });
-    const solana = chains.find(({ chain }) => chain.key === SOLANA);
-    expect(solana?.supply).toEqual({ supported: true, room: units(1000, 6) });
-    expect(solana?.payout).toBeNull();
+    expect(chains.find(({ chain }) => chain.key === SOLANA)).toMatchObject({ supply: null, payout: null });
     expect(
       vi
         .mocked(spokeRateLimit)

@@ -16,6 +16,7 @@ import { clearMarketsCache } from "../services/moneyMarket/reserves.js";
 import { type MmTrack, trackMoneyMarketWaiting } from "../services/moneyMarket/track.js";
 import { ActionError } from "../services/shared/errors.js";
 import { ask, pickOr } from "../services/shared/recovery.js";
+import { toChain } from "../services/shared/resolver.js";
 import { parseUnits } from "../services/shared/units.js";
 import { mmReserves, mmUserSummary, spokeRateLimit, userHubWallet, vaultShares } from "../services/sodax.js";
 import { MM_LOW, MM_READY, ACTION_ID as PREPARED_ID } from "./__fixtures__/moneyMarketResults.js";
@@ -39,7 +40,7 @@ vi.mock("../services/moneyMarket/prepare.js", () => ({
 }));
 vi.mock("../services/moneyMarket/sources.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../services/moneyMarket/sources.js")>()),
-  payoutChains: () => paysOut.chains,
+  mmChains: () => paysOut.chains.map(toChain),
 }));
 
 type ToolResult = Record<string, unknown> & { nextStep: string };
@@ -212,10 +213,10 @@ describe("sodax_mm_markets", () => {
     expect(spokeRateLimit).toHaveBeenCalledTimes(1);
   });
 
-  it("shows a chain nothing is paid out to with a null payout", async () => {
+  it("shows a chain no action reaches here with null figures", async () => {
     const out = await call("sodax_mm_markets", { token: "USDC" });
     const solana = out.reserves[0].chains?.find(({ chain }) => chain.key === "solana");
-    expect(solana).toMatchObject({ supply: { supported: true, room: "1000" }, payout: null });
+    expect(solana).toMatchObject({ supply: null, payout: null });
   });
 
   it("marks a payout to a chain off EVM as held but unchecked against its rate limit", async () => {

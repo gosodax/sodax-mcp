@@ -15,7 +15,7 @@ import type { ChainInfo } from "../sodaxApi.js";
 import { TtlCache } from "../ttlCache.js";
 import { getMoneyMarketCatalog } from "./catalog.js";
 import { MM_LATEST_SEND_MS } from "./records.js";
-import { payoutChains, rateLimitReadable, supplyChains } from "./sources.js";
+import { mmChains, rateLimitReadable } from "./sources.js";
 import type { MmAction, MmReserve, RateLimit, VaultShare } from "./types.js";
 
 /** Which reserves a listing keeps. `action`: only those open for it now. */
@@ -109,10 +109,7 @@ function listedTokens(): Listed[] {
   return listed;
 }
 
-/**
- * bnUSD's reserve, by its vault: borrowed from and repaid to its debt reserve, which the SDK merges into it. Its
- * liquidity is what can still be minted (`MmReserve.withdrawable` is what a withdraw draws on).
- */
+/** bnUSD's reserve, by its vault: the SDK merges its debt reserve into it, so its liquidity is what can be minted. */
 export const isBnUsd = (vault: string): boolean => sameHex(vault, moneyMarketConfig.bnUSDVault);
 
 /** A reserve's tokens, on one chain or on all. */
@@ -182,10 +179,6 @@ function payoutOf(shares: VaultShare[], token: CatalogToken, rateLimit: RateLimi
   };
 }
 
-/** What a withdraw or a borrow of the reserve draws on, in its vault token base units. */
-export const liquidityFor = (reserve: MmReserve, action: MmAction) =>
-  action === "withdraw" ? (reserve.withdrawable ?? reserve.availableLiquidity) : reserve.availableLiquidity;
-
 const YEAR_MS = 365 * 24 * 3600 * 1000;
 
 /**
@@ -206,18 +199,16 @@ export function capLeft(reserve: MmReserve, action: "supply" | "borrow", aheadMs
 }
 
 /**
- * What in the reserve's state shuts `action`, if anything. A frozen reserve still takes a withdraw or a repay. bnUSD is
- * borrowed from and repaid to its debt reserve, so those two go by that reserve's state.
+ * What in the reserve's state shuts `action`, if anything. A frozen reserve still takes a withdraw or a repay.
  */
 export function shutBy(
   reserve: MmReserve,
   action: MmAction,
 ): "inactive" | "paused" | "frozen" | "borrowing_off" | undefined {
-  const state = ((action === "borrow" || action === "repay") && reserve.debtState) || reserve;
-  if (!state.active) return "inactive";
-  if (state.paused) return "paused";
-  if ((action === "supply" || action === "borrow") && state.frozen) return "frozen";
-  if (action === "borrow" && !state.borrowingEnabled) return "borrowing_off";
+  if (!reserve.active) return "inactive";
+  if (reserve.paused) return "paused";
+  if ((action === "supply" || action === "borrow") && reserve.frozen) return "frozen";
+  if (action === "borrow" && !reserve.borrowingEnabled) return "borrowing_off";
   return undefined;
 }
 
@@ -229,7 +220,7 @@ export function shutBy(
 export function reserveRoom(reserve: MmReserve, action: MmAction): bigint | null {
   if (shutBy(reserve, action)) return 0n;
   if (action === "supply") return capLeft(reserve, action, MM_LATEST_SEND_MS);
-  if (action === "withdraw") return liquidityFor(reserve, action);
+  if (action === "withdraw") return reserve.availableLiquidity;
   if (action === "repay") return null;
   const cap = capLeft(reserve, action, MM_LATEST_SEND_MS);
   return cap !== null && cap < reserve.availableLiquidity ? cap : reserve.availableLiquidity;
@@ -261,19 +252,12 @@ function shown(reserve: MmReserve, { token }: MarketFilter, chain?: ChainInfo): 
  * A chain row with its figures: what a supply from the chain can still be (the smaller of its room in the vault and
  * the reserve's cap), and what can be paid out to it, under its rate limit where it pays out.
  */
-async function withRooms(
-  token: CatalogToken,
-  reserve: MmReserve,
-  { supplies, payouts }: { supplies: Set<string>; payouts: Set<string> },
-): Promise<MarketChain> {
-  const pays = payouts.has(token.chainKey);
+async function withRooms(token: CatalogToken, reserve: MmReserve, chains: Set<string>): Promise<MarketChain> {
+  const acts = chains.has(token.chainKey);
   // Started with the shares' read; `undefined` once it failed: one chain's RPC down doesn't fail the listing.
-  const limit = pays ? listedLimit(token).catch(() => undefined) : undefined;
+  const limit = acts ? listedLimit(token).catch(() => undefined) : undefined;
   const shares = await sharesOf(reserve.vault);
-  const row = {
-    ...rowOf(token),
-    supply: supplies.has(token.chainKey) ? within(supplyOf(shares, token), reserve, token) : null,
-  };
+  const row = { ...rowOf(token), supply: acts ? within(supplyOf(shares, token), reserve, token) : null };
   if (!limit) return { ...row, payout: null };
   const rateLimit = await limit;
   // An unread rate limit isn't shown as nothing to pay out.
@@ -301,7 +285,7 @@ export async function listMarkets(filter: MarketFilter = {}): Promise<Market[]> 
     return [{ reserve, readOnly, tokens }];
   });
   if (!narrowed) return kept.map(({ tokens, ...market }) => ({ ...market, chains: tokens.map(rowOf) }));
-  const chains = { supplies: new Set(supplyChains()), payouts: new Set(payoutChains()) };
+  const chains = new Set(mmChains().map(({ key }) => key));
   return Promise.all(
     kept.map(async ({ tokens, ...market }) => ({
       ...market,

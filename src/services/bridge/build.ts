@@ -11,7 +11,7 @@
 
 import { createHash } from "node:crypto";
 import { HUB_CHAIN_KEY } from "@sodax/types";
-import { isRecord, sameHex as same } from "../../constants.js";
+import { sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import { ActionError } from "../shared/errors.js";
 import { type EvmTx, asEvmTx } from "../shared/evmTx.js";
@@ -26,6 +26,7 @@ import {
   chainIdOf,
   toStepTx,
 } from "../shared/sources/evm.js";
+import { apiTarget } from "../shared/sources/nonEvm.js";
 import { TRUSTLINE_QUESTION } from "../shared/sources/stellar.js";
 import type { Batch, EvmStep, NonEvmStep, Source } from "../shared/sources/types.js";
 import type { CatalogToken } from "../shared/tokens.js";
@@ -118,8 +119,7 @@ export async function buildNonEvmBridge(
   const relayMismatch = findMismatch(relayChecks(built, rebuilt));
   if (relayMismatch) throw bridgeMismatch(request, relayMismatch, built.tx);
   if (!approved) throw notApproved(source, symbol);
-  const expected = isRecord(built.tx) ? built.tx.to : undefined;
-  return { steps: [adapter.depositStep(source, rebuilt.tx, expected)], relayData: built.relayData };
+  return { steps: [adapter.depositStep(source, rebuilt.tx, apiTarget(built.tx))], relayData: built.relayData };
 }
 
 /** An allowance short of the amount: only Stellar has one from a non-EVM spoke, its trustline's room. */

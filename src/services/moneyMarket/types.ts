@@ -56,11 +56,9 @@ export interface MmReserve {
   liquidationThresholdBps: number;
   /**
    * What the pool can lend or pay out now, in vault token base units. A payout is bounded further by its chain. For
-   * bnUSD, what can still be minted: a borrow's bound, and `withdrawable` a withdraw's.
+   * bnUSD, what can still be minted, as the SDK merges its reserves (gosodax/sodax-sdks#739).
    */
   availableLiquidity: bigint;
-  /** bnUSD only: the vault tokens its reserve holds, which a withdraw draws on. */
-  withdrawable?: bigint;
   /** The most the pool takes in all, in vault token base units. `null`: no cap. */
   supplyCap: bigint | null;
   /** The most the pool lends in all, in vault token base units. `null`: no cap. */
@@ -78,19 +76,11 @@ export interface MmReserve {
   /** False for a reserve the pool retired: nothing works. */
   active: boolean;
   borrowingEnabled: boolean;
-  /**
-   * bnUSD only: the state of its debt reserve, which a borrow mints from and a repay pays. The SDK merges that reserve
-   * into this one and keeps only its `borrowingEnabled`.
-   */
-  debtState?: ReserveState;
   /** Whether supplying it backs a borrow: the pool allows it and its LTV is above 0. */
   collateral: boolean;
   /** The e-mode categories it is in, with each one's own figures. Empty for most reserves. */
   eModes: MmReserveEMode[];
 }
-
-/** What in a reserve's state lets an action through. */
-export type ReserveState = Pick<MmReserve, "active" | "paused" | "frozen" | "borrowingEnabled">;
 
 /** One reserve a wallet supplied to or borrowed from. */
 export interface MmUserRow {
@@ -164,7 +154,7 @@ export interface VaultShare {
 }
 
 /**
- * A spoke's rate limit on one token: a token bucket every user shares, read on that chain. A payout above
+ * An EVM spoke's rate limit on one token: a token bucket every user shares, read on that chain. A payout above
  * `available` waits for the refill; another user's payout can use it between a prepare and the last hop.
  */
 export interface RateLimit {
