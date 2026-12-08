@@ -23,13 +23,39 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("getSolvedPacket", () => {
+  const DST = "0x2105.base";
+  const bodies = () =>
+    fetchSpy.mock.calls.map(([, init]) => (typeof init?.body === "string" ? JSON.parse(init.body) : undefined));
+
   it("asks for the fill's packet under the hub's chain key, with a wait shorter than its own timeout", async () => {
     answer({ status: "executed", dstChainId: 30, dstTxHash: "0xdd", srcTxHash: FILL });
-    expect(await getSolvedPacket(FILL)).toEqual({ status: "executed", dstChainId: 30, dstTxHash: "0xdd" });
+    expect(await getSolvedPacket(FILL, DST)).toEqual({ status: "executed", dstChainId: 30, dstTxHash: "0xdd" });
     expect(sent()).toEqual({
       url: `${SODAX_SWAPS_BASE_URL}/intents/packet`,
       body: { chainId: "sonic", fillTxHash: FILL, timeout: 8000 },
     });
+  });
+
+  it("asks again under the destination's chain key when the service refuses the hub's", async () => {
+    answer({ message: "sonic is the hub", statusCode: 400 }, 400);
+    answer({ status: "executed", dstChainId: 30, dstTxHash: "0xdd", srcTxHash: FILL });
+    expect(await getSolvedPacket(FILL, DST)).toEqual({ status: "executed", dstChainId: 30, dstTxHash: "0xdd" });
+    expect(bodies()).toEqual([
+      { chainId: "sonic", fillTxHash: FILL, timeout: 8000 },
+      { chainId: DST, fillTxHash: FILL, timeout: 8000 },
+    ]);
+  });
+
+  it("refuses when the destination's chain key is refused too: one fill paid that chain out twice", async () => {
+    answer({ message: "sonic is the hub", statusCode: 400 }, 400);
+    answer({ message: "more than one payout", statusCode: 422 }, 422);
+    await expect(getSolvedPacket(FILL, DST)).rejects.toMatchObject({ code: "SWAP_REJECTED" });
+  });
+
+  it("doesn't ask under the destination's key after a wait that ran out", async () => {
+    answer({ message: "RELAY_TIMEOUT" }, 504);
+    await expect(getSolvedPacket(FILL, DST)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -38,7 +64,7 @@ describe("getSolvedPacket", () => {
     ["a wait that ran out", { message: "RELAY_TIMEOUT" }, 504],
   ])("fails for %s", async (_name, body, status) => {
     answer(body, status);
-    await expect(getSolvedPacket(FILL)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
+    await expect(getSolvedPacket(FILL, DST)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
   });
 });
 

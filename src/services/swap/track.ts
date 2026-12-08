@@ -93,11 +93,14 @@ const SWAP: Followed<SwapRecord, SubmitTxStatus> = {
 async function arrival(record: SwapRecord, state: FollowState, now: number): Promise<FollowState> {
   if (state.status !== "delivered" || state.arrival === "confirmed" || !state.fillTxHash) return state;
   if (executedOnSend(record.dstChainKey)) return state;
-  const packet = await getSolvedPacket(state.fillTxHash).catch(() => undefined);
-  if (packet && String(packet.dstChainId) === intentChainId(record.dstChainKey)) {
+  const packet = await getSolvedPacket(state.fillTxHash, record.dstChainKey).catch((error: unknown) =>
+    // A refusal won't change on asking again: the recipient's balance says whether it arrived.
+    error instanceof ActionError && error.code === "SWAP_REJECTED" ? ("refused" as const) : undefined,
+  );
+  if (packet && packet !== "refused" && String(packet.dstChainId) === intentChainId(record.dstChainKey)) {
     return { ...state, arrival: "confirmed", dstTxHash: packet.dstTxHash };
   }
-  return now < followedUntil(record) ? { ...state, retryAfterSec: RETRY_AFTER_SEC } : state;
+  return packet !== "refused" && now < followedUntil(record) ? { ...state, retryAfterSec: RETRY_AFTER_SEC } : state;
 }
 
 /** The swap service's row for a swap's transaction, once it is shown to be the quote's (`ownRow`). */
