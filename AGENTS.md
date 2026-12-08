@@ -23,16 +23,17 @@ What each does: README, "CI & Local Checks". What runs on commit and in CI: `.hu
 
 - `src/index.ts`: transports (streamable HTTP, legacy SSE, stdio) and a new server per request. HTTP guards and limits: `src/services/httpGuards.ts`.
 - `src/server.ts`: builds an `McpServer` from the connection's toolsets, with each toolset's instructions.
-- `src/connection.ts`, `src/services/profiles.ts`: a request's API key, partner fee and profile; the profile picks the toolsets (builder, swap).
-- `src/tools/`: tool registration and results. Builder tools in `src/tools/sodaxApi.ts`, `src/tools/solverRelay.ts` and `src/tools/docsProxy.ts`; swap tools in `src/tools/swap.ts`.
+- `src/connection.ts`, `src/services/profiles.ts`: a request's API key, partner fee and profile; the profile picks the toolsets (builder, swap, bridge). Over HTTP a key is checked against SODAX's active keys: `src/services/apiKeyVerification.ts`.
+- `src/tools/`: tool registration and results. Builder tools in `src/tools/sodaxApi.ts`, `src/tools/solverRelay.ts` and `src/tools/docsProxy.ts`; swap tools in `src/tools/swap.ts`, bridge tools in `src/tools/bridge.ts`.
 - `src/services/`: upstream clients (`src/services/sodaxApi.ts`, `src/services/solver.ts`, `src/services/relay.ts`, `src/services/http.ts`), the SDK behind narrow functions (`src/services/sodax.ts`), logging, analytics, alerts.
-- `src/services/swap/`: the swap flow; each file's header says what it holds. Start at `src/services/swap/quote.ts` (quote, prepare) or `src/services/swap/track.ts` (submit, track). What differs per chain family is in `src/services/swap/sources/`.
+- `src/services/swap/`: the swap flow; each file's header says what it holds. Start at `src/services/swap/quote.ts` (quote, prepare) or `src/services/swap/track.ts` (submit, track). What differs per chain family is in `src/services/swap/sources/`. Quotes are kept in memory or Redis: `src/services/swap/quoteStore.ts`.
+- `src/services/bridge/`: the bridge flow, `src/services/bridge/prepare.ts` and `src/services/bridge/track.ts`; its builds are kept as quotes are (`src/services/bridge/store.ts`).
 - `src/services/apiDriftCheck.ts`, `src/scripts/`: live checks that the API and docs still match the tools.
 
 ## Patterns
 
 - Static tools register through `registerAppTool` (`src/services/toolRegistry.ts`), which feeds the counts in `/health`, `/api` and the landing page. A toolset's registrars are listed in `src/server.ts`.
-- Swap tools use `registerActionTool` (`src/tools/actionTool.ts`): zod input, a result with a `status` and one `nextStep` sentence, failures returned as `ActionError` codes (`src/services/swap/errors.ts`), never thrown.
+- Swap and bridge tools use `registerActionTool` (`src/tools/actionTool.ts`): zod input, a result with a `status`, one `nextStep` sentence and a machine-readable `nextAction` from the same decision (`src/tools/nextAction.ts`), failures returned as `ActionError` codes (`src/services/swap/errors.ts`), never thrown.
 - SDK calls go through `src/services/sodax.ts`.
 - Comments say why, not what.
 
