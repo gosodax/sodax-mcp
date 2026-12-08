@@ -14,7 +14,6 @@ import type { PartnerFee } from "../partnerFee.js";
 import { chainRead } from "../shared/chain.js";
 import { type Recipient, checkAccountExists, checkRecipient, readRecipient } from "../shared/destination.js";
 import { ActionError } from "../shared/errors.js";
-import type { EvmTx } from "../shared/evmTx.js";
 import { hubWalletOf } from "../shared/intent/prepare.js";
 import { ask, pickOr } from "../shared/recovery.js";
 import { chainOptions, checkAddress, resolveChain, resolveExactly, toChain } from "../shared/resolver.js";
@@ -22,7 +21,7 @@ import { EVM_BURN_ADDRESS, addressesNeeded, checkSenderAddress } from "../shared
 import { approveBatch, approveSpender, approveSteps, approveTxs, chainIdOf, toStepTx } from "../shared/sources/evm.js";
 import { pinnedSourceOf } from "../shared/sources/index.js";
 import { builtDeposit, toNonEvmStep } from "../shared/sources/nonEvm.js";
-import type { Batch, EvmStep, NonEvmStep, Source, Step, StepTx } from "../shared/sources/types.js";
+import type { Batch, EvmStep, NonEvmStep, Source, Step } from "../shared/sources/types.js";
 import type { CatalogToken } from "../shared/tokens.js";
 import { formatUnits, parseUnits } from "../shared/units.js";
 import {
@@ -150,13 +149,12 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
   const payload = mmInPayload(action, { srcChainKey: chain.key, token: token.address, amount, hubWallet: owns });
   if (!payload) throw notBuilt(action, chain);
   const deposit = { srcChainKey: chain.key, srcAddress: address, token: token.address, amount, hubWallet, payload };
-  const hub = source.kind === "hub";
+  const path = hubPathOf(source, action, side);
   // From Sonic the sender's hub wallet pulls the token itself; on a spoke its asset manager takes it.
   const spender = approveSpender(source, source.swapContract, hubWallet);
   const evm = source.adapter.family === "EVM";
   const [ran, allowance] = await Promise.all([
-    // From Sonic the deposit is the hub's own transaction, simulated once built (`depositSteps`).
-    hub || chainRead(HUB, () => simulateMmDeposit(deposit)),
+    path.simulate(() => simulateMmDeposit(deposit)),
     // The native coin goes with the deposit as its value, and only an EVM chain takes a token by allowance: nothing to
     // approve.
     token.isNative || !evm
@@ -165,10 +163,9 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
   ]);
   if (!ran) throw hubRefused(action, side);
   const built = evm
-    ? await depositSteps(action, source, token, deposit, { allowance, spender })
+    ? await depositSteps(action, source, token, deposit, { allowance, spender, to: path.depositTo(spender) })
     : await nonEvmDeposit(action, source, deposit);
-  // From Sonic the wallet's own transaction, once nothing is left to approve: until then its pull fails.
-  if (hub && allowance >= amount) await ranOnHub(action, side, lastTx(built.steps));
+  const onHub = await path.built(built.steps, allowance >= amount);
 
   return ready(
     {
@@ -180,7 +177,7 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
       token: token.address,
       payload,
       reserve,
-      ...(hub && { hubCalldata: lastTx(built.steps).data }),
+      ...onHub,
     },
     {
       chain,
@@ -266,10 +263,9 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
     partnerFee,
   });
   if (!payload) throw notBuilt(action, chain);
-  const hub = source.kind === "hub";
+  const path = hubPathOf(source, action, side);
   const [ran] = await Promise.all([
-    // From Sonic the message is the hub's own transaction, simulated once built.
-    hub || chainRead(HUB, () => simulateMmMessage({ srcChainKey: chain.key, srcAddress: address, hubWallet, payload })),
+    path.simulate(() => simulateMmMessage({ srcChainKey: chain.key, srcAddress: address, hubWallet, payload })),
     probed(source),
   ]);
   if (!ran) throw hubRefused(action, side);
@@ -279,7 +275,7 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
   const step = await checked(action, chain, () =>
     source.adapter.message(source, { kind: action, sender: address, hubWallet, payload }),
   );
-  if (hub) await ranOnHub(action, side, lastTx([step]));
+  const onHub = await path.built([step]);
   return ready(
     {
       action,
@@ -290,7 +286,7 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
       payload,
       reserve,
       dstChainKey: side.chain.key,
-      ...(hub && { hubCalldata: lastTx([step]).data }),
+      ...onHub,
     },
     {
       chain,
@@ -473,21 +469,19 @@ function hubRefused(action: MmAction, { chain, token }: ChainSide): ActionError 
 /**
  * A supply's or a repay's steps: an approve of exactly the amount to `spender` when the allowance is short (after a
  * reset to zero when it isn't zero), then the SDK's deposit, carrying value only for the native coin. On a spoke the
- * spender is the chain's pinned asset manager, which the deposit must call; from Sonic it is the sender's hub wallet,
- * which the wallet router has pull the token (`approveSpender`).
+ * spender is the chain's pinned asset manager, which the deposit must call (`to`); from Sonic it is the sender's hub
+ * wallet, which the wallet router the deposit calls has pull the token (`approveSpender`).
  */
 async function depositSteps(
   kind: MmInAction,
   source: Source,
   token: CatalogToken,
   deposit: MmDepositParams,
-  { allowance, spender }: { allowance: bigint; spender: string },
+  { allowance, spender, to }: { allowance: bigint; spender: string; to: string },
 ): Promise<{ steps: Step[]; batch?: Batch }> {
   const { srcAddress: from, amount } = deposit;
   const tx = await buildMmDeposit(deposit);
-  // From Sonic the deposit goes to the wallet router, which has the spender pull the token; on a spoke to the spender.
-  const target = source.kind === "hub" ? hubWalletRouter() : spender;
-  if (!tx || !same(tx.to, target) || (token.isNative ? tx.value === 0n : tx.value !== 0n)) {
+  if (!tx || !same(tx.to, to) || (token.isNative ? tx.value === 0n : tx.value !== 0n)) {
     throw notBuilt(kind, source.chain);
   }
   const sent = { from, to: tx.to, value: tx.value.toString(), data: tx.data };
@@ -526,19 +520,39 @@ async function nonEvmDeposit(kind: MmInAction, source: Source, deposit: MmDeposi
 }
 
 /**
- * From Sonic: the hub's `eth_call` of the transaction the wallet sends, from its sender (`simulateHubTx`). A no is the
- * refusal a spoke's simulation gives.
+ * What differs from Sonic, the hub itself, chosen once by the source. The SDK simulates a spoke's action from its
+ * payload, beside the reads; from Sonic the built transaction is run with an `eth_call` and its calldata recorded.
  */
-async function ranOnHub(action: MmAction, side: ChainSide, { from, to, value, data }: StepTx | EvmTx) {
-  const ran = await chainRead(HUB, () => simulateHubTx({ from, to, value: BigInt(value), data }));
-  if (!ran) throw hubRefused(action, side);
+interface HubPath {
+  /** Before the build: whether the hub would do it (from Sonic, checked once built). */
+  simulate(sdk: () => Promise<boolean>): Promise<boolean> | true;
+  /** What the deposit must call: the asset manager (the spender) on a spoke, the wallet router from Sonic. */
+  depositTo(spender: string): string;
+  /** After the build: refused if the hub wouldn't run it (from Sonic, once nothing is left to approve). */
+  built(steps: Step[], runnable?: boolean): Promise<{ hubCalldata?: string }>;
 }
 
-/** The EVM transaction of the last step: what the hub runs, from Sonic. */
-function lastTx(steps: Step[]): StepTx {
-  const step = steps.at(-1);
-  if (!step || "chainType" in step) throw new Error("no EVM step to send from the hub");
-  return step.tx;
+const SPOKE_PATH: HubPath = {
+  simulate: sdk => chainRead(HUB, sdk),
+  depositTo: spender => spender,
+  built: async () => ({}),
+};
+
+function hubPathOf(source: Source, action: MmAction, side: ChainSide): HubPath {
+  if (source.kind !== "hub") return SPOKE_PATH;
+  return {
+    simulate: () => true,
+    depositTo: () => hubWalletRouter(),
+    async built(steps, runnable = true) {
+      const last = steps.at(-1);
+      if (!last || "chainType" in last) throw new Error("no EVM step to send from the hub");
+      const { from, to, value, data } = last.tx;
+      if (runnable && !(await chainRead(HUB, () => simulateHubTx({ from, to, value: BigInt(value), data })))) {
+        throw hubRefused(action, side);
+      }
+      return { hubCalldata: data };
+    },
+  };
 }
 
 /** A step its family refuses, as calling another program than it must, is no step to hand out: `notBuilt`. */

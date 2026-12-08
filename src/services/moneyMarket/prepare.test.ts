@@ -182,6 +182,9 @@ describe("a supply", () => {
       payload,
     });
     expect(tokenAllowance).toHaveBeenCalledWith(ARBITRUM, ARB_USDC.address, ADDRESS, ASSET_MANAGER);
+    // The hub runs a spoke's deposit only through the relay: no transaction of the hub's own to run or record.
+    expect(simulateHubTx).not.toHaveBeenCalled();
+    expect(await kept(quote)).not.toHaveProperty("hubCalldata");
   });
 
   it("is the deposit alone when the allowance covers the amount", async () => {
@@ -572,11 +575,14 @@ describe("a withdraw", () => {
       hubWallet: HUB_WALLET,
       payload,
     });
-    expect(await kept(quote)).toMatchObject({
+    const record = await kept(quote);
+    expect(record).toMatchObject({
       action: "withdraw",
       relayData: { address: HUB_WALLET, payload },
       dstChainKey: ARBITRUM,
     });
+    expect(record).not.toHaveProperty("hubCalldata");
+    expect(simulateHubTx).not.toHaveBeenCalled();
     expect(walletBalance).not.toHaveBeenCalled();
   });
 
