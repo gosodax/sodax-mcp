@@ -89,10 +89,16 @@ export function chainConfigOf(catalog: TokenCatalog, chainKey: string): CatalogC
   return config;
 }
 
-/** The sender's address, as the chain spells it, and one its source family can send from. */
-export function checkSenderAddress(address: string, chain: ChainInfo, source: Source, product: Product): string {
-  const sender = checkAddress(address, chain, "fromAddress", product);
-  source.adapter.checkSender?.(sender);
+/** The sender's address, as the chain spells it, and one its source family can send from, given as `field`. */
+export function checkSenderAddress(
+  address: string,
+  chain: ChainInfo,
+  source: Source,
+  product: Product,
+  field = "fromAddress",
+): string {
+  const sender = checkAddress(address, chain, field, product);
+  source.adapter.checkSender?.(sender, product, field);
   return sender;
 }
 

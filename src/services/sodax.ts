@@ -22,6 +22,7 @@ import {
   solverConfig,
   spokeChainConfig,
 } from "@sodax/types";
+import { z } from "zod";
 import {
   CHAIN_KEY_PATTERN,
   EVM_ADDRESS_PATTERN,
@@ -33,7 +34,16 @@ import {
   sameHex,
 } from "../constants.js";
 import { errorName, logger, redact } from "./logger.js";
-import type { MmInAction, MmOutAction, MmReserve, MmUserSummary, RateLimit, VaultShare } from "./moneyMarket/types.js";
+import type {
+  MmInAction,
+  MmOutAction,
+  MmReserve,
+  MmUserSummary,
+  RateLimit,
+  ReserveState,
+  VaultShare,
+} from "./moneyMarket/types.js";
+import { TtlCache } from "./ttlCache.js";
 
 type Sdk = typeof import("@sodax/sdk");
 
@@ -607,31 +617,6 @@ export interface SwapTx {
 }
 
 /**
- * `deposit` on an EVM spoke's asset manager as the SDK builds it, unsigned: `amount` of `token` to the hub wallet `to`,
- * carrying the hub calls `data` (the SDK scales Hedera's value). No read and no simulation. Throws what the SDK throws.
- */
-async function evmSpokeDeposit(params: {
-  srcChainKey: string;
-  srcAddress: string;
-  token: string;
-  to: string;
-  amount: bigint;
-  data: string;
-}): Promise<SwapTx> {
-  const { evm } = sdk().sodax.spoke;
-  const tx = await evm.deposit<true>({
-    srcChainKey: params.srcChainKey as Parameters<typeof evm.deposit>[0]["srcChainKey"],
-    srcAddress: params.srcAddress as `0x${string}`,
-    token: params.token as `0x${string}`,
-    to: params.to as `0x${string}`,
-    amount: params.amount,
-    data: params.data as `0x${string}`,
-    raw: true,
-  });
-  return { to: tx.to, value: BigInt(tx.value), data: tx.data };
-}
-
-/**
  * The swap tx for an intent, rebuilt by the SDK the way it builds its own: from a spoke, `deposit`
  * on the asset manager (gross amount, Hedera's value scaling) carrying the hub calls that create
  * the intent; from the hub, `createIntent` on the intents contract. `undefined` if the SDK can't.
@@ -654,7 +639,17 @@ export async function rebuildSwapTx(params: {
       const native = intent.inputToken.toLowerCase() === spokeChainConfig.sonic.nativeToken.toLowerCase();
       return { to: solverConfig.intentsContract, value: native ? amount : 0n, data: payload };
     }
-    return await evmSpokeDeposit({ srcChainKey, srcAddress, token, to: intent.creator, amount, data: payload });
+    const { evm } = sdk().sodax.spoke;
+    const tx = await evm.deposit<true>({
+      srcChainKey: srcChainKey as Parameters<typeof evm.deposit>[0]["srcChainKey"],
+      srcAddress: srcAddress as `0x${string}`,
+      token: token as `0x${string}`,
+      to: intent.creator as `0x${string}`,
+      amount,
+      data: payload as `0x${string}`,
+      raw: true,
+    });
+    return { to: tx.to, value: BigInt(tx.value), data: tx.data };
   } catch {
     return undefined;
   }
@@ -748,7 +743,7 @@ export function buildMessage(params: {
   });
 }
 
-interface DepositParams {
+export interface DepositParams {
   srcChainKey: string;
   srcAddress: string;
   token: string;
@@ -759,9 +754,17 @@ interface DepositParams {
 
 /**
  * A deposit of `amount` (gross) of `token` to the user's hub wallet `to`, carrying `payload`, as the SDK builds one from
- * any chain (`spoke.deposit`): unsigned and raw. Fails as a bare error.
+ * any chain (`spoke.deposit`): unsigned and raw. A non-EVM one reads the chain (account, blockhash, coins, fees). Fails
+ * as a bare error.
  */
-const sdkDeposit = ({ srcChainKey, srcAddress, token, amount, to, payload }: DepositParams): Promise<unknown> =>
+export const buildDeposit = ({
+  srcChainKey,
+  srcAddress,
+  token,
+  amount,
+  to,
+  payload,
+}: DepositParams): Promise<unknown> =>
   bounded({ label: "deposit build", chainKey: srcChainKey }, async () => {
     // Only the values are cast: a parameter the SDK renames fails the type check, not the deposit.
     const result = await sdk().sodax.spoke.deposit({
@@ -778,12 +781,6 @@ const sdkDeposit = ({ srcChainKey, srcAddress, token, amount, to, payload }: Dep
     if (!result.ok) throw new Error("deposit build failed");
     return result.value;
   });
-
-/**
- * A non-EVM spoke's swap tx, built by the SDK as its own swaps build theirs (`sdkDeposit`). Reads the chain (account,
- * blockhash, coins, fees), so it fails as a bare error.
- */
-export const buildNonEvmDeposit = (params: DepositParams): Promise<unknown> => sdkDeposit(params);
 
 /**
  * The cancel of a swap from a non-EVM spoke, as the SDK builds its own: a `connection` message from the intent's
@@ -867,7 +864,18 @@ interface ReservesSnapshot {
 interface BnUsdVaultReserve {
   supplied: bigint;
   held: bigint;
+  /** Its debt reserve's, which the merged entry hides. */
+  debtState: ReserveState;
 }
+
+// Aave v3 `ReserveConfiguration` bits, those the SDK checks before a borrow.
+const isSet = (configuration: bigint, bit: bigint) => (configuration & (1n << bit)) !== 0n;
+const stateOf = (configuration: bigint): ReserveState => ({
+  active: isSet(configuration, 56n),
+  frozen: isSet(configuration, 57n),
+  borrowingEnabled: isSet(configuration, 58n),
+  paused: isSet(configuration, 60n),
+});
 
 // `totalSupply()` alone: an aToken's, what is supplied to its reserve with interest to now.
 const TOTAL_SUPPLY_ABI = [
@@ -880,22 +888,29 @@ const TOTAL_SUPPLY_ABI = [
   },
 ] as const;
 
-/** The vault reserve behind the SDK's merged bnUSD entry, read through the entry's aToken (the vault side's). */
+/**
+ * The vault reserve behind the SDK's merged bnUSD entry, read through the entry's aToken (the vault side's), and the
+ * debt reserve's state.
+ */
 async function readBnUsdVaultReserve(aToken: string): Promise<BnUsdVaultReserve> {
   const token = aToken as `0x${string}`;
-  const [supplied, held] = await sdk().sodax.hubProvider.publicClient.multicall({
-    contracts: [
-      { address: token, abi: TOTAL_SUPPLY_ABI, functionName: "totalSupply" },
-      {
-        address: moneyMarketConfig.bnUSDVault as `0x${string}`,
-        abi: BALANCE_OF_ABI,
-        functionName: "balanceOf",
-        args: [token],
-      },
-    ],
-    allowFailure: false,
-  });
-  return { supplied, held };
+  const { hubProvider, moneyMarket } = sdk().sodax;
+  const [[supplied, held], debt] = await Promise.all([
+    hubProvider.publicClient.multicall({
+      contracts: [
+        { address: token, abi: TOTAL_SUPPLY_ABI, functionName: "totalSupply" },
+        {
+          address: moneyMarketConfig.bnUSDVault as `0x${string}`,
+          abi: BALANCE_OF_ABI,
+          functionName: "balanceOf",
+          args: [token],
+        },
+      ],
+      allowFailure: false,
+    }),
+    moneyMarket.data.getReserveData(moneyMarketConfig.bnUSD as `0x${string}`),
+  ]);
+  return { supplied, held, debtState: stateOf(debt.configuration) };
 }
 
 /**
@@ -1002,7 +1017,7 @@ function toMmReserve(reserve: SdkFormattedReserve, eModes: SdkEModes, bnUsd?: Bn
     // bnUSD's mint cap is its liquidity's bound already: what can still be minted.
     borrowCap: bnUsd ? null : cap(reserve.borrowCap),
     totalSupplied: bnUsd ? bnUsd.supplied : toBaseUnits(reserve.totalLiquidity, decimals),
-    ...(bnUsd && { withdrawable: bnUsd.held }),
+    ...(bnUsd && { withdrawable: bnUsd.held, debtState: bnUsd.debtState }),
     totalBorrowed: toBaseUnits(reserve.totalDebt, decimals),
     priceUsd: usablePrice(reserve.priceInUSD),
     frozen: reserve.isFrozen,
@@ -1183,53 +1198,86 @@ const RATE_LIMIT_ABI = [
   },
 ] as const;
 
-// Each spoke's rate limit contract, once read: it is set at deployment. Kept as the read itself, so calls that arrive
-// while it runs share it; a failed read isn't kept, and a chain without one (`null`) is asked again.
-const rateLimitContracts = new Map<string, Promise<`0x${string}` | null>>();
+// Each spoke's rate limit contract, once read: it is set at deployment. A chain without one (`null`) is asked again.
+const rateLimitContracts = new TtlCache(Number.POSITIVE_INFINITY);
 
 function rateLimitContract(chainKey: string, read: () => Promise<`0x${string}`>): Promise<`0x${string}` | null> {
-  const held = rateLimitContracts.get(chainKey);
-  if (held) return held;
-  const reading = read().then(
-    contract => (ZERO_ADDRESS_PATTERN.test(contract) ? null : contract),
-    error => {
-      // An asset manager without the getter refuses the call; a failed request is still a failed read.
-      if (isContractRevert(error)) return null;
-      throw error;
-    },
-  );
-  rateLimitContracts.set(chainKey, reading);
-  const forget = () => {
-    if (rateLimitContracts.get(chainKey) === reading) rateLimitContracts.delete(chainKey);
-  };
-  reading.then(contract => {
-    if (contract === null) forget();
-  }, forget);
-  return reading;
+  const contractOf = () =>
+    read().then(
+      contract => (ZERO_ADDRESS_PATTERN.test(contract) ? null : contract),
+      error => {
+        // An asset manager without the getter refuses the call; a failed request is still a failed read.
+        if (isContractRevert(error)) return null;
+        throw error;
+      },
+    );
+  return rateLimitContracts.shared(chainKey, contractOf, contract => contract !== null);
 }
 
+/** Read from the asset manager's rate limit contract; `null` where it names none. */
+async function evmRateLimit(chainKey: string, token: string): Promise<RateLimit | null> {
+  const assetManager = asEvmAddress(chainConfigs[chainKey]?.addresses?.assetManager);
+  if (evmChainIdFor(chainKey) === undefined || !assetManager) return null;
+  const client = sdk().sodax.spoke.evm.getPublicClient(chainKey as EvmSpokeOnlyChainKey);
+  const contract = await rateLimitContract(chainKey, () =>
+    client.readContract({ address: assetManager as `0x${string}`, abi: RATE_LIMIT_ABI, functionName: "rateLimit" }),
+  );
+  if (!contract) return null;
+  const read = { address: contract, abi: RATE_LIMIT_ABI, args: [token as `0x${string}`] } as const;
+  // Two plain reads: not every spoke has the multicall contract a batched read needs.
+  const [available, config] = await Promise.all([
+    client.readContract({ ...read, functionName: "getAvailable" }),
+    client.readContract({ ...read, functionName: "tokenConfigs" }),
+  ]);
+  return { available, max: config[3], ratePerSecond: config[0] };
+}
+
+const NEAR_CALL_RESULT = z.object({ result: z.array(z.number().int().min(0).max(255)) });
+const NEAR_RATE_LIMIT = z
+  .object({ available: z.bigint(), max_available: z.bigint(), rate_per_second: z.bigint() })
+  .nullable();
+
 /**
- * An EVM spoke's rate limit on a token, read on that chain: what can leave its asset manager now, the bucket's size
- * and its refill. `null` where there is none to read: the chain isn't an EVM spoke, or its asset manager names no
- * rate limit contract. Fails as a bare error.
+ * Read from the chain's rate limit contract; `null` where the token has none set. Its figures are u128s as JSON
+ * numbers: read from their digits, never through a float (the SDK's `getRateLimit` does).
+ */
+async function nearRateLimit(chainKey: string, token: string): Promise<RateLimit | null> {
+  const contract = chainConfigs[chainKey]?.addresses?.rateLimit;
+  if (typeof contract !== "string" || !contract) return null;
+  const response = await spokeClients().near.rpcProvider.query({
+    request_type: "call_function",
+    finality: "final",
+    account_id: contract,
+    method_name: "get_rate_limit",
+    args_base64: Buffer.from(JSON.stringify({ token })).toString("base64"),
+  });
+  const { result } = NEAR_CALL_RESULT.parse(response);
+  const integers = (_key: string, value: unknown, context?: { source?: string }) =>
+    typeof value === "number" && context?.source ? BigInt(context.source) : value;
+  const limit = NEAR_RATE_LIMIT.parse(JSON.parse(Buffer.from(result).toString(), integers));
+  return limit && { available: limit.available, max: limit.max_available, ratePerSecond: limit.rate_per_second };
+}
+
+const RATE_LIMIT_READS: Record<string, (chainKey: string, token: string) => Promise<RateLimit | null>> = {
+  EVM: evmRateLimit,
+  NEAR: nearRateLimit,
+};
+
+const rateLimitRead = (chainKey: string) =>
+  isHubChain(chainKey) ? undefined : RATE_LIMIT_READS[chainConfigs[chainKey]?.chain?.type ?? ""];
+
+/** Whether a spoke's rate limit is read here: an EVM one's or NEAR's. */
+export const readsRateLimit = (chainKey: string): boolean => rateLimitRead(chainKey) !== undefined;
+
+/**
+ * A spoke's rate limit on a token, read on that chain: what can leave it now, the bucket's size and its refill.
+ * `null` where there is none to read: the hub, a family whose limit isn't read here, a spoke that sets none. Fails as
+ * a bare error.
  */
 export async function spokeRateLimit(chainKey: string, token: string): Promise<RateLimit | null> {
-  const assetManager = asEvmAddress(chainConfigs[chainKey]?.addresses?.assetManager);
-  if (isHubChain(chainKey) || evmChainIdFor(chainKey) === undefined || !assetManager) return null;
-  return bounded({ label: "rate limit", chainKey, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
-    const client = sdk().sodax.spoke.evm.getPublicClient(chainKey as EvmSpokeOnlyChainKey);
-    const contract = await rateLimitContract(chainKey, () =>
-      client.readContract({ address: assetManager as `0x${string}`, abi: RATE_LIMIT_ABI, functionName: "rateLimit" }),
-    );
-    if (!contract) return null;
-    const read = { address: contract, abi: RATE_LIMIT_ABI, args: [token as `0x${string}`] } as const;
-    // Two plain reads: not every spoke has the multicall contract a batched read needs.
-    const [available, config] = await Promise.all([
-      client.readContract({ ...read, functionName: "getAvailable" }),
-      client.readContract({ ...read, functionName: "tokenConfigs" }),
-    ]);
-    return { available, max: config[3], ratePerSecond: config[0] };
-  });
+  const read = rateLimitRead(chainKey);
+  if (!read) return null;
+  return bounded({ label: "rate limit", chainKey, timeoutMs: RPC_CALL_TIMEOUT_MS }, () => read(chainKey, token));
 }
 
 /** What `spender` may take of `owner`'s `token` on an EVM chain, in the token's base units. Fails as a bare error. */
@@ -1275,39 +1323,43 @@ export interface MmOutParams {
 }
 
 /**
- * The call list the user's hub wallet runs for an action, as the SDK builds it: pure, no read. `undefined` if the SDK
- * can't (a token its config doesn't list, a recipient it can't encode).
+ * The call list the user's hub wallet runs for a supply or a repay, as the SDK builds it: pure, no read. `undefined` if
+ * the SDK can't (a token its config doesn't list).
  */
-export function mmPayload(action: MmInAction, params: MmInParams): string | undefined;
-export function mmPayload(action: MmOutAction, params: MmOutParams): string | undefined;
-export function mmPayload(action: MmInAction | MmOutAction, params: MmInParams | MmOutParams): string | undefined {
+export function mmInPayload(action: MmInAction, params: MmInParams): string | undefined {
   try {
     const { moneyMarket, config } = sdk().sodax;
-    const chainKey = ("srcChainKey" in params ? params.srcChainKey : params.dstChainKey) as SpokeChainKey;
+    const chainKey = params.srcChainKey as SpokeChainKey;
     // The SDK's supply and repay builders take any token of the chain; only the money market's own are built here.
     if (!config.isMoneyMarketSupportedToken(chainKey, params.token)) return undefined;
+    const build = action === "supply" ? moneyMarket.buildSupplyData : moneyMarket.buildRepayData;
+    return build.call(moneyMarket, chainKey, params.token, params.amount, params.hubWallet as `0x${string}`);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The call list the user's hub wallet runs for a withdraw or a borrow, as the SDK builds it: pure, no read. `undefined`
+ * if the SDK can't (a token its config doesn't list, a recipient it can't encode).
+ */
+export function mmOutPayload(action: MmOutAction, params: MmOutParams): string | undefined {
+  try {
+    const { moneyMarket, config } = sdk().sodax;
+    const chainKey = params.dstChainKey as SpokeChainKey;
+    if (!config.isMoneyMarketSupportedToken(chainKey, params.token)) return undefined;
     const hubWallet = params.hubWallet as `0x${string}`;
-    if ("srcChainKey" in params) {
-      const build = action === "supply" ? moneyMarket.buildSupplyData : moneyMarket.buildRepayData;
-      return build.call(moneyMarket, chainKey, params.token, params.amount, hubWallet);
-    }
-    const recipient = encodeRecipient(chainKey, params.dstAddress);
+    const recipient = encodeRecipient(chainKey, params.dstAddress) as `0x${string}` | undefined;
     if (!recipient) return undefined;
     if (action === "withdraw") {
-      return moneyMarket.buildWithdrawData(
-        hubWallet,
-        recipient as `0x${string}`,
-        params.token,
-        params.amount,
-        chainKey,
-      );
+      return moneyMarket.buildWithdrawData(hubWallet, recipient, params.token, params.amount, chainKey);
     }
     // The SDK charges a borrow the fee its instance is set up with (`partnerFee`, a getter): this one is built with the
     // connection's, none without, as a swap is.
     const withFee: typeof moneyMarket = Object.create(moneyMarket, {
       partnerFee: { value: sdkPartnerFee(params.partnerFee) },
     });
-    return withFee.buildBorrowData(hubWallet, recipient as `0x${string}`, params.token, params.amount, chainKey);
+    return withFee.buildBorrowData(hubWallet, recipient, params.token, params.amount, chainKey);
   } catch {
     return undefined;
   }
@@ -1322,7 +1374,7 @@ export interface MmDepositParams {
   /** In that token's base units. */
   amount: bigint;
   hubWallet: string;
-  /** The call list, from `mmPayload`. */
+  /** The call list, from `mmInPayload`. */
   payload: string;
 }
 
@@ -1334,10 +1386,9 @@ export interface MmDepositParams {
  */
 export async function buildMmDeposit(params: MmDepositParams): Promise<SwapTx | undefined> {
   const { srcChainKey, hubWallet, ...rest } = params;
-  // The SDK's EVM builder doesn't look at the chain's family, and would encode this call for any chain with an asset
-  // manager.
+  // An EVM transaction only: from another family the SDK builds that family's.
   if (evmChainIdFor(srcChainKey) === undefined) return undefined;
-  const built = await sdkDeposit({ srcChainKey, to: hubWallet, ...rest }).catch(() => undefined);
+  const built = await buildDeposit({ srcChainKey, to: hubWallet, ...rest }).catch(() => undefined);
   if (!isRecord(built)) return undefined;
   const { to, value, data } = built as { to: string; value: bigint | string; data: string };
   return { to, value: BigInt(value), data };

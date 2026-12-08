@@ -4,7 +4,7 @@
  * of one.
  */
 
-import { ID_FIELD, type Product } from "../../services/shared/errors.js";
+import { ID_FIELD, type Product, TRACK_TOOL } from "../../services/shared/errors.js";
 import type { ActionToolName } from "../nextAction.js";
 
 interface ProductTools {
@@ -20,14 +20,14 @@ export const PRODUCT_TOOLS = {
   swap: {
     field: ID_FIELD.swap,
     prepare: ["sodax_swap_prepare"],
-    track: "sodax_swap_submit_and_track",
+    track: TRACK_TOOL.swap,
     cancel: "sodax_swap_cancel",
   },
-  bridge: { field: ID_FIELD.bridge, prepare: ["sodax_bridge_prepare"], track: "sodax_bridge_submit_and_track" },
+  bridge: { field: ID_FIELD.bridge, prepare: ["sodax_bridge_prepare"], track: TRACK_TOOL.bridge },
   leverage: {
     field: ID_FIELD.leverage,
     prepare: ["sodax_leverage_deposit_prepare", "sodax_leverage_withdraw_prepare"],
-    track: "sodax_leverage_submit_and_track",
+    track: TRACK_TOOL.leverage,
     cancel: "sodax_leverage_cancel",
   },
   // Not an intent: nothing to cancel once the hub ran it.
@@ -39,7 +39,7 @@ export const PRODUCT_TOOLS = {
       "sodax_mm_borrow_prepare",
       "sodax_mm_repay_prepare",
     ],
-    track: "sodax_mm_submit_and_track",
+    track: TRACK_TOOL.moneyMarket,
   },
 } as const satisfies Record<Product, ProductTools>;
 

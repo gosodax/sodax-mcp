@@ -42,3 +42,23 @@ describe("TtlCache", () => {
     expect(cache.stats()).toEqual({ size: 0, keys: [] });
   });
 });
+
+describe("a shared read", () => {
+  it("is read once while fresh, by every caller that arrives while it runs", async () => {
+    const cache = new TtlCache(1000);
+    const read = vi.fn(async () => 7);
+    const [a, b] = await Promise.all([cache.shared("k", read), cache.shared("k", read)]);
+    expect([a, b, await cache.shared("k", read)]).toEqual([7, 7, 7]);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps neither a failed read nor a value keep refuses", async () => {
+    const cache = new TtlCache(1000);
+    await expect(cache.shared("k", async () => Promise.reject(new Error("down")))).rejects.toThrow("down");
+    await expect(cache.shared("k", async () => 1)).resolves.toBe(1);
+    const read = vi.fn(async () => null);
+    await cache.shared("none", read, value => value !== null);
+    await cache.shared("none", read, value => value !== null);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+});

@@ -142,7 +142,7 @@ const MONEY_MARKET_INSTRUCTIONS = [
   "`sodax_mm_borrow_prepare` or `sodax_mm_repay_prepare`: each returns the steps to sign and an actionId. A supply or",
   "a repay is a deposit, after an approve if an EVM chain needs one. A withdraw or a borrow is a message that moves no",
   "token from the wallet, and pays out to that chain or to another (toChain), which needs toAddress unless both are",
-  "EVM chains. Only an EVM chain's rate limit on payouts can be read: to any other chain the result says it wasn't",
+  "EVM chains. Only an EVM chain's or NEAR's rate limit on payouts can be read: to another the result says it wasn't",
   "checked. Under a health factor of 1 a position can be liquidated: a withdraw or a borrow that would leave it",
   "there is refused with the most that passes, and one that leaves it under 1.5 says so in its result, for the user to",
   "agree to before signing.",

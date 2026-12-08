@@ -18,11 +18,12 @@ import type { HealthFactors, MmPosition, MmQuote } from "../../services/moneyMar
 import type { ChainInfo } from "../../services/sodaxApi.js";
 import { type ConfirmSummary, type Decision, done, ongoing } from "../nextAction.js";
 import { SEND_BATCH, SIGN_NON_EVM_TX, approveOf, approveText, sendsToOwnAddressElsewhere } from "./common.js";
+import { PRODUCT_TOOLS } from "./products.js";
 import { helpDesk, stateDecision } from "./track.js";
 
 const MARKETS = "sodax_mm_markets";
 const POSITION = "sodax_mm_position";
-const TRACK = "sodax_mm_submit_and_track";
+const TRACK = PRODUCT_TOOLS.moneyMarket.track;
 const PREPARE = {
   supply: "sodax_mm_supply_prepare",
   withdraw: "sodax_mm_withdraw_prepare",
@@ -36,7 +37,7 @@ const OWNERSHIP =
 const OTHER_WALLETS = `A wallet of another family (a Solana, NEAR or Sui one beside an EVM one) has its own address and positions: ${POSITION} reads each address the user has.`;
 
 const CHAIN_FIGURES =
-  "Each chain row says what that chain can still take and give: supply.room is what can still be supplied from it now, the smaller of the chain's room in the vault and the reserve's cap (null: no cap; supported false: nothing; supply null: no supply starts from that chain here), and payout.available what can be paid out to it now, the smaller of what SODAX holds of the token for that chain and the chain's rate limit, which every user shares and which refills over time. With rateLimitUnchecked the chain's rate limit can't be read here (only an EVM chain's can): available is what SODAX holds alone, and a payout may wait for the limit to refill. A payout of null is a chain nothing is paid out to here, or, with payoutUnread, one that couldn't be read just now. On Sonic a reserve's vault token itself moves as it is: no vault bounds it, so its supply.room is the reserve's cap and its payout.available is null, bounded by the reserve alone.";
+  "Each chain row says what that chain can still take and give: supply.room is what can still be supplied from it now, the smaller of the chain's room in the vault and the reserve's cap (null: no cap; supported false: nothing; supply null: no supply starts from that chain here), and payout.available what can be paid out to it now, the smaller of what SODAX holds of the token for that chain and the chain's rate limit, which every user shares and which refills over time. With rateLimitUnchecked the chain's rate limit can't be read here (only an EVM chain's or NEAR's can): available is what SODAX holds alone, and a payout may wait for the limit to refill. A payout of null is a chain nothing is paid out to here, or, with payoutUnread, one that couldn't be read just now. On Sonic a reserve's vault token itself moves as it is: no vault bounds it, so its supply.room is the reserve's cap and its payout.available is null, bounded by the reserve alone.";
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 

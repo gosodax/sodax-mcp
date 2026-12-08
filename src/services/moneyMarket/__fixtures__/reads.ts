@@ -15,7 +15,7 @@ type Packaged = {
   hubAsset: string;
   vault: string;
 };
-const packaged = moneyMarketSupportedTokens as unknown as Record<string, Packaged[]>;
+const packaged: Record<string, readonly Packaged[]> = moneyMarketSupportedTokens;
 
 /** A packaged token, by chain and symbol. */
 export function packagedToken(chainKey: string, symbol: string): Packaged {

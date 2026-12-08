@@ -3,8 +3,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.js";
 import { initSodax } from "../sodax.js";
 import { fixtureCatalog } from "./__fixtures__/catalog.js";
-import { sourceChainFor } from "./chain.js";
-import type { ActionError } from "./errors.js";
+import { chainRead, sourceChainFor } from "./chain.js";
+import { ActionError } from "./errors.js";
 import { toChain } from "./resolver.js";
 import { EVM_SPOKE, HUB } from "./sources/evm.js";
 import { pinnedSourceOf } from "./sources/index.js";
@@ -138,5 +138,16 @@ describe("pinnedSourceOf", () => {
     ["atlantis", false],
   ])("%s → %s", (key, startsSwap) => {
     expect(pinnedSourceOf(key) !== undefined).toBe(startsSwap);
+  });
+});
+
+describe("a chain read", () => {
+  it("keeps a refusal the read made, and turns a bare failure into the chain's, naming it", async () => {
+    const own = new ActionError("UNKNOWN_TOKEN", "no");
+    await expect(chainRead(ARBITRUM, async () => Promise.reject(own))).rejects.toBe(own);
+    const bare = Object.assign(new Error("https://rpc.example/key"), { code: "UNKNOWN_TOKEN" });
+    const failed = await chainRead(ARBITRUM, async () => Promise.reject(bare)).catch((error: unknown) => error);
+    expect(failed).toMatchObject({ code: "CHAIN_UNAVAILABLE", details: { chainKey: ARBITRUM.key } });
+    expect(JSON.stringify(failed)).not.toContain("rpc.example");
   });
 });

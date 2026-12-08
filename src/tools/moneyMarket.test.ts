@@ -16,6 +16,7 @@ import { clearMarketsCache } from "../services/moneyMarket/reserves.js";
 import { type MmTrack, trackMoneyMarketWaiting } from "../services/moneyMarket/track.js";
 import { ActionError } from "../services/shared/errors.js";
 import { ask, pickOr } from "../services/shared/recovery.js";
+import { parseUnits } from "../services/shared/units.js";
 import { mmReserves, mmUserSummary, spokeRateLimit, userHubWallet, vaultShares } from "../services/sodax.js";
 import { MM_LOW, MM_READY, ACTION_ID as PREPARED_ID } from "./__fixtures__/moneyMarketResults.js";
 import { mcpClient } from "./__fixtures__/swapClient.js";
@@ -318,6 +319,34 @@ describe("sodax_mm_position", () => {
     expect(out.rows[0].maxWithdraw).toBe("200");
     expect(out.maxBorrow).toContainEqual({ symbol: "sodaUSDC", vault: ARB_USDC.vault, amount: "100" });
     expect(out.nextStep).toContain("leave the health factor at 1.6 at the least");
+  });
+
+  it("gives max figures a prepare takes for a 6-decimal token", async () => {
+    const debtUsd = 400.1234567;
+    vi.mocked(mmUserSummary).mockResolvedValue(
+      summary({
+        debtUsd,
+        availableToBorrowUsd: 750 - debtUsd,
+        rows: [row({ supplied: units(1000) + 123_456_789_123_456_789n, borrowedUsd: debtUsd })],
+      }),
+    );
+    const out = await call("sodax_mm_position", { address: USER, chain: "arbitrum" });
+    // (1,000 × 0.8 − 400.1234567) ÷ 0.8 and 750 − 400.1234567, cut to USDC's 6 decimals on Arbitrum.
+    expect(out.rows[0].maxWithdraw).toBe("499.845679");
+    expect(out.maxBorrow).toContainEqual({ symbol: "sodaUSDC", vault: ARB_USDC.vault, amount: "349.876543" });
+    expect(parseUnits(out.rows[0].maxWithdraw as string, ARB_USDC.decimals)).toBe(499_845_679n);
+  });
+
+  it("gives a debt-free max withdraw, the whole supply, in the token's decimals", async () => {
+    vi.mocked(mmUserSummary).mockResolvedValue(
+      summary({
+        healthFactor: null,
+        debtUsd: 0,
+        rows: [row({ supplied: units(1000) + 123_456_789_123_456_789n })],
+      }),
+    );
+    const out = await call("sodax_mm_position", { address: USER, chain: "arbitrum" });
+    expect(out.rows[0].maxWithdraw).toBe("1000.123456");
   });
 
   it("refuses a targetHealthFactor under 1, where a prepare refuses anyway", async () => {

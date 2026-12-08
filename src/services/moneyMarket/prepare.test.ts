@@ -12,11 +12,12 @@ import type { EvmStep, NonEvmStep } from "../shared/sources/types.js";
 import {
   approveCalldata,
   blockNumber,
+  buildDeposit,
   buildMessage,
   buildMmDeposit,
-  buildNonEvmDeposit,
   initSodax,
-  mmPayload,
+  mmInPayload,
+  mmOutPayload,
   recipientReady,
   routesCalls,
   simulateHubTx,
@@ -56,8 +57,9 @@ vi.mock("../sodax.js", async importOriginal => {
     blockNumber: vi.fn(),
     buildMessage: vi.fn(actual.buildMessage),
     buildMmDeposit: vi.fn(actual.buildMmDeposit),
-    buildNonEvmDeposit: vi.fn(),
-    mmPayload: vi.fn(actual.mmPayload),
+    buildDeposit: vi.fn(),
+    mmInPayload: vi.fn(actual.mmInPayload),
+    mmOutPayload: vi.fn(actual.mmOutPayload),
     recipientReady: vi.fn(),
     simulateHubTx: vi.fn(),
     simulateMmDeposit: vi.fn(),
@@ -121,8 +123,9 @@ beforeEach(() => {
   vi.mocked(blockNumber).mockReset().mockResolvedValue(1n);
   vi.mocked(buildMessage).mockClear();
   vi.mocked(buildMmDeposit).mockClear();
-  vi.mocked(buildNonEvmDeposit).mockReset();
-  vi.mocked(mmPayload).mockClear();
+  vi.mocked(buildDeposit).mockReset();
+  vi.mocked(mmInPayload).mockClear();
+  vi.mocked(mmOutPayload).mockClear();
   vi.mocked(recipientReady).mockReset().mockResolvedValue(true);
   vi.mocked(simulateHubTx).mockReset().mockResolvedValue(true);
   vi.mocked(simulateMmDeposit).mockReset().mockResolvedValue(true);
@@ -207,13 +210,11 @@ describe("a supply", () => {
       srcAddress: ADDRESS,
       hubWallet: HUB_WALLET,
       token: ARB_USDC.address,
-      reserve: USDC_RESERVE.vault,
-      amount: "1500000",
       expiresAt: NOW + MM_KEEP_MS,
     });
     expect(record.relayData.address).toBe(HUB_WALLET);
     expect(lower(evm(quote)[1].tx.data)).toContain(lower(record.relayData.payload.slice(2)));
-    expect(record.dstChainKey ?? record.dstAddress).toBeUndefined();
+    expect(record.dstChainKey).toBeUndefined();
   });
 
   it("sends the native coin as the deposit's value, with nothing to approve", async () => {
@@ -293,7 +294,6 @@ describe("a supply", () => {
     vi.mocked(walletBalance).mockResolvedValue(HALF_25);
     const quote = await supply({ amount: " MAX " });
     expect(quote).toMatchObject({ max: true, send: { amount: "12.5" } });
-    expect((await kept(quote)).amount).toBe(HALF_25.toString());
     expect(simulateMmDeposit).toHaveBeenCalledWith(expect.objectContaining({ amount: HALF_25 }));
     // One read: the balance is the amount.
     expect(walletBalance).toHaveBeenCalledTimes(1);
@@ -313,7 +313,7 @@ describe("a supply", () => {
     vi.mocked(walletBalance).mockResolvedValue(units(10));
     const quote = await supply({ token: "bnUSD" });
     expect(quote).toMatchObject({ action: "supply", send: { symbol: "bnUSD", amount: "1" } });
-    expect(mmPayload).toHaveBeenCalledWith("supply", expect.objectContaining({ token: ARB_BNUSD.address }));
+    expect(mmInPayload).toHaveBeenCalledWith("supply", expect.objectContaining({ token: ARB_BNUSD.address }));
   });
 });
 
@@ -342,7 +342,6 @@ describe("a repay", () => {
     );
     const quote = await repay("max");
     expect(quote).toMatchObject({ max: true, send: { amount: "400" }, healthFactor: { before: 2, after: null } });
-    expect((await kept(quote)).amount).toBe("400000000");
     expect(simulateMmDeposit).toHaveBeenCalledWith(expect.objectContaining({ amount: usdc(400) }));
   });
 
@@ -358,6 +357,12 @@ describe("a repay", () => {
     holds(summary({ hubWallet: HUB_WALLET, healthFactor: null, debtUsd: 0, rows: [row()] }));
     await expect(repay(amount)).rejects.toMatchObject({ code: "AMOUNT_TOO_LARGE", details: { reason: "no_debt" } });
     expect(simulateMmDeposit).not.toHaveBeenCalled();
+  });
+
+  it("says nothing is owed before what the vault takes: no repay fits either way", async () => {
+    holds(summary({ hubWallet: HUB_WALLET, healthFactor: null, debtUsd: 0, rows: [row()] }));
+    vi.mocked(supplyRoom).mockResolvedValue({ supported: false, room: 0n });
+    await expect(repay("1")).rejects.toMatchObject({ details: { reason: "no_debt" } });
   });
 
   it("needs room in the vault as a supply does: a repay is a deposit", async () => {
@@ -437,7 +442,7 @@ describe("a supply or a repay for another position", () => {
       send: { chain: { key: ARBITRUM }, amount: "1" },
     });
     expect(userHubWallet).toHaveBeenCalledWith(BASE, ADDRESS);
-    expect(mmPayload).toHaveBeenCalledWith("supply", {
+    expect(mmInPayload).toHaveBeenCalledWith("supply", {
       srcChainKey: ARBITRUM,
       token: ARB_USDC.address,
       amount: usdc(1),
@@ -474,7 +479,7 @@ describe("a supply or a repay for another position", () => {
       position: { chain: { key: BASE }, hubWallet: TARGET },
       healthFactor: { before: 2 },
     });
-    expect(mmPayload).toHaveBeenCalledWith("repay", expect.objectContaining({ hubWallet: TARGET, amount: usdc(50) }));
+    expect(mmInPayload).toHaveBeenCalledWith("repay", expect.objectContaining({ hubWallet: TARGET, amount: usdc(50) }));
     expect(simulateMmDeposit).toHaveBeenCalledWith(expect.objectContaining({ hubWallet: HUB_WALLET }));
   });
 
@@ -537,7 +542,7 @@ describe("a supply or a repay for another position", () => {
 describe("a withdraw", () => {
   it("is one message from the wallet to its hub wallet, paid out on the same chain to the wallet", async () => {
     const quote = await withdraw();
-    const payload = mmPayload("withdraw", {
+    const payload = mmOutPayload("withdraw", {
       hubWallet: HUB_WALLET,
       dstChainKey: ARBITRUM,
       dstAddress: ADDRESS,
@@ -570,10 +575,8 @@ describe("a withdraw", () => {
     });
     expect(await kept(quote)).toMatchObject({
       action: "withdraw",
-      amount: "100000000",
       relayData: { address: HUB_WALLET, payload },
       dstChainKey: ARBITRUM,
-      dstAddress: ADDRESS,
     });
     expect(walletBalance).not.toHaveBeenCalled();
   });
@@ -589,11 +592,18 @@ describe("a withdraw", () => {
     expect(reserveFor).toHaveBeenCalledWith(BASE, BASE_USDC.address);
     // Signed where the position is, whatever the payout chain.
     expect(lower(evm(quote)[0].tx.to)).toBe(lower(CONNECTION));
+    const payload = mmOutPayload("withdraw", {
+      hubWallet: HUB_WALLET,
+      dstChainKey: BASE,
+      dstAddress: OTHER,
+      token: BASE_USDC.address,
+      amount: usdc(100),
+    });
     expect(await kept(quote)).toMatchObject({
       srcChainKey: ARBITRUM,
       token: BASE_USDC.address,
       dstChainKey: BASE,
-      dstAddress: OTHER,
+      relayData: { payload },
     });
   });
 
@@ -608,7 +618,6 @@ describe("a withdraw", () => {
       healthFactor: { before: null, after: null },
     });
     expect(quote.lowHealthFactor).toBeUndefined();
-    expect((await kept(quote)).amount).toBe("1000000000");
   });
 
   it("refuses more than is supplied, and anything where nothing is", async () => {
@@ -702,7 +711,7 @@ describe("a withdraw", () => {
 describe("a borrow", () => {
   it("is one borrow message, with the health factor before and after", async () => {
     const quote = await borrow();
-    const payload = mmPayload("borrow", {
+    const payload = mmOutPayload("borrow", {
       hubWallet: HUB_WALLET,
       dstChainKey: ARBITRUM,
       dstAddress: ADDRESS,
@@ -752,7 +761,10 @@ describe("a borrow", () => {
       prepareBorrow({ chain: "arbitrum", token: "USDC", amount: "100", address: ADDRESS }, fee),
     );
     expect(quote).toMatchObject({ receive: { amount: "99" }, partnerFee: { amount: "1", address: fee.address } });
-    expect(mmPayload).toHaveBeenCalledWith("borrow", expect.objectContaining({ amount: usdc(100), partnerFee: fee }));
+    expect(mmOutPayload).toHaveBeenCalledWith(
+      "borrow",
+      expect.objectContaining({ amount: usdc(100), partnerFee: fee }),
+    );
     expect((await borrow()).partnerFee).toBeUndefined();
   });
 
@@ -826,10 +838,10 @@ describe("from a chain that isn't an EVM one", () => {
     "%s: a supply is the SDK's deposit alone, checked by its family, with no approve",
     async family => {
       const { chainKey, address, deposit } = NON_EVM[family];
-      vi.mocked(buildNonEvmDeposit).mockResolvedValue(deposit);
+      vi.mocked(buildDeposit).mockResolvedValue(deposit);
       const quote = await asKey(() => prepareSupply(from(family)));
       const token = usdcOn(family);
-      const payload = mmPayload("supply", {
+      const payload = mmInPayload("supply", {
         srcChainKey: chainKey,
         token: token.address,
         amount: one(family),
@@ -840,7 +852,7 @@ describe("from a chain that isn't an EVM one", () => {
       expect(quote.batch).toBeUndefined();
       expect(nonEvm(quote)).toEqual([{ kind: "supply", chainKey, chainType: family, tx: expect.any(Object) }]);
       const sent = { srcChainKey: chainKey, srcAddress: address, token: token.address, amount: one(family), payload };
-      expect(buildNonEvmDeposit).toHaveBeenCalledWith({ ...sent, to: HUB_WALLET });
+      expect(buildDeposit).toHaveBeenCalledWith({ ...sent, to: HUB_WALLET });
       expect(simulateMmDeposit).toHaveBeenCalledWith({ ...sent, hubWallet: HUB_WALLET });
       expect(tokenAllowance).not.toHaveBeenCalled();
       expect(buildMmDeposit).not.toHaveBeenCalled();
@@ -860,7 +872,7 @@ describe("from a chain that isn't an EVM one", () => {
 
   it("a repay is the same deposit, as a repay step", async () => {
     holds(summary({ hubWallet: HUB_WALLET, rows: [row({ borrowed: units(400), borrowedUsd: 400 })] }));
-    vi.mocked(buildNonEvmDeposit).mockResolvedValue(NON_EVM.SOLANA.deposit);
+    vi.mocked(buildDeposit).mockResolvedValue(NON_EVM.SOLANA.deposit);
     const quote = await asKey(() =>
       prepareRepay({ chain: SOLANA, token: "USDC", amount: "max", address: SOLANA_USER }),
     );
@@ -869,10 +881,10 @@ describe("from a chain that isn't an EVM one", () => {
   });
 
   it("hands out a JSON step: a Sui-style sender set, bigints as strings, bytes as base64", async () => {
-    vi.mocked(buildNonEvmDeposit).mockResolvedValue(NON_EVM.INJECTIVE.deposit);
+    vi.mocked(buildDeposit).mockResolvedValue(NON_EVM.INJECTIVE.deposit);
     const [injective] = nonEvm(await asKey(() => prepareSupply(from("INJECTIVE"))));
     expect(injective.tx).toMatchObject({ signedDoc: { bodyBytes: "AQ==" } });
-    vi.mocked(buildNonEvmDeposit).mockResolvedValue(NON_EVM.NEAR.deposit);
+    vi.mocked(buildDeposit).mockResolvedValue(NON_EVM.NEAR.deposit);
     const [near] = nonEvm(await asKey(() => prepareSupply(from("NEAR"))));
     expect(near.tx).toMatchObject({ signerId: "alice.near", params: { gas: "300", deposit: "1" } });
   });
@@ -880,7 +892,7 @@ describe("from a chain that isn't an EVM one", () => {
   it("refuses a Solana deposit that calls another program than the packaged asset manager", async () => {
     const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
     // A message's build calls the connection alone.
-    vi.mocked(buildNonEvmDeposit).mockResolvedValue(NON_EVM.SOLANA.message);
+    vi.mocked(buildDeposit).mockResolvedValue(NON_EVM.SOLANA.message);
     await expect(asKey(() => prepareSupply(from("SOLANA")))).rejects.toMatchObject({
       code: "INTERNAL",
       retryable: false,
@@ -889,7 +901,7 @@ describe("from a chain that isn't an EVM one", () => {
   });
 
   it("is CHAIN_UNAVAILABLE when the SDK can't build the deposit: the wallet may not exist yet", async () => {
-    vi.mocked(buildNonEvmDeposit).mockRejectedValue(new Error("deposit build failed"));
+    vi.mocked(buildDeposit).mockRejectedValue(new Error("deposit build failed"));
     await expect(asKey(() => prepareSupply(from("STELLAR")))).rejects.toMatchObject({
       code: "CHAIN_UNAVAILABLE",
       message: "Couldn't prepare the supply on Stellar right now.",
@@ -901,7 +913,7 @@ describe("from a chain that isn't an EVM one", () => {
     for (const prepare of [prepareSupply, prepareRepay]) {
       await expect(asKey(() => prepare(from("SUI")))).rejects.toMatchObject({ code: "UNSUPPORTED_SOURCE" });
     }
-    expect(buildNonEvmDeposit).not.toHaveBeenCalled();
+    expect(buildDeposit).not.toHaveBeenCalled();
   });
 
   it.each(FAMILIES)("%s: a withdraw is one message step, paid out there to the wallet itself", async family => {
@@ -909,7 +921,7 @@ describe("from a chain that isn't an EVM one", () => {
     vi.mocked(buildMessage).mockResolvedValueOnce(message);
     const quote = await asKey(() => prepareWithdraw(from(family)));
     const token = usdcOn(family);
-    const payload = mmPayload("withdraw", {
+    const payload = mmOutPayload("withdraw", {
       hubWallet: HUB_WALLET,
       dstChainKey: chainKey,
       dstAddress: address,
@@ -942,8 +954,27 @@ describe("from a chain that isn't an EVM one", () => {
     expect(vi.mocked(recipientReady).mock.calls).toEqual(
       readied ? [[family, token.address, address, one(family)]] : [],
     );
-    expect(await kept(quote)).toMatchObject({ srcChainKey: chainKey, dstChainKey: chainKey, dstAddress: address });
-    expect(walletBalance).not.toHaveBeenCalled();
+    expect(await kept(quote)).toMatchObject({ srcChainKey: chainKey, dstChainKey: chainKey, relayData: { payload } });
+    // A named NEAR account is read for being one; nothing else reads a balance.
+    expect(vi.mocked(walletBalance).mock.calls).toEqual(
+      family === "NEAR" ? [[chainKey, address, { address: "NEAR" }]] : [],
+    );
+  });
+
+  it("refuses a NEAR payout to a name nobody holds yet, signed on NEAR or elsewhere", async () => {
+    vi.mocked(walletBalance).mockImplementation(async (chainKey, address) =>
+      chainKey === "near" && address === "nobody.near" ? null : units(10_000, 24),
+    );
+    const refused = { code: "INVALID_ADDRESS", details: { field: "toAddress" } };
+    // Signed on NEAR, where a token with no storage there would otherwise be registered for the name first.
+    vi.mocked(recipientReady).mockResolvedValue(false);
+    await expect(asKey(() => prepareWithdraw({ ...from("NEAR"), toAddress: "nobody.near" }))).rejects.toMatchObject(
+      refused,
+    );
+    // Ready by its storage, as native NEAR always is: the account check alone stands between the payout and the name.
+    vi.mocked(recipientReady).mockResolvedValue(true);
+    await expect(withdraw({ toChain: "near", toAddress: "nobody.near" })).rejects.toMatchObject(refused);
+    expect(buildMessage).not.toHaveBeenCalled();
   });
 
   it("sets the sender on a Sui message, so no other account of the wallet signs it", async () => {
@@ -1106,7 +1137,7 @@ describe("from Sonic, where the wallet router runs the calls in the user's own t
       expect(step).toMatchObject({ kind: action, chainId: 146, tx: { from: ADDRESS, to: ROUTER, value: "0x0" } });
       const record = await kept(quote);
       expect(routesCalls({ ...step.tx, value: 0n }, ADDRESS, record.relayData.payload)).toBe(true);
-      expect(record).toMatchObject({ dstChainKey: SONIC, dstAddress: ADDRESS, hubCalldata: step.tx.data });
+      expect(record).toMatchObject({ dstChainKey: SONIC, hubCalldata: step.tx.data });
       expect(simulateMmMessage).not.toHaveBeenCalled();
       expect(simulateHubTx).toHaveBeenCalledWith(simulated(quote));
     },
@@ -1114,7 +1145,7 @@ describe("from Sonic, where the wallet router runs the calls in the user's own t
 
   it("pays a withdraw out to a spoke, and refuses one the hub would revert", async () => {
     const quote = await withdraw({ ...onSonic, toChain: "arbitrum" });
-    expect(await kept(quote)).toMatchObject({ dstChainKey: ARBITRUM, dstAddress: ADDRESS });
+    expect(await kept(quote)).toMatchObject({ dstChainKey: ARBITRUM });
     const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
     vi.mocked(simulateHubTx).mockResolvedValueOnce(false);
     await expect(withdraw({ ...onSonic, toChain: "arbitrum" })).rejects.toMatchObject({
@@ -1133,7 +1164,7 @@ describe("from Sonic, where the wallet router runs the calls in the user's own t
     const [approve, deposit] = evm(quote);
     expect(approve).toMatchObject({ approves: { spender: HUB_WALLET } });
     expect(tokenAllowance).toHaveBeenCalledWith(SONIC, SONIC_USDC, ADDRESS, HUB_WALLET);
-    expect(mmPayload).toHaveBeenCalledWith("supply", expect.objectContaining({ hubWallet: TARGET }));
+    expect(mmInPayload).toHaveBeenCalledWith("supply", expect.objectContaining({ hubWallet: TARGET }));
     // The pull moves the token into the sender's hub wallet, which runs the list naming the target's.
     const { relayData } = await kept(quote);
     expect(lower(deposit.tx.data)).toContain(lower(HUB_WALLET.slice(2)));
@@ -1183,18 +1214,14 @@ describe("a payout across address families", () => {
     expect(payoutRoom).toHaveBeenCalledWith(SOLANA, token.address);
     // Signed on Arbitrum, as an EVM message.
     expect(lower(evm(quote)[0].tx.to)).toBe(lower(CONNECTION));
-    const payload = mmPayload("withdraw", {
+    const payload = mmOutPayload("withdraw", {
       hubWallet: HUB_WALLET,
       dstChainKey: SOLANA,
       dstAddress: SOLANA_USER,
       token: token.address,
       amount: usdc(100),
     });
-    expect(await kept(quote)).toMatchObject({
-      dstChainKey: SOLANA,
-      dstAddress: SOLANA_USER,
-      relayData: { payload },
-    });
+    expect(await kept(quote)).toMatchObject({ dstChainKey: SOLANA, relayData: { payload } });
   });
 
   it("leaves a payout to an EVM chain, whose rate limit was read, unmarked", async () => {

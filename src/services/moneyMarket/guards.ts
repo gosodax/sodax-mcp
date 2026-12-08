@@ -9,6 +9,7 @@
 
 import { HUB_CHAIN_KEY } from "@sodax/types";
 import { sameHex } from "../../constants.js";
+import { chainRead } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
 import { ask, pickOr } from "../shared/recovery.js";
 import { toChain } from "../shared/resolver.js";
@@ -17,7 +18,17 @@ import { walletBalance } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { eModeBarring, healthFactorAfter, largestSafe, toBase } from "./position.js";
 import { MM_LATEST_SEND_MS } from "./records.js";
-import { type PayoutRoom, capLeft, isBnUsd, liquidityFor, payoutRoom, reserveRoom, supplyRoom } from "./reserves.js";
+import {
+  type PayoutRoom,
+  capLeft,
+  isBnUsd,
+  liquidityFor,
+  payoutRoom,
+  reserveRoom,
+  shutBy,
+  supplyRoom,
+  tokensOf,
+} from "./reserves.js";
 import type { HealthFactors, MmAction, MmOutAction, MmReserve, MmUserSummary } from "./types.js";
 
 /** Under it after a withdraw or a borrow, the action is refused: the position could be liquidated at once. */
@@ -62,18 +73,6 @@ export const toChainUnits = (amount: bigint, reserve: { decimals: number }, { to
 
 const shown = (amount: bigint, { token }: ChainSide) => `${formatUnits(amount, token.decimals)} ${token.symbol}`;
 
-/** A read that failed bare is the chain's; a refusal the read itself made stands. */
-export async function reading<T>(chain: ChainInfo, read: () => Promise<T>): Promise<T> {
-  try {
-    return await read();
-  } catch (error) {
-    if (error instanceof ActionError) throw error;
-    throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't read ${chain.name} right now.`, {
-      details: { chainKey: chain.key },
-    });
-  }
-}
-
 /** Where the reserves an action can use instead are listed. A withdraw or a repay has one reserve: its own. */
 const openFor = (action: MmAction) =>
   action === "supply" || action === "borrow"
@@ -81,6 +80,15 @@ const openFor = (action: MmAction) =>
     : undefined;
 
 /** The reserve's state stops the action whatever the amount: another token may do. */
+/** Why the reserve's state shuts an action, in words. */
+const SHUT: Record<NonNullable<ReturnType<typeof shutBy>>, (symbol: string, action: MmAction) => string> = {
+  inactive: (symbol, action) => `The lending pool retired its ${symbol} reserve: no ${action} runs on it.`,
+  paused: (symbol, action) => `The lending pool's ${symbol} reserve is paused: no ${action} runs until it is resumed.`,
+  frozen: symbol =>
+    `The lending pool's ${symbol} reserve is frozen: it takes no new supply or borrow. A withdraw or a repay still works.`,
+  borrowing_off: symbol => `Borrowing ${symbol} is switched off in the lending pool.`,
+};
+
 const closed = (reason: MmRefusal, message: string, action: MmAction) => {
   const explain = openFor(action);
   return new ActionError("RESTRICTED_TOKEN", message, {
@@ -123,27 +131,8 @@ const unbounded = (reason: MmRefusal, message: string, more: Record<string, unkn
  */
 export function checkReserve(reserve: MmReserve, action: MmAction, amount: bigint, side: ChainSide): void {
   const { symbol } = side.token;
-  if (!reserve.active) {
-    throw closed("inactive", `The lending pool retired its ${symbol} reserve: no ${action} runs on it.`, action);
-  }
-  if (reserve.paused) {
-    throw closed(
-      "paused",
-      `The lending pool's ${symbol} reserve is paused: no ${action} runs until it is resumed.`,
-      action,
-    );
-  }
-  const opens = action === "supply" || action === "borrow";
-  if (opens && reserve.frozen) {
-    throw closed(
-      "frozen",
-      `The lending pool's ${symbol} reserve is frozen: it takes no new supply or borrow. A withdraw or a repay still works.`,
-      action,
-    );
-  }
-  if (action === "borrow" && !reserve.borrowingEnabled) {
-    throw closed("borrowing_off", `Borrowing ${symbol} is switched off in the lending pool.`, action);
-  }
+  const shut = shutBy(reserve, action);
+  if (shut) throw closed(shut, SHUT[shut](symbol, action), action);
   const most = (vaultUnits: bigint) => toChainUnits(vaultUnits, reserve, side);
   const asked = toVaultUnits(amount, side, reserve);
   // Checked against the cap as the pool would now; the amount offered leaves the interest until a late build runs.
@@ -188,7 +177,7 @@ export function checkReserve(reserve: MmReserve, action: MmAction, amount: bigin
 /** A supply or a repay from `side`: the vault takes its chain's token and has room for `amount`. A repay is a deposit too. */
 export async function checkSupplyRoom(side: ChainSide, amount: bigint, action: MmAction = "supply"): Promise<void> {
   const { chain, token } = side;
-  const { supported, room } = await reading(toChain(HUB_CHAIN_KEY), () => supplyRoom(chain.key, token.address));
+  const { supported, room } = await chainRead(toChain(HUB_CHAIN_KEY), () => supplyRoom(chain.key, token.address));
   if (!supported) {
     throw new ActionError(
       "RESTRICTED_TOKEN",
@@ -223,7 +212,7 @@ const PAYOUT_ELSEWHERE =
 export async function checkPayout(
   side: ChainSide,
   amount: bigint,
-  read = reading(side.chain, () => payoutRoom(side.chain.key, side.token.address)),
+  read = chainRead(side.chain, () => payoutRoom(side.chain.key, side.token.address)),
 ): Promise<PayoutRoom> {
   const { chain, token } = side;
   const room = await read;
@@ -274,7 +263,7 @@ function refill(amount: bigint, seconds: number | undefined, rateLimit: { max: b
 export async function checkBalance(side: ChainSide, address: string, amount: bigint | undefined): Promise<bigint> {
   const { chain, token } = side;
   // `null`: an account that doesn't exist yet holds nothing.
-  const balance = (await reading(chain, () => walletBalance(chain.key, address, token))) ?? 0n;
+  const balance = (await chainRead(chain, () => walletBalance(chain.key, address, token))) ?? 0n;
   if (amount === undefined ? balance > 0n : balance >= amount) return balance;
   throw tooLarge("balance", side, balance, {
     some: held => `The wallet holds ${held} on ${chain.name}, less than the ${shown(amount ?? 0n, side)} asked.`,
@@ -408,8 +397,9 @@ export function checkHealthFactor(
  * The most a withdraw or a borrow of `reserve` can be now, in its vault token base units, by the bounds the guards
  * check: the reserve's room (`reserveRoom`), what is supplied, what the collateral lets it borrow, and a health factor
  * of at least `floor` (`HEALTH_FACTOR_MIN`, the guards' own, unless a caller asks for more room). The payout chain's
- * own bound (`checkPayout`) depends on the chain paid out to and is left out. `null` where the pool gives no price the
- * maths need, or they give no finite amount.
+ * own bound (`checkPayout`) depends on the chain paid out to and is left out. Cut to the fewest decimals any of the
+ * reserve's tokens has (USDC: 6 on Arbitrum, 18 on BSC), so a prepare takes the figure in each. `null` where the pool
+ * gives no price the maths need, or they give no finite amount.
  */
 export function mostOut(
   summary: MmUserSummary,
@@ -423,5 +413,7 @@ export function mostOut(
   const power = action === "borrow" ? borrowPower(summary, reserve, reserve.decimals) : undefined;
   if (safe === null || power === null) return null;
   const most = [room, power].reduce<bigint>((least, bound) => (bound != null && bound < least ? bound : least), safe);
-  return most > 0n ? most : 0n;
+  const fewest = Math.min(reserve.decimals, ...tokensOf(reserve.vault).map(({ decimals }) => decimals));
+  const unit = 10n ** BigInt(reserve.decimals - fewest);
+  return most > 0n ? (most / unit) * unit : 0n;
 }

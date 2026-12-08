@@ -5,7 +5,8 @@
 
 import { BASE58, base58Bytes, isRecord } from "../../../constants.js";
 import { logger } from "../../logger.js";
-import { buildMessage, buildNonEvmCancel, buildNonEvmDeposit } from "../../sodax.js";
+import { type DepositParams, buildDeposit, buildMessage, buildNonEvmCancel } from "../../sodax.js";
+import type { ChainInfo } from "../../sodaxApi.js";
 import { ActionError } from "../errors.js";
 import {
   type DepositKind,
@@ -16,6 +17,18 @@ import {
   type SourceAdapter,
   type StepKind,
 } from "./types.js";
+
+/**
+ * The SDK's deposit from a non-EVM chain (`buildDeposit`). It reads the chain to build it, and a wallet it can't build
+ * for (no account, too little for fees) fails the same way as an outage, where a retry is more likely to help.
+ */
+export const builtDeposit = (kind: string, chain: ChainInfo, params: DepositParams): Promise<unknown> =>
+  buildDeposit(params).catch(() => {
+    throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't prepare the ${kind} on ${chain.name} right now.`, {
+      explain: "The wallet must hold the amount plus fees and have sent a transaction before.",
+      details: { retryAfterSec: 60 },
+    });
+  });
 
 /** A base58 tx hash of `size` bytes. The length alone lets through text of another size, which a node refuses as an error. */
 export const base58Hash = (size: 32 | 64) => {
@@ -63,20 +76,13 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
           )
         );
       }
-      // The SDK reads the chain to build it, and a wallet it can't build for (no account, too little for fees) fails
-      // the same way as an outage: the swap service built it a moment ago, so a retry is more likely to help.
-      const raw = await buildNonEvmDeposit({
+      const raw = await builtDeposit(kind, chain, {
         srcChainKey: request.srcChainKey,
         srcAddress: request.srcAddress,
         token: request.inputToken,
         amount: request.inputAmount,
         to: built.intent.creator,
         payload: built.relayData.payload,
-      }).catch(() => {
-        throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't prepare the ${kind} on ${chain.name} right now.`, {
-          explain: "The wallet must hold the amount plus fees and have sent a transaction before.",
-          details: { retryAfterSec: 60 },
-        });
       });
       const to = isRecord(built.tx) ? built.tx.to : undefined;
       return { steps: [stepOf(family, source, kind, finish(raw), to)] };

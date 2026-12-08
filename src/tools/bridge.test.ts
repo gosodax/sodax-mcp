@@ -223,6 +223,20 @@ describe("sodax_bridge_prepare", () => {
     expect(await bridgeRecords.get(approved.out.bridgeId)).not.toHaveProperty("depositCalldata");
   });
 
+  it("refuses an Ethereum-style NEAR sender in a bridge's own words", async () => {
+    const { out } = await call("sodax_bridge_prepare", {
+      ...ARB_TO_BASE,
+      fromChain: "near",
+      fromAddress: `0x${"a".repeat(40)}`,
+      toAddress: USER,
+    });
+    expect(out.error).toMatchObject({
+      code: "INVALID_ADDRESS",
+      message: "Bridges from an Ethereum-style (0x) NEAR account aren't supported here.",
+      field: "fromAddress",
+    });
+  });
+
   it("asks for the sender's wallet before building anything", async () => {
     const { isError, out } = await call("sodax_bridge_prepare", { ...ARB_TO_BASE, toToken: "USDC" });
     expect(isError).toBe(true);

@@ -8,37 +8,37 @@
  */
 
 import { HUB_CHAIN_KEY } from "@sodax/types";
-import { EVM_ADDRESS_PATTERN, HEX_64, sameHex as same } from "../../constants.js";
+import { EVM_ADDRESS_PATTERN, sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
-import { type Recipient, checkRecipient, readRecipient } from "../shared/destination.js";
-import { ActionError, SOURCE_WORDS } from "../shared/errors.js";
+import { chainRead } from "../shared/chain.js";
+import { type Recipient, checkAccountExists, checkRecipient, readRecipient } from "../shared/destination.js";
+import { ActionError } from "../shared/errors.js";
 import type { EvmTx } from "../shared/evmTx.js";
 import { hubWalletOf } from "../shared/intent/prepare.js";
 import { ask, pickOr } from "../shared/recovery.js";
 import { chainOptions, checkAddress, resolveChain, resolveExactly, toChain } from "../shared/resolver.js";
-import { EVM_BURN_ADDRESS, addressesNeeded } from "../shared/sides.js";
+import { EVM_BURN_ADDRESS, addressesNeeded, checkSenderAddress } from "../shared/sides.js";
 import { approveBatch, approveSpender, approveSteps, approveTxs, chainIdOf, toStepTx } from "../shared/sources/evm.js";
 import { pinnedSourceOf } from "../shared/sources/index.js";
-import { toNonEvmStep } from "../shared/sources/nonEvm.js";
+import { builtDeposit, toNonEvmStep } from "../shared/sources/nonEvm.js";
 import type { Batch, EvmStep, NonEvmStep, Source, Step, StepTx } from "../shared/sources/types.js";
-import { type CatalogToken, nativeToken } from "../shared/tokens.js";
+import type { CatalogToken } from "../shared/tokens.js";
 import { formatUnits, parseUnits } from "../shared/units.js";
 import {
   type MmDepositParams,
   approveCalldata,
   bridgeAmounts,
   buildMmDeposit,
-  buildNonEvmDeposit,
   hubWalletRouter,
-  mmPayload,
+  mmInPayload,
+  mmOutPayload,
   nearStorageTx,
   simulateHubTx,
   simulateMmDeposit,
   simulateMmMessage,
   stellarRecipientCheckable,
   tokenAllowance,
-  walletBalance,
 } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { getMoneyMarketCatalog } from "./catalog.js";
@@ -54,7 +54,6 @@ import {
   checkWithin,
   lowersHealthFactor,
   positionAmount,
-  reading,
 } from "./guards.js";
 import { addressChains, positionOf } from "./position.js";
 import { MM_KEEP_MS, SIGN_WINDOW_MS, mmRecords } from "./records.js";
@@ -114,7 +113,14 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
       : hubWalletOf(owner.chain.key, owner.address).then(owns => ({ position: undefined, owns }));
   const sender = target && hubWalletOf(chain.key, address);
   const notHub = target && checkNotHubWallet(target.address, address);
-  const owned = target && checkOwnerExists(target);
+  const owned =
+    target &&
+    checkAccountExists({
+      chainKey: target.chain.key,
+      chainType: getMoneyMarketCatalog().chains[target.chain.key]?.type ?? "",
+      chainName: target.chain.name,
+      address: target.address,
+    });
   const max = asked === undefined;
   // A supply of "max" is the wallet's balance, read before the guards that weigh the amount.
   const whole = action === "supply" && max ? checkBalance(side, address, undefined) : undefined;
@@ -132,8 +138,8 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
   // handled.
   const balance = whole ?? checkBalance(side, address, amount);
   balance.catch(() => {});
-  await checkSupplyRoom(side, amount, action);
   if (debt !== undefined) checkWithin("repay", side, amount, debt);
+  await checkSupplyRoom(side, amount, action);
   await balance;
   // A repay's health factor is only shown: where the pool gives no price to work it out, it is left out.
   const healthFactor =
@@ -141,7 +147,7 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
       ? checkHealthFactor(position, reserve, side, { action: "repay", amount })
       : undefined;
 
-  const payload = mmPayload(action, { srcChainKey: chain.key, token: token.address, amount, hubWallet: owns });
+  const payload = mmInPayload(action, { srcChainKey: chain.key, token: token.address, amount, hubWallet: owns });
   if (!payload) throw notBuilt(action, chain);
   const deposit = { srcChainKey: chain.key, srcAddress: address, token: token.address, amount, hubWallet, payload };
   const hub = source.kind === "hub";
@@ -150,10 +156,12 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
   const evm = source.adapter.family === "EVM";
   const [ran, allowance] = await Promise.all([
     // From Sonic the deposit is the hub's own transaction, simulated once built (`depositSteps`).
-    hub || reading(HUB, () => simulateMmDeposit(deposit)),
+    hub || chainRead(HUB, () => simulateMmDeposit(deposit)),
     // The native coin goes with the deposit as its value, and only an EVM chain takes a token by allowance: nothing to
     // approve.
-    token.isNative || !evm ? amount : reading(chain, () => tokenAllowance(chain.key, token.address, address, spender)),
+    token.isNative || !evm
+      ? amount
+      : chainRead(chain, () => tokenAllowance(chain.key, token.address, address, spender)),
   ]);
   if (!ran) throw hubRefused(action, side);
   const built = evm
@@ -170,7 +178,6 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
       hubWallet,
       ...(target && { position: { chainKey: target.chain.key, address: target.address, hubWallet: owns } }),
       token: token.address,
-      amount,
       payload,
       reserve,
       ...(hub && { hubCalldata: lastTx(built.steps).data }),
@@ -217,7 +224,7 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
   await mmRecords.checkRoom();
   // Read together, and awaited in the guards' order: an earlier refusal stands.
   const position = positionOf(chain.key, address);
-  const payout = reading(side.chain, () => payoutRoom(side.chain.key, token.address));
+  const payout = chainRead(side.chain, () => payoutRoom(side.chain.key, token.address));
   const notHub = input.toAddress ? checkNotHubWallet(toAddress, address) : undefined;
   for (const read of [position, payout, notHub]) read?.catch(() => {});
   const reserve = await reserveOf(side);
@@ -250,7 +257,7 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
     address,
   );
 
-  const payload = mmPayload(action, {
+  const payload = mmOutPayload(action, {
     hubWallet,
     dstChainKey: dstToken.chainKey,
     dstAddress: toAddress,
@@ -262,7 +269,7 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
   const hub = source.kind === "hub";
   const [ran] = await Promise.all([
     // From Sonic the message is the hub's own transaction, simulated once built.
-    hub || reading(HUB, () => simulateMmMessage({ srcChainKey: chain.key, srcAddress: address, hubWallet, payload })),
+    hub || chainRead(HUB, () => simulateMmMessage({ srcChainKey: chain.key, srcAddress: address, hubWallet, payload })),
     probed(source),
   ]);
   if (!ran) throw hubRefused(action, side);
@@ -280,11 +287,9 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
       srcAddress: address,
       hubWallet,
       token: token.address,
-      amount,
       payload,
       reserve,
       dstChainKey: side.chain.key,
-      dstAddress: toAddress,
       ...(hub && { hubCalldata: lastTx([step]).data }),
     },
     {
@@ -313,7 +318,7 @@ async function registerStep(recipient: Recipient, source: Source, sender: string
     return undefined;
   }
   if ((await readRecipient(recipient)) !== "not_ready") return undefined;
-  const tx = await reading(source.chain, () => nearStorageTx(recipient.token.address, recipient.address, sender));
+  const tx = await chainRead(source.chain, () => nearStorageTx(recipient.token.address, recipient.address, sender));
   return toNonEvmStep("register", "NEAR", source.chain.key, tx);
 }
 
@@ -341,30 +346,9 @@ function positionTarget(
   }
   const address = recipientOf(input, from, chain, toType);
   // Its owner withdraws by signing on that chain: an address no action starts from there never could.
-  pinnedSourceOf(chain.key)?.adapter.checkSender?.(address, {
-    many: SOURCE_WORDS.moneyMarket.many,
-    field: "toAddress",
-  });
+  pinnedSourceOf(chain.key)?.adapter.checkSender?.(address, "moneyMarket", "toAddress");
   const ownAddress = toType === "EVM" ? same(address, from.address) : address === from.address;
   return chain.key === from.chain.key && ownAddress ? undefined : { chain, address };
-}
-
-/**
- * A named NEAR account that doesn't exist yet is the first to register it's, and so would be a position named for it.
- * An implicit one (64-hex) is its key's from the start, as every other family's address is.
- */
-async function checkOwnerExists({ chain, address }: { chain: ChainInfo; address: string }): Promise<void> {
-  const catalog = getMoneyMarketCatalog();
-  if (catalog.chains[chain.key]?.type !== "NEAR" || HEX_64.test(address)) return;
-  const native = nativeToken(catalog, chain.key) ?? catalog.natives?.[chain.key];
-  if (!native)
-    throw new ActionError("UPSTREAM_UNAVAILABLE", `The money market token list has no native token for ${chain.name}.`);
-  if ((await reading(chain, () => walletBalance(chain.key, address, native))) !== null) return;
-  throw new ActionError(
-    "INVALID_ADDRESS",
-    `${address} isn't an account on ${chain.name} yet: whoever registers that name would own the position.`,
-    { details: { field: "toAddress" }, recovery: ask("toAddress") },
-  );
 }
 
 /** "max" of the native coin: the coin pays the chain's fees too, so all of it can't go. */
@@ -387,9 +371,7 @@ const askedAmount = (amount: string, token: { decimals: number }, hasMax: boolea
 /** The source `action` starts from on the chain, and the wallet's address there, as the chain spells one. */
 function senderOf(action: MmAction, chain: ChainInfo, given: string): { source: Source; address: string } {
   const source = mmSourceFor(chain, action);
-  const address = checkAddress(given, chain, "address", "moneyMarket");
-  source.adapter.checkSender?.(address, { many: SOURCE_WORDS.moneyMarket.many, field: "address" });
-  return { source, address };
+  return { source, address: checkSenderAddress(given, chain, source, "moneyMarket", "address") };
 }
 
 /**
@@ -398,7 +380,7 @@ function senderOf(action: MmAction, chain: ChainInfo, given: string): { source: 
  */
 function probed({ adapter, chain }: Source): Promise<unknown> | undefined {
   const { probe } = adapter;
-  return probe && reading(chain, () => probe(chain.key));
+  return probe && chainRead(chain, () => probe(chain.key));
 }
 
 /**
@@ -464,7 +446,7 @@ function checkPayoutChain(action: MmOutAction, { chain, token }: ChainSide, fiel
 
 /** The reserve the chain's token maps to. */
 const reserveOf = ({ chain, token }: ChainSide): Promise<MmReserve> =>
-  reading(HUB, () => reserveFor(chain.key, token.address));
+  chainRead(HUB, () => reserveFor(chain.key, token.address));
 
 /** The SDK built no call list or step to hand out for what the guards passed: the same call fails the same way. */
 function notBuilt(action: MmAction, chain: ChainInfo): ActionError {
@@ -538,14 +520,7 @@ async function nonEvmDeposit(kind: MmInAction, source: Source, deposit: MmDeposi
   const { depositStep } = adapter;
   if (!depositStep) throw notBuilt(kind, chain);
   const { hubWallet: to, ...sent } = deposit;
-  // The SDK reads the chain to build it (account, blockhash, coins, fees), and a wallet it can't build for fails the
-  // same way as an outage.
-  const raw = await buildNonEvmDeposit({ ...sent, to }).catch(() => {
-    throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't prepare the ${kind} on ${chain.name} right now.`, {
-      explain: "The wallet must hold the amount plus fees and have sent a transaction before.",
-      details: { retryAfterSec: 60 },
-    });
-  });
+  const raw = await builtDeposit(kind, chain, { ...sent, to });
   return { steps: [await checked(kind, chain, () => depositStep(source, raw, undefined, kind))] };
 }
 
@@ -554,7 +529,7 @@ async function nonEvmDeposit(kind: MmInAction, source: Source, deposit: MmDeposi
  * refusal a spoke's simulation gives.
  */
 async function ranOnHub(action: MmAction, side: ChainSide, { from, to, value, data }: StepTx | EvmTx) {
-  const ran = await reading(HUB, () => simulateHubTx({ from, to, value: BigInt(value), data }));
+  const ran = await chainRead(HUB, () => simulateHubTx({ from, to, value: BigInt(value), data }));
   if (!ran) throw hubRefused(action, side);
 }
 
@@ -587,17 +562,8 @@ const legOf = ({ chain, token }: ChainSide, amount: bigint): MmLeg => ({
 async function ready(
   built: Pick<
     MmRecord,
-    | "action"
-    | "srcChainKey"
-    | "srcAddress"
-    | "hubWallet"
-    | "position"
-    | "token"
-    | "dstChainKey"
-    | "dstAddress"
-    | "hubCalldata"
+    "action" | "srcChainKey" | "srcAddress" | "hubWallet" | "position" | "token" | "dstChainKey" | "hubCalldata"
   > & {
-    amount: bigint;
     payload: string;
     reserve: MmReserve;
   },
@@ -606,16 +572,11 @@ async function ready(
     "status" | "action" | "actionId" | "expiresAt" | "expiresInSec" | "address" | "hubWallet" | "reserve"
   >,
 ): Promise<MmQuote> {
-  const { amount, payload, reserve, ...record } = built;
+  const { payload, reserve, ...record } = built;
   const prepared = Date.now();
   const sendBy = prepared + SIGN_WINDOW_MS;
   const kept = await mmRecords.put(
-    {
-      ...record,
-      reserve: reserve.vault,
-      amount: amount.toString(),
-      relayData: { address: record.hubWallet, payload },
-    },
+    { ...record, relayData: { address: record.hubWallet, payload } },
     prepared + MM_KEEP_MS,
   );
   return {

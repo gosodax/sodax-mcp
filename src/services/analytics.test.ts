@@ -408,6 +408,24 @@ describe("tool call records", () => {
     });
   });
 
+  it("logs a money market payout's chain as the destination", async () => {
+    const { call, info } = await wrapTool(
+      undefined,
+      async () => ({
+        content: [],
+        structuredContent: {
+          status: "ready",
+          chain: { key: "0xa4b1.arbitrum" },
+          receive: { chain: { key: "0x2105.base" }, amount: "5", symbol: "USDC" },
+        },
+      }),
+      "moneyMarketActions",
+    );
+    await call();
+    const [record] = info.mock.calls.at(-1) as [Record<string, unknown>];
+    expect(record).toMatchObject({ "chain.key": "0xa4b1.arbitrum", "dst_chain.key": "0x2105.base" });
+  });
+
   it.each([
     ["UPSTREAM_5XX", 503, "warn"],
     ["UPSTREAM_4XX", 400, "info"],

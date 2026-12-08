@@ -13,7 +13,13 @@ import { checkRecipient } from "../shared/destination.js";
 import { ActionError } from "../shared/errors.js";
 import { ask } from "../shared/recovery.js";
 import { checkAddress } from "../shared/resolver.js";
-import { type AddressField, EVM_BURN_ADDRESS, addressesNeeded, resolveSide } from "../shared/sides.js";
+import {
+  type AddressField,
+  EVM_BURN_ADDRESS,
+  addressesNeeded,
+  checkSenderAddress,
+  resolveSide,
+} from "../shared/sides.js";
 import type { Batch, Step } from "../shared/sources/types.js";
 import { type CatalogToken, nativeToken } from "../shared/tokens.js";
 import { formatUnits, parseUnits } from "../shared/units.js";
@@ -157,9 +163,8 @@ export async function previewBridge(input: BridgePairInput, partnerFee?: Partner
 export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee): Promise<BridgeQuote> {
   const { from, to, source, amount, delivered, defaultsToSender, fee, networkFee } = checkedPair(input, partnerFee);
   const fromAddress = input.fromAddress
-    ? checkAddress(input.fromAddress, from.chain, "fromAddress", "bridge")
+    ? checkSenderAddress(input.fromAddress, from.chain, source, "bridge")
     : undefined;
-  if (fromAddress) source.adapter.checkSender?.(fromAddress);
   const toAddress = input.toAddress
     ? checkAddress(input.toAddress, to.chain, "toAddress", "bridge")
     : defaultsToSender

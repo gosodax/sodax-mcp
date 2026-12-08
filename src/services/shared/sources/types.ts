@@ -4,6 +4,7 @@
  */
 
 import type { ChainInfo } from "../../sodaxApi.js";
+import type { Product } from "../errors.js";
 import type { EvmTx } from "../evmTx.js";
 import type { Approval, BuiltIntent, Intent, IntentRequest } from "../intent/types.js";
 
@@ -146,10 +147,10 @@ export interface SourceAdapter {
   /** A read a ready quote makes first where building the swap doesn't read the chain, so a dead RPC fails then. */
   probe?(chainKey: string): Promise<unknown>;
   /**
-   * Refuses a sender whose swaps or bridges nothing here is known to follow. `as` words the refusal for another
-   * product: what is sent, in the plural, and the argument that names the sender.
+   * Refuses a sender whose `product` actions nothing here is known to follow, naming `field`, the argument that holds
+   * the address (`fromAddress` by default).
    */
-  checkSender?(address: string, as?: { many: string; field: string }): void;
+  checkSender?(address: string, product: Product, field?: string): void;
   /** The steps the user's wallet sends for the checked intent, checked as far as the family allows. */
   prepareSwap(source: Source, swap: SwapToBuild): Promise<{ steps: Step[]; batch?: Batch }>;
   /** The cancel step for the hub's intent, checked before anyone signs it. */

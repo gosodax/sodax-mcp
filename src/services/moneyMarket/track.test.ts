@@ -41,7 +41,6 @@ const BASE = "0x2105.base";
 // Arbitrum's USDC, its hub asset and its vault, as the packaged config lists them.
 const USDC = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
 const USDC_HUB_ASSET = "0xdB7BdA65c3a1C51D64dC4444e418684677334109";
-const USDC_VAULT = "0xAbbb91c0617090F0028BDC27597Cd0D038F3A833";
 // The relay's own bodies: a 404 for a transaction it has no packet of, a 400 for a chain id it doesn't serve.
 const NO_PACKET = { success: false, message: "requested packet not found" } as const;
 const BAD_CHAIN = { success: false, message: "unsupported chain_id: 999999" } as const;
@@ -65,10 +64,8 @@ const prepare = (
         srcAddress: SENDER,
         hubWallet: receipts[action].hubWallet,
         token: USDC,
-        reserve: USDC_VAULT,
-        amount: "1000000",
         relayData: { address: receipts[action].hubWallet, payload: PAYLOAD },
-        ...((action === "withdraw" || action === "borrow") && { dstChainKey, dstAddress: SENDER }),
+        ...((action === "withdraw" || action === "borrow") && { dstChainKey }),
         ...(hubCalldata && { hubCalldata }),
       },
       NOW + MM_KEEP_MS,
@@ -251,8 +248,6 @@ describe("trackMoneyMarket", () => {
                 hubWallet: sender,
                 position: { chainKey: BASE, address: SENDER, hubWallet: owner },
                 token: USDC,
-                reserve: USDC_VAULT,
-                amount: "1000000",
                 relayData: { address: sender, payload: PAYLOAD },
               },
               NOW + MM_KEEP_MS,
@@ -467,7 +462,7 @@ describe("whose a relay packet is", () => {
 
   it("takes a packet that is the record's without reading the chain, and refuses another's as the wrong transaction", async () => {
     const [kase] = sent.cases;
-    const record = { ...recordOf(kase), token: USDC, reserve: USDC_VAULT, amount: "1" };
+    const record = { ...recordOf(kase), token: USDC };
     const { id } = await asKey("sodax_a", () => mmRecords.put(record, NOW + MM_KEEP_MS));
     const { id: othersId } = await asKey("sodax_a", () =>
       mmRecords.put({ ...record, relayData: { address: kase.hubWallet, payload: PAYLOAD } }, NOW + MM_KEEP_MS),

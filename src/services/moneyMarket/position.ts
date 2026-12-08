@@ -5,7 +5,7 @@
 
 import { HUB_CHAIN_KEY } from "@sodax/types";
 import { HEX_64, sameHex } from "../../constants.js";
-import { ActionError, SOURCE_WORDS } from "../shared/errors.js";
+import { ActionError } from "../shared/errors.js";
 import { hubWalletOf } from "../shared/intent/prepare.js";
 import { ask } from "../shared/recovery.js";
 import { checkAddress, resolveChain, toChain } from "../shared/resolver.js";
@@ -59,10 +59,7 @@ export const addressChains = (address: string): ChainInfo[] =>
     .filter(chain => {
       try {
         checkAddress(address, chain, "address", "moneyMarket");
-        pinnedSourceOf(chain.key)?.adapter.checkSender?.(address, {
-          many: SOURCE_WORDS.moneyMarket.many,
-          field: "address",
-        });
+        pinnedSourceOf(chain.key)?.adapter.checkSender?.(address, "moneyMarket", "address");
         return true;
       } catch {
         return false;
@@ -187,8 +184,8 @@ function partsAfter(summary: MmUserSummary, reserve: MmReserve, { action, amount
   const parts = partsOf(summary);
   const { threshold } = reserveIn(summary, reserve);
   const debtSide = action === "borrow" || action === "repay";
-  // A supply or a withdraw of what doesn't count leaves the health factor as it is, priced or not.
-  if (!debtSide && threshold === 0) return parts;
+  // A supply or a withdraw of what doesn't count, or with no debt, leaves the health factor as it is, priced or not.
+  if (!debtSide && (threshold === 0 || parts.debt <= NO_DEBT_USD)) return parts;
   const usd = tokensOf(amount, reserve.decimals) * priced(reserve);
   const signed = action === "supply" || action === "borrow" ? usd : -usd;
   return debtSide

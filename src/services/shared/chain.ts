@@ -102,11 +102,17 @@ function sameConfigAddress(a: string, b: string): boolean {
   return spelling(a) === spelling(b);
 }
 
-/** A failed read is `CHAIN_UNAVAILABLE`, carrying no RPC text. Its record is the read's own ("Chain read", sodax.ts). */
+/**
+ * A failed read is `CHAIN_UNAVAILABLE`, carrying no RPC text; a refusal the read itself made stands. Its record is the
+ * read's own ("Chain read", sodax.ts).
+ */
 export async function chainRead<T>(chain: ChainInfo, read: () => Promise<T>): Promise<T> {
   try {
     return await read();
-  } catch {
-    throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't read ${chain.name} right now.`);
+  } catch (error) {
+    if (error instanceof ActionError) throw error;
+    throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't read ${chain.name} right now.`, {
+      details: { chainKey: chain.key },
+    });
   }
 }

@@ -3,9 +3,12 @@
  * for it, or a Stellar account without a trustline, get stuck. Checked through the SDK.
  */
 
+import { spokeChainConfig } from "@sodax/types";
+import { HEX_64 } from "../../constants.js";
 import { logger } from "../logger.js";
-import { recipientReady } from "../sodax.js";
+import { recipientReady, walletBalance } from "../sodax.js";
 import { ActionError, type Product } from "./errors.js";
+import { ask } from "./recovery.js";
 
 export type RecipientCheck = "not_needed" | "ok";
 
@@ -33,16 +36,53 @@ const NOT_READY = {
   }),
 };
 
-/** Whether the recipient can hold the token now, as a value; a read that fails is `UPSTREAM_UNAVAILABLE`. */
-export async function readRecipient(recipient: Recipient): Promise<RecipientCheck | "not_ready"> {
-  const { chainType, chainName, token, address, amount } = recipient;
-  if (chainType !== "NEAR" && chainType !== "STELLAR") return "not_needed";
+type Account = Pick<Recipient, "chainKey" | "chainType" | "chainName" | "address">;
+
+async function readOn<T>({ chainKey, chainName }: Account, read: () => Promise<T>): Promise<T> {
   try {
-    return (await recipientReady(chainType, token.address, address, amount)) ? "ok" : "not_ready";
+    return await read();
   } catch {
-    logger.warn({ "dst_chain.key": recipient.chainKey }, "Couldn't check the recipient");
+    logger.warn({ "dst_chain.key": chainKey }, "Couldn't check the recipient");
     throw new ActionError("UPSTREAM_UNAVAILABLE", `Couldn't check the recipient on ${chainName}.`);
   }
+}
+
+// A NEAR implicit account, made for its key by the first transfer to it: 64 hex, or an Ethereum-style one.
+const NEAR_IMPLICIT = (address: string) => HEX_64.test(address) || /^0x[0-9a-f]{40}$/.test(address);
+
+/**
+ * A NEAR account nobody holds yet is refused: a named one exists only once someone registers the name, who then gets
+ * what was sent or credited to it. An implicit one is its key's from the start. Any other chain's passes.
+ */
+export async function checkAccountExists(account: Account, field = "toAddress"): Promise<void> {
+  const { chainKey, chainType, chainName, address } = account;
+  if (chainType !== "NEAR" || NEAR_IMPLICIT(address)) return;
+  // A native balance read is `null` only for an account that doesn't exist.
+  const balance = await readOn(account, () => {
+    const native = (spokeChainConfig as Record<string, { nativeToken?: string } | undefined>)[chainKey]?.nativeToken;
+    if (!native) throw new Error("no native token");
+    return walletBalance(chainKey, address, { address: native });
+  });
+  if (balance !== null) return;
+  throw new ActionError(
+    "INVALID_ADDRESS",
+    `${address} isn't an account on ${chainName} yet: whoever registers that name would get what is sent or credited to it.`,
+    { details: { field }, recovery: ask(field) },
+  );
+}
+
+/**
+ * Whether the recipient can hold the token now, as a value; a NEAR account nobody holds is refused
+ * (`checkAccountExists`), and a read that fails is `UPSTREAM_UNAVAILABLE`.
+ */
+export async function readRecipient(recipient: Recipient): Promise<RecipientCheck | "not_ready"> {
+  const { chainType, token, address, amount } = recipient;
+  if (chainType !== "NEAR" && chainType !== "STELLAR") return "not_needed";
+  const [ready] = await Promise.all([
+    readOn(recipient, () => recipientReady(chainType, token.address, address, amount)),
+    checkAccountExists(recipient),
+  ]);
+  return ready ? "ok" : "not_ready";
 }
 
 export async function checkRecipient(recipient: Recipient): Promise<RecipientCheck> {

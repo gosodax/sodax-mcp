@@ -107,6 +107,8 @@ interface SwapOutput {
   /** A side, with its chain; or, in a bridge pairs result, the chain itself. */
   from?: { chain?: { key?: unknown }; key?: unknown };
   to?: { chain?: { key?: unknown }; key?: unknown };
+  /** A money market withdraw's or borrow's payout, with its chain. */
+  receive?: { chain?: { key?: unknown } };
   error?: { code?: unknown };
 }
 
@@ -130,7 +132,7 @@ function resultOutcome(toolName: string, result: unknown): Outcome {
         bridge_id: matching(out.bridgeId, UUID),
         action_id: matching(out.actionId, UUID),
         src_chain: matching(out.from?.chain?.key ?? out.from?.key ?? out.chain?.key, CHAIN_KEY_PATTERN),
-        dst_chain: matching(out.to?.chain?.key ?? out.to?.key, CHAIN_KEY_PATTERN),
+        dst_chain: matching(out.to?.chain?.key ?? out.to?.key ?? out.receive?.chain?.key, CHAIN_KEY_PATTERN),
         usd_bucket: usdBucket(out.usdValue),
       })),
   };

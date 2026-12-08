@@ -6,6 +6,7 @@
  * doesn't look like one is dropped rather than passed on.
  */
 
+import { spokeChainConfig } from "@sodax/types";
 import { z } from "zod";
 import { CACHE_DURATION_MS, CHAIN_KEY_PATTERN, EVM_ADDRESS_PATTERN, ZERO_ADDRESS_PATTERN } from "../../constants.js";
 import { logger } from "../logger.js";
@@ -121,6 +122,29 @@ export function parseCatalog(rawTokens: unknown, rawConfigs: unknown, product: P
 /** The chain's native coin as the catalog lists it, if it marks one. */
 export function nativeToken(catalog: TokenCatalog, chainKey: string): CatalogToken | undefined {
   return catalog.tokens[chainKey]?.find(token => token.isNative);
+}
+
+// The shape the packaged config has; only what's read is named.
+const packagedChains = spokeChainConfig as Record<string, { supportedTokens?: Record<string, unknown> }>;
+
+/**
+ * A catalog built from the SDK's packaged config, with each chain's native coin it leaves out as `natives`: the wallet
+ * pays gas in it, listed or not.
+ */
+export function withNatives(catalog: TokenCatalog): TokenCatalog {
+  const chainKeys = Object.keys(catalog.tokens);
+  const all = parseCatalog(
+    Object.fromEntries(chainKeys.map(key => [key, Object.values(packagedChains[key]?.supportedTokens ?? {})])),
+    spokeChainConfig,
+    catalog.product,
+  );
+  const natives = Object.fromEntries(
+    chainKeys.flatMap(chainKey => {
+      const native = nativeToken(catalog, chainKey) ? undefined : nativeToken(all, chainKey);
+      return native ? [[chainKey, native]] : [];
+    }),
+  );
+  return { ...catalog, natives };
 }
 
 /** The token at `address` on `chainKey`, if the catalog lists it, however the address is spelled. */

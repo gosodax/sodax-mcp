@@ -9,6 +9,7 @@ import { pickOr } from "../shared/recovery.js";
 import { chainOptions, toChain } from "../shared/resolver.js";
 import { pinnedSourceOf } from "../shared/sources/index.js";
 import type { Source, SourceChain, SourceFamily } from "../shared/sources/types.js";
+import { isHubChain, readsRateLimit } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { getMoneyMarketCatalog } from "./catalog.js";
 import { MM_ACTIONS, type MmAction } from "./types.js";
@@ -105,7 +106,7 @@ export function payoutChains(): string[] {
 }
 
 /**
- * Whether nothing about a chain's rate limit goes unread here: an EVM spoke's is read, and the hub, which pays out in
- * its own transaction, has none. Elsewhere a payout goes unchecked against it.
+ * Whether nothing about a chain's rate limit goes unread here: an EVM spoke's and NEAR's are read (`readsRateLimit`),
+ * and the hub, which pays out in its own transaction, has none. Elsewhere a payout goes unchecked against it.
  */
-export const rateLimitReadable = (chainKey: string): boolean => pinnedSourceOf(chainKey)?.adapter.family === "EVM";
+export const rateLimitReadable = (chainKey: string): boolean => isHubChain(chainKey) || readsRateLimit(chainKey);

@@ -4,7 +4,7 @@
  * shares and a listing's rate limits are cached here as long.
  */
 
-import { moneyMarketConfig, moneyMarketSupportedTokens } from "@sodax/types";
+import { type XToken, moneyMarketConfig, moneyMarketSupportedTokens } from "@sodax/types";
 import { sameHex } from "../../constants.js";
 import { ActionError } from "../shared/errors.js";
 import { resolveChain, toChain } from "../shared/resolver.js";
@@ -76,28 +76,16 @@ export interface Market {
 
 const cache = new TtlCache(30_000);
 
-/** One read per key while it is fresh, shared by the callers that arrive while it runs. A failed read isn't kept. */
-function cached<T>(key: string, read: () => Promise<T>): Promise<T> {
-  const held = cache.get<Promise<T>>(key);
-  if (held) return held;
-  const reading = Promise.resolve().then(read);
-  cache.set(key, reading);
-  reading.catch(() => {
-    if (cache.get(key) === reading) cache.delete(key);
-  });
-  return reading;
-}
-
 /** Test only. */
 export function clearMarketsCache(): void {
   cache.clear();
   clearReservesSnapshot();
 }
 
-const sharesOf = (vault: string) => cached(`shares:${vault.toLowerCase()}`, () => vaultShares(vault));
+const sharesOf = (vault: string) => cache.shared(`shares:${vault.toLowerCase()}`, () => vaultShares(vault));
 /** A chain's rate limit on a token as a listing shows it: up to 30 seconds old. A prepare reads its own afresh. */
 const listedLimit = (token: CatalogToken) =>
-  cached(`limit:${token.chainKey}:${token.address}`, () => spokeRateLimit(token.chainKey, token.address));
+  cache.shared(`limit:${token.chainKey}:${token.address}`, () => spokeRateLimit(token.chainKey, token.address));
 
 interface Listed {
   token: CatalogToken;
@@ -111,11 +99,11 @@ let listed: Listed[] | undefined;
 function listedTokens(): Listed[] {
   if (listed) return listed;
   const catalog = getMoneyMarketCatalog();
-  const packaged = moneyMarketSupportedTokens as unknown as Record<string, { address?: unknown; vault?: unknown }[]>;
+  const packaged: Record<string, readonly XToken[]> = moneyMarketSupportedTokens;
   listed = Object.entries(packaged).flatMap(([chainKey, entries]) =>
     entries.flatMap(({ address, vault }) => {
-      const token = typeof address === "string" ? findToken(catalog, chainKey, address) : undefined;
-      return token && typeof vault === "string" ? [{ token, vault }] : [];
+      const token = findToken(catalog, chainKey, address);
+      return token ? [{ token, vault }] : [];
     }),
   );
   return listed;
@@ -218,17 +206,31 @@ export function capLeft(reserve: MmReserve, action: "supply" | "borrow", aheadMs
 }
 
 /**
+ * What in the reserve's state shuts `action`, if anything. A frozen reserve still takes a withdraw or a repay. bnUSD is
+ * borrowed from and repaid to its debt reserve, so those two go by that reserve's state.
+ */
+export function shutBy(
+  reserve: MmReserve,
+  action: MmAction,
+): "inactive" | "paused" | "frozen" | "borrowing_off" | undefined {
+  const state = ((action === "borrow" || action === "repay") && reserve.debtState) || reserve;
+  if (!state.active) return "inactive";
+  if (state.paused) return "paused";
+  if ((action === "supply" || action === "borrow") && state.frozen) return "frozen";
+  if (action === "borrow" && !state.borrowingEnabled) return "borrowing_off";
+  return undefined;
+}
+
+/**
  * How much `action` can still move through the reserve by its state, cap and liquidity, in its vault token base
  * units: 0 where its state shuts the action, `null` where nothing bounds it. A frozen reserve still takes a withdraw
  * or a repay. A figure offered to an agent: the caps leave the interest until a build sent at the latest runs.
  */
 export function reserveRoom(reserve: MmReserve, action: MmAction): bigint | null {
-  if (!reserve.active || reserve.paused) return 0n;
-  if ((action === "supply" || action === "borrow") && reserve.frozen) return 0n;
+  if (shutBy(reserve, action)) return 0n;
   if (action === "supply") return capLeft(reserve, action, MM_LATEST_SEND_MS);
   if (action === "withdraw") return liquidityFor(reserve, action);
   if (action === "repay") return null;
-  if (!reserve.borrowingEnabled) return 0n;
   const cap = capLeft(reserve, action, MM_LATEST_SEND_MS);
   return cap !== null && cap < reserve.availableLiquidity ? cap : reserve.availableLiquidity;
 }

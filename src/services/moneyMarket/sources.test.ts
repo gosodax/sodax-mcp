@@ -104,8 +104,9 @@ describe("the payout chains", () => {
     expect(keys).not.toEqual(expect.arrayContaining(["bitcoin"]));
   });
 
-  it("leave no rate limit unread on an EVM spoke or on the hub, which has none", () => {
-    for (const key of [ARBITRUM, SONIC]) expect(rateLimitReadable(key)).toBe(true);
-    for (const key of [SUI, ...NON_EVM, "no-such-chain"]) expect(rateLimitReadable(key)).toBe(false);
+  it("leave no rate limit unread on an EVM spoke, on NEAR, or on the hub, which has none", () => {
+    for (const key of [ARBITRUM, SONIC, "near"]) expect(rateLimitReadable(key)).toBe(true);
+    const unread = [SUI, ...NON_EVM.filter(key => key !== "near"), "no-such-chain"];
+    for (const key of unread) expect(rateLimitReadable(key)).toBe(false);
   });
 });

@@ -14,7 +14,6 @@ import {
   checkWithin,
   mostOut,
   positionAmount,
-  reading,
   toChainUnits,
   toVaultUnits,
 } from "./guards.js";
@@ -86,6 +85,20 @@ describe("the reserve's state", () => {
   it("lets a withdraw and a repay through a frozen reserve", () => {
     expect(() => checkReserve(reserve({ frozen: true }), "withdraw", usdc(1), SIDE)).not.toThrow();
     expect(() => checkReserve(reserve({ frozen: true }), "repay", usdc(1), SIDE)).not.toThrow();
+  });
+
+  it("goes by bnUSD's debt reserve for a borrow and a repay, by its vault reserve for the rest", async () => {
+    const open = { active: true, paused: false, frozen: false, borrowingEnabled: true };
+    const frozenDebt = reserve({ debtState: { ...open, frozen: true } });
+    const borrow = await refusalOf(() => checkReserve(frozenDebt, "borrow", usdc(1), SIDE));
+    expect(borrow).toMatchObject({ code: "RESTRICTED_TOKEN", details: { reason: "frozen" } });
+    expect(() => checkReserve(frozenDebt, "supply", usdc(1), SIDE)).not.toThrow();
+    const pausedDebt = reserve({ debtState: { ...open, paused: true } });
+    const repay = await refusalOf(() => checkReserve(pausedDebt, "repay", usdc(1), SIDE));
+    expect(repay).toMatchObject({ details: { reason: "paused" } });
+    expect(() => checkReserve(pausedDebt, "withdraw", usdc(1), SIDE)).not.toThrow();
+    // The vault reserve's own state no longer shuts a borrow its debt reserve takes.
+    expect(() => checkReserve(reserve({ frozen: true, debtState: open }), "borrow", usdc(1), SIDE)).not.toThrow();
   });
 
   it("refuses a supply over the cap with the room left, in the chain token's units", async () => {
@@ -395,19 +408,6 @@ describe("the health factor", () => {
       expect(mostOut(inCategory, barred, "borrow")).toBe(0n);
     }
     expect(mostOut(inCategory, reserve(), "withdraw")).toBe(units(500));
-  });
-});
-
-describe("a read", () => {
-  it("keeps a refusal the read made, and turns a bare failure into the chain's", async () => {
-    const refusal = Object.assign(new Error("no"), { code: "UNKNOWN_TOKEN" });
-    const { ActionError } = await import("../shared/errors.js");
-    const own = new ActionError("UNKNOWN_TOKEN", "no");
-    await expect(reading(SIDE.chain, async () => Promise.reject(own))).rejects.toBe(own);
-    await expect(reading(SIDE.chain, async () => Promise.reject(refusal))).rejects.toMatchObject({
-      code: "CHAIN_UNAVAILABLE",
-      details: { chainKey: ARBITRUM },
-    });
   });
 });
 

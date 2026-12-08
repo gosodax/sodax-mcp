@@ -78,11 +78,19 @@ export interface MmReserve {
   /** False for a reserve the pool retired: nothing works. */
   active: boolean;
   borrowingEnabled: boolean;
+  /**
+   * bnUSD only: the state of its debt reserve, which a borrow mints from and a repay pays. The SDK merges that reserve
+   * into this one and keeps only its `borrowingEnabled`.
+   */
+  debtState?: ReserveState;
   /** Whether supplying it backs a borrow: the pool allows it and its LTV is above 0. */
   collateral: boolean;
   /** The e-mode categories it is in, with each one's own figures. Empty for most reserves. */
   eModes: MmReserveEMode[];
 }
+
+/** What in a reserve's state lets an action through. */
+export type ReserveState = Pick<MmReserve, "active" | "paused" | "frozen" | "borrowingEnabled">;
 
 /** One reserve a wallet supplied to or borrowed from. */
 export interface MmUserRow {
@@ -156,7 +164,7 @@ export interface VaultShare {
 }
 
 /**
- * An EVM spoke's rate limit on one token: a token bucket every user shares, read on that chain. A payout above
+ * A spoke's rate limit on one token: a token bucket every user shares, read on that chain. A payout above
  * `available` waits for the refill; another user's payout can use it between a prepare and the last hop.
  */
 export interface RateLimit {
@@ -186,15 +194,10 @@ export interface MmRecord extends StoredRecord {
   position?: { chainKey: string; address: string; hubWallet: string };
   /** The chain token's address: the one sent from `srcChainKey` (supply, repay), or paid out on `dstChainKey`. */
   token: string;
-  /** The reserve, by its vault token's address. */
-  reserve: string;
-  /** In base units of `token`, as a decimal string. */
-  amount: string;
   /** What the relay takes with the transaction: the hub wallet and the call list it runs, as hex. */
   relayData: { address: string; payload: string };
-  /** A withdraw's or a borrow's payout: the chain and the recipient there. Unset on a supply or a repay. */
+  /** A withdraw's or a borrow's payout chain. Unset on a supply or a repay. */
   dstChainKey?: string;
-  dstAddress?: string;
   /**
    * From Sonic: the calldata of the transaction the wallet sends, which is the hub's own. The transaction carries it
    * whole, inside a smart wallet's call too (`checkSent`).

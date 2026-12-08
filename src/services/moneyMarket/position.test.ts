@@ -262,6 +262,12 @@ describe("the health factor after an action", () => {
       expect.objectContaining({ code: "UPSTREAM_UNAVAILABLE" }),
     );
   });
+
+  it("needs no price for a withdraw with no debt: no health factor either way", () => {
+    const debtFree = summary({ healthFactor: null, debtUsd: 0, rows: [row()] });
+    const unpriced = reserve({ priceUsd: null });
+    expect(healthFactorAfter(debtFree, unpriced, { action: "withdraw", amount: units(1000) })).toBeNull();
+  });
 });
 
 describe("the largest safe amount", () => {

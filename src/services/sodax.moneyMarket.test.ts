@@ -30,7 +30,8 @@ import {
   clearReservesSnapshot,
   encodeRecipient,
   initSodax,
-  mmPayload,
+  mmInPayload,
+  mmOutPayload,
   mmReserves,
   mmUserSummary,
   simulateHubTx,
@@ -71,11 +72,16 @@ const hubClient = () =>
 // What bnUSD's vault reserve has supplied, and holds, of the vault token: read beside the recording.
 const BNUSD_SUPPLIED = 250_000n * 10n ** 18n;
 const BNUSD_HELD = 240_000n * 10n ** 18n;
+// Its debt reserve's configuration: active, borrowing on, and frozen (bits 56, 58, 57), with an LTV in the low bits.
+const BNUSD_DEBT_CONFIG = (1n << 56n) | (1n << 57n) | (1n << 58n) | 7500n;
 
 /** The pool's reads answer from the recording; `reserves` replaces its reserves. */
 function stubPool(reserves: unknown = RECORDED.reserves) {
   return {
     bnUsd: vi.spyOn(hubClient(), "multicall").mockResolvedValue([BNUSD_SUPPLIED, BNUSD_HELD]),
+    bnUsdDebt: vi
+      .spyOn(LendingPoolService.prototype, "getReserveData")
+      .mockResolvedValue({ configuration: BNUSD_DEBT_CONFIG } as never),
     reserves: vi
       .spyOn(UiPoolDataProviderService.prototype, "getReservesHumanized")
       .mockResolvedValue(reserves as never),
@@ -140,7 +146,7 @@ describe("mmReserves", () => {
 
   it("gives bnUSD its vault reserve's own supply and holdings, and no borrow cap past what can still be minted", async () => {
     setClock();
-    const { bnUsd: read } = stubPool();
+    const { bnUsd: read, bnUsdDebt } = stubPool();
     const bnUsd = await bySymbol("bnUSD");
     const raw = RECORDED.reserves.reservesData.find((reserve: { symbol: string }) => reserve.symbol === "bnUSD");
     expect(bnUsd).toMatchObject({
@@ -150,7 +156,10 @@ describe("mmReserves", () => {
       borrowCap: null,
       totalSupplied: BNUSD_SUPPLIED,
       withdrawable: BNUSD_HELD,
+      // The debt reserve's, which a borrow and a repay go by: the merged entry carries the vault's.
+      debtState: { active: true, frozen: true, borrowingEnabled: true, paused: false },
     });
+    expect(bnUsdDebt).toHaveBeenCalledWith(moneyMarketConfig.bnUSD);
     expect(read).toHaveBeenCalledOnce();
     const [{ contracts }] = read.mock.calls[0] as unknown as [
       { contracts: { address: string; functionName: string }[] },
@@ -159,6 +168,7 @@ describe("mmReserves", () => {
       [raw.aTokenAddress.toLowerCase(), "totalSupply"],
       [moneyMarketConfig.bnUSDVault.toLowerCase(), "balanceOf"],
     ]);
+    expect(await bySymbol("sodaUSDC")).not.toHaveProperty("debtState");
     expect((await bySymbol("sodaUSDC")).withdrawable).toBeUndefined();
   });
 
@@ -510,6 +520,44 @@ describe("spokeRateLimit", () => {
     expect(unset.tokenRead).not.toHaveBeenCalled();
   });
 
+  describe("on NEAR", () => {
+    // Past 2^53, as a 24-decimal token's figures are: a float would round them.
+    const BIG = 123_456_789_012_345_678_901_234_567n;
+    const answer = (json: string) =>
+      vi
+        .spyOn(spokeClients().near.rpcProvider, "query")
+        .mockResolvedValue({ result: [...Buffer.from(json)], logs: [] } as never);
+
+    it("reads the chain's rate limit contract, its u128 figures to the last digit", async () => {
+      const query = answer(
+        `{"rate_per_second":2777777,"max_available":${BIG},"available":${BIG - 1n},"last_updated":1796693897}`,
+      );
+      expect(await spokeRateLimit("near", "usdc.near")).toEqual({
+        available: BIG - 1n,
+        max: BIG,
+        ratePerSecond: 2_777_777n,
+      });
+      expect(query).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request_type: "call_function",
+          account_id: spokeChainConfig.near.addresses.rateLimit,
+          method_name: "get_rate_limit",
+          args_base64: Buffer.from('{"token":"usdc.near"}').toString("base64"),
+        }),
+      );
+    });
+
+    it("is null for a token with no limit set, not a bucket that lets nothing out", async () => {
+      answer("null");
+      expect(await spokeRateLimit("near", "usdc.near")).toBeNull();
+    });
+
+    it("fails as a bare error on an answer it can't read", async () => {
+      answer('{"available":"7"}');
+      await expect(spokeRateLimit("near", "usdc.near")).rejects.toThrow(new Error(FAILED));
+    });
+  });
+
   it("fails as a bare error when a read fails, the getter's included", async () => {
     stubSpoke(requestFailed());
     await expect(spokeRateLimit("0xa.optimism", USER)).rejects.toThrow(new Error(FAILED));
@@ -587,10 +635,10 @@ const outParams = (golden: GoldenCase, amount = BigInt(golden.params.amount)) =>
 
 const build = (golden: GoldenCase) =>
   golden.action === "supply" || golden.action === "repay"
-    ? mmPayload(golden.action, inParams(golden))
-    : mmPayload(golden.action, outParams(golden));
+    ? mmInPayload(golden.action, inParams(golden))
+    : mmOutPayload(golden.action, outParams(golden));
 
-describe("mmPayload", () => {
+describe("mmInPayload and mmOutPayload", () => {
   const cases: GoldenCase[] = GOLDEN.cases;
 
   it("covers every action, and a payout to another chain for the two that pay out, off EVM too", () => {
@@ -658,7 +706,7 @@ describe("mmPayload", () => {
   it("a borrow with a partner fee pays the partner its share in vault tokens, and the recipient the rest", () => {
     const partnerFee = { address: `0x${"f".repeat(40)}`, bps: 100 };
     const params = { ...outParams(cases[4]), partnerFee };
-    const calls = decodeCalls(mmPayload("borrow", params) as string);
+    const calls = decodeCalls(mmOutPayload("borrow", params) as string);
     expect(calls.map(call => call.function)).toEqual([
       "borrow(address,uint256,uint256,uint16,address)",
       "transfer(address,uint256)",
@@ -675,17 +723,17 @@ describe("mmPayload", () => {
     const paidOut = { chainKey: ARBITRUM, address: USDC.address };
     expect(bridgeAmounts(1_000_000n, paidOut, paidOut, partnerFee).delivered).toBe(990_000n);
     // A withdraw takes no fee, whatever it is given.
-    expect(mmPayload("withdraw", params)).toBe(mmPayload("withdraw", outParams(cases[4])));
+    expect(mmOutPayload("withdraw", params)).toBe(mmOutPayload("withdraw", outParams(cases[4])));
   });
 
   it("is undefined for a token the money market doesn't list, a recipient it can't encode, an unknown chain", () => {
     const supply = inParams(cases[0], 1n);
     const borrow = outParams(cases[4], 1n);
-    expect(mmPayload("supply", { ...supply, token: USER })).toBeUndefined();
-    expect(mmPayload("repay", { ...supply, srcChainKey: "nowhere" })).toBeUndefined();
-    expect(mmPayload("borrow", { ...borrow, token: USER })).toBeUndefined();
-    expect(mmPayload("withdraw", { ...borrow, dstAddress: "not an address" })).toBeUndefined();
-    expect(mmPayload("withdraw", { ...borrow, dstChainKey: "solana" })).toBeUndefined();
+    expect(mmInPayload("supply", { ...supply, token: USER })).toBeUndefined();
+    expect(mmInPayload("repay", { ...supply, srcChainKey: "nowhere" })).toBeUndefined();
+    expect(mmOutPayload("borrow", { ...borrow, token: USER })).toBeUndefined();
+    expect(mmOutPayload("withdraw", { ...borrow, dstAddress: "not an address" })).toBeUndefined();
+    expect(mmOutPayload("withdraw", { ...borrow, dstChainKey: "solana" })).toBeUndefined();
   });
 });
 
