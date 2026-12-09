@@ -18,6 +18,7 @@ import {
   isNativeToken,
   isStellarChainKey,
   isSuiChainKey,
+  moneyMarketConfig,
   solverConfig,
   spokeChainConfig,
 } from "@sodax/types";
@@ -32,7 +33,15 @@ import {
   sameHex,
 } from "../constants.js";
 import { errorName, logger, redact } from "./logger.js";
-import type { MmInAction, MmOutAction, MmReserve, MmUserSummary, RateLimit, VaultShare } from "./moneyMarket/types.js";
+import type {
+  MmAction,
+  MmInAction,
+  MmOutAction,
+  MmReserve,
+  MmUserSummary,
+  RateLimit,
+  VaultShare,
+} from "./moneyMarket/types.js";
 import { TtlCache } from "./ttlCache.js";
 
 type Sdk = typeof import("@sodax/sdk");
@@ -1227,6 +1236,17 @@ export function mmOutPayload(action: MmOutAction, params: MmOutParams): string |
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The pool reserve the SDK's call list for `action` acts on, and so the reserve the pool's event names: the token's
+ * vault, except that bnUSD is borrowed and repaid on its debt reserve (`getBorrowReserve`, `buildRepayData`). Config
+ * only; the token is one a call list was built for.
+ */
+export function mmPoolReserve(action: MmAction, token: ChainToken): string {
+  const { vault } = bridgeToken(token);
+  const { bnUSD, bnUSDVault } = moneyMarketConfig;
+  return (action === "borrow" || action === "repay") && sameHex(vault, bnUSDVault) ? bnUSD : vault;
 }
 
 /** A deposit from a spoke to the user's hub wallet, carrying a supply's or a repay's call list. */

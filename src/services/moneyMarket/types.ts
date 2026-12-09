@@ -184,6 +184,11 @@ export interface MmRecord extends StoredRecord {
   position?: { chainKey: string; address: string; hubWallet: string };
   /** The chain token's address: the one sent from `srcChainKey` (supply, repay), or paid out on `dstChainKey`. */
   token: string;
+  /**
+   * The pool reserve the call list acts on (`mmPoolReserve`), which the pool's event names: an event of another
+   * reserve in the same hub transaction is another action's.
+   */
+  poolReserve: string;
   /** What the relay takes with the transaction: the hub wallet and the call list it runs, as hex. */
   relayData: { address: string; payload: string };
   /** A withdraw's or a borrow's payout chain. Unset on a supply or a repay. */

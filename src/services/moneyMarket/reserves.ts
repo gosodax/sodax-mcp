@@ -4,8 +4,9 @@
  * shares and a listing's rate limits are cached here as long.
  */
 
-import { type XToken, moneyMarketConfig, moneyMarketSupportedTokens } from "@sodax/types";
+import { HUB_CHAIN_KEY, type XToken, moneyMarketConfig, moneyMarketSupportedTokens } from "@sodax/types";
 import { sameHex } from "../../constants.js";
+import { chainRead } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
 import { resolveChain, toChain } from "../shared/resolver.js";
 import { type CatalogToken, findToken } from "../shared/tokens.js";
@@ -317,10 +318,14 @@ export async function supplyRoom(chainKey: string, tokenAddress: string): Promis
 
 /**
  * What can be paid out to a chain in its token now: the vault's share of the chain, under the chain's rate limit.
- * The rate limit is read each time: a prepare decides on it, and every user's payout moves it.
+ * The rate limit is read each time: a prepare decides on it, and every user's payout moves it. A failed read is
+ * `CHAIN_UNAVAILABLE` for the chain read: the hub for the vault, the payout chain for its rate limit.
  */
 export async function payoutRoom(chainKey: string, tokenAddress: string): Promise<PayoutRoom> {
   const { token, vault } = listedToken(chainKey, tokenAddress);
-  const [shares, rateLimit] = await Promise.all([sharesOf(vault), spokeRateLimit(chainKey, token.address)]);
+  const [shares, rateLimit] = await Promise.all([
+    chainRead(toChain(HUB_CHAIN_KEY), () => sharesOf(vault)),
+    chainRead(toChain(chainKey), () => spokeRateLimit(chainKey, token.address)),
+  ]);
   return payoutOf(shares, token, rateLimit);
 }

@@ -326,9 +326,21 @@ describe("one token's reserve and rooms", () => {
     expect(spokeRateLimit).toHaveBeenCalledTimes(2);
   });
 
-  it("fails a payout room whose rate limit can't be read", async () => {
+  it("fails a payout room as the chain whose read failed: the payout chain's rate limit, the hub's vault", async () => {
     vi.mocked(spokeRateLimit).mockRejectedValue(new Error("rpc down"));
-    await expect(payoutRoom(ARBITRUM, ARB_USDC.address)).rejects.toThrow("rpc down");
+    await expect(payoutRoom(ARBITRUM, ARB_USDC.address)).rejects.toMatchObject({
+      code: "CHAIN_UNAVAILABLE",
+      message: "Couldn't read Arbitrum right now.",
+      details: { chainKey: ARBITRUM },
+    });
+    clearMarketsCache();
+    vi.mocked(spokeRateLimit).mockResolvedValue(limit(30_000));
+    vi.mocked(vaultShares).mockRejectedValue(new Error("rpc down"));
+    await expect(payoutRoom(ARBITRUM, ARB_USDC.address)).rejects.toMatchObject({
+      code: "CHAIN_UNAVAILABLE",
+      message: "Couldn't read Sonic right now.",
+      details: { chainKey: "sonic" },
+    });
   });
 
   it("takes a token the vault's read doesn't name as one it takes nothing of", async () => {

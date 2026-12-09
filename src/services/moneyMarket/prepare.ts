@@ -32,6 +32,7 @@ import {
   hubWalletRouter,
   mmInPayload,
   mmOutPayload,
+  mmPoolReserve,
   nearStorageTx,
   simulateHubTx,
   simulateMmDeposit,
@@ -221,7 +222,7 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
   await mmRecords.checkRoom();
   // Read together, and awaited in the guards' order: an earlier refusal stands.
   const position = positionOf(chain.key, address);
-  const payout = chainRead(side.chain, () => payoutRoom(side.chain.key, token.address));
+  const payout = payoutRoom(side.chain.key, token.address);
   const notHub = input.toAddress ? checkNotHubWallet(toAddress, address) : undefined;
   for (const read of [position, payout, notHub]) read?.catch(() => {});
   const reserve = await reserveOf(side);
@@ -577,8 +578,9 @@ async function ready(
   >,
 ): Promise<MmQuote> {
   const { payload, reserve, ...record } = built;
+  const token = { chainKey: record.dstChainKey ?? record.srcChainKey, address: record.token };
   const { id, ...expiry } = await mmRecords.putForSigning(
-    { ...record, relayData: { address: record.hubWallet, payload } },
+    { ...record, poolReserve: mmPoolReserve(record.action, token), relayData: { address: record.hubWallet, payload } },
     MM_KEEP_MS,
   );
   return {

@@ -78,7 +78,6 @@ const openFor = (action: MmAction) =>
     ? `sodax_mm_markets with action: "${action}" lists the reserves open for a ${action} now.`
     : undefined;
 
-/** The reserve's state stops the action whatever the amount: another token may do. */
 /** Why the reserve's state shuts an action, in words. */
 const SHUT: Record<NonNullable<ReturnType<typeof shutBy>>, (symbol: string, action: MmAction) => string> = {
   inactive: (symbol, action) => `The lending pool retired its ${symbol} reserve: no ${action} runs on it.`,
@@ -88,6 +87,7 @@ const SHUT: Record<NonNullable<ReturnType<typeof shutBy>>, (symbol: string, acti
   borrowing_off: symbol => `Borrowing ${symbol} is switched off in the lending pool.`,
 };
 
+/** The reserve's state stops the action whatever the amount: another token may do. */
 const closed = (reason: MmRefusal, message: string, action: MmAction) => {
   const explain = openFor(action);
   return new ActionError("RESTRICTED_TOKEN", message, {
@@ -211,7 +211,7 @@ const PAYOUT_ELSEWHERE =
 export async function checkPayout(
   side: ChainSide,
   amount: bigint,
-  read = chainRead(side.chain, () => payoutRoom(side.chain.key, side.token.address)),
+  read = payoutRoom(side.chain.key, side.token.address),
 ): Promise<PayoutRoom> {
   const { chain, token } = side;
   const room = await read;
@@ -254,10 +254,9 @@ function refill(amount: bigint, seconds: number | undefined, rateLimit: { max: b
     : "";
 }
 
-/** The wallet holds `amount` of the token on its chain. A failed read is the chain's, never a balance of 0. */
 /**
  * What the wallet holds covers `amount`; `undefined` asks for all it holds, refused only when that is none. Returns
- * the balance read.
+ * the balance read. A failed read is the chain's, never a balance of 0.
  */
 export async function checkBalance(side: ChainSide, address: string, amount: bigint | undefined): Promise<bigint> {
   const { chain, token } = side;

@@ -230,9 +230,9 @@ describe("a payout", () => {
     expect(refusal.recovery).toBeUndefined();
   });
 
-  it("is CHAIN_UNAVAILABLE when the payout chain can't be read: never a room of 0", async () => {
+  it("fails with the room's failed read: never a room of 0", async () => {
     vi.mocked(payoutRoom).mockRejectedValue(new Error("rpc down"));
-    await expect(checkPayout(SIDE, usdc(1))).rejects.toMatchObject({ code: "CHAIN_UNAVAILABLE" });
+    await expect(checkPayout(SIDE, usdc(1))).rejects.toThrow("rpc down");
   });
 });
 

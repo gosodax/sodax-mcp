@@ -5,8 +5,8 @@
  * Without a wallet key it is a dry run: the reserves, a position, and a supply built up to the transactions a wallet
  * would sign. Nothing is signed. With `E2E_WALLET_PRIVATE_KEY` it moves real funds on Arbitrum (canary runs on mainnet
  * chains): a supply of USDC, the position read back, then a withdraw of it; with `E2E_BORROW=1` a borrow of a tenth of
- * it and a repay of "max" come before the withdraw. Each action is followed through its result's `nextAction` until
- * terminal.
+ * it and a repay of "max" (or of all the wallet holds, when that is less) come before the withdraw. Each action is
+ * followed through its result's `nextAction` until terminal.
  *
  * Env: MCP_URL (with `?profile=moneyMarket`), SODAX_API_KEY; optional E2E_WALLET_PRIVATE_KEY, AMOUNT (default 1, at
  * most 20), E2E_BORROW=1, RPC_CONFIG (the server's, for its Arbitrum `rpcUrl`). It prints only text it builds: never
@@ -256,8 +256,16 @@ async function run(): Promise<void> {
     const tenth = (Number(env.amount) / 10).toFixed(USDC.decimals);
     const borrowed = await act(env, wallet, "borrow", { ...supply, amount: tenth });
     expect(!borrowed, `borrow prepare: ${refusal(borrowed ?? {})}`);
+    // The debt has accrued since the borrow, and a partner fee came out of it: a wallet holding only what was borrowed
+    // holds less than "max", and the refusal names what it holds.
     const repaid = await act(env, wallet, "repay", { ...supply, amount: "max" });
-    expect(!repaid, `repay prepare: ${refusal(repaid ?? {})}`);
+    if (repaid) {
+      const held = repaid.error?.maxAmount;
+      expect(repaid.error?.reason === "balance" && Number(held) > 0, `repay prepare: ${refusal(repaid)}`);
+      log(`repay: ${held} USDC, all the wallet holds`);
+      const less = await act(env, wallet, "repay", { ...supply, amount: held });
+      expect(!less, `repay prepare: ${refusal(less ?? {})}`);
+    }
     await readPosition(env, address);
   }
 

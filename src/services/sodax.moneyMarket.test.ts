@@ -21,7 +21,7 @@ import {
   toFunctionSignature,
 } from "viem";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { MmInAction, MmOutAction } from "./moneyMarket/types.js";
+import { MM_ACTIONS, type MmInAction, type MmOutAction } from "./moneyMarket/types.js";
 import {
   type MmInParams,
   type MmOutParams,
@@ -32,6 +32,7 @@ import {
   initSodax,
   mmInPayload,
   mmOutPayload,
+  mmPoolReserve,
   mmReserves,
   mmUserSummary,
   simulateHubTx,
@@ -668,6 +669,38 @@ describe("mmInPayload and mmOutPayload", () => {
     expect(mmOutPayload("withdraw", { ...borrow, dstAddress: "not an address" })).toBeUndefined();
     expect(mmOutPayload("withdraw", { ...borrow, dstChainKey: "solana" })).toBeUndefined();
   });
+});
+
+describe("mmPoolReserve", () => {
+  const POOL_CALL = /^(supply|withdraw|borrow|repay)\(/;
+
+  // bnUSD is the one reserve whose borrow and repay go to another reserve, its debt one.
+  it.each(["USDC", "bnUSD"] as const)(
+    "is the reserve the pool call of each %s call list the SDK builds names",
+    symbol => {
+      const { address } = spokeChainConfig[ARBITRUM].supportedTokens[symbol];
+      const amount = 1_000_000n;
+      for (const action of MM_ACTIONS) {
+        const payload =
+          action === "supply" || action === "repay"
+            ? mmInPayload(action, { srcChainKey: ARBITRUM, token: address, amount, hubWallet: HUB_WALLET })
+            : mmOutPayload(action, {
+                hubWallet: HUB_WALLET,
+                dstChainKey: ARBITRUM,
+                dstAddress: USER,
+                token: address,
+                amount,
+              });
+        const pool = decodeCalls(payload as string).filter(
+          call =>
+            call.to.toLowerCase() === moneyMarketConfig.lendingPool.toLowerCase() && POOL_CALL.test(call.function),
+        );
+        expect(pool).toHaveLength(1);
+        const [reserve] = pool[0].args as string[];
+        expect(reserve.toLowerCase()).toBe(mmPoolReserve(action, { chainKey: ARBITRUM, address }).toLowerCase());
+      }
+    },
+  );
 });
 
 describe("buildMmDeposit", () => {

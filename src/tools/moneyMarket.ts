@@ -47,8 +47,6 @@ const TRACK = TRACK_TOOL.moneyMarket;
 
 const CHAIN_FORMS = 'name, ticker or key, e.g. "Arbitrum", "Solana" or "0xa4b1.arbitrum", or EVM chain id';
 const SOURCES =
-  "It can start from any EVM chain, Sonic included, or from Solana, Stellar, NEAR or Injective; another chain is refused with the ones that work.";
-const PAYOUT_SOURCES =
   "It can start from any EVM chain, Sonic included, or from Solana, Sui, Stellar, NEAR or Injective; another chain is refused with the ones that work.";
 const PAYOUT =
   "paid out on that chain or another (toChain; toAddress is then required unless both are EVM chains). Off an EVM chain the payout chain's rate limit can't be read, and the result says so (payoutUnchecked)";
@@ -349,13 +347,13 @@ export function registerMoneyMarketTools(server: McpServer): void {
   const payouts = [
     {
       name: "sodax_mm_withdraw_prepare",
-      description: `Prepare a withdraw from a money market position for the user's wallet to sign: one message from the wallet to its SODAX account, which takes the tokens out of the pool, ${PAYOUT}; no token leaves the wallet. It returns the step, the health factor before and after, and the actionId ${TRACK} needs. ${OWN_POSITION} ${PAYOUT_SOURCES} An amount of "max" withdraws everything supplied of that token as read now; a whole position is one withdraw per row of sodax_mm_position. It refuses an amount that would leave the health factor under 1, more than is supplied, or more than the payout chain can pay now, naming what it can; under 1.5 the result says so, for the user to agree before signing. ${HELD}`,
+      description: `Prepare a withdraw from a money market position for the user's wallet to sign: one message from the wallet to its SODAX account, which takes the tokens out of the pool, ${PAYOUT}; no token leaves the wallet. It returns the step, the health factor before and after, and the actionId ${TRACK} needs. ${OWN_POSITION} ${SOURCES} An amount of "max" withdraws everything supplied of that token as read now; a whole position is one withdraw per row of sodax_mm_position. It refuses an amount that would leave the health factor under 1, more than is supplied, or more than the payout chain can pay now, naming what it can; under 1.5 the result says so, for the user to agree before signing. ${HELD}`,
       args: payoutArgs("withdraw", 'Amount to withdraw, in token units, or "max" for everything supplied'),
       prepare: prepareWithdraw,
     },
     {
       name: "sodax_mm_borrow_prepare",
-      description: `Prepare a borrow against a money market position for the user's wallet to sign: one message from the wallet to its SODAX account, which borrows from the pool, ${PAYOUT}; no token leaves the wallet. It returns the step, the health factor before and after, and the actionId ${TRACK} needs. ${OWN_POSITION} ${PAYOUT_SOURCES} A borrow is a debt that accrues interest and can be liquidated when the health factor falls under 1; a partner fee set on this connection is taken from what is paid out (partnerFee). It refuses an amount above what the collateral allows or the payout chain can pay now, naming what fits; under a health factor of 1.5 the result says so, for the user to agree before signing. ${HELD}`,
+      description: `Prepare a borrow against a money market position for the user's wallet to sign: one message from the wallet to its SODAX account, which borrows from the pool, ${PAYOUT}; no token leaves the wallet. It returns the step, the health factor before and after, and the actionId ${TRACK} needs. ${OWN_POSITION} ${SOURCES} A borrow is a debt that accrues interest and can be liquidated when the health factor falls under 1; a partner fee set on this connection is taken from what is paid out (partnerFee). It refuses an amount above what the collateral allows or the payout chain can pay now, naming what fits; under a health factor of 1.5 the result says so, for the user to agree before signing. ${HELD}`,
       args: payoutArgs("borrow", "Amount to borrow, in token units"),
       prepare: prepareBorrow,
     },

@@ -32,20 +32,23 @@ function addressTopic(address: string): string | undefined {
 }
 
 /**
- * Whether a hub receipt carries the pool's event for `action` naming `hubWallet`: without it the hub ran the packet
- * and the pool did not do the action. The hub wallet is topic 2 of all four: whom a supply or a borrow is on behalf
- * of, and the `user` whose position a withdraw or a repay changes. Only the pool's own logs count.
+ * Whether a hub receipt carries the pool's event for `action` on `reserve` naming `hubWallet`: without it the hub ran
+ * the packet and the pool did not do the action. The reserve is topic 1 of all four, and the hub wallet topic 2: whom
+ * a supply or a borrow is on behalf of, and the `user` whose position a withdraw or a repay changes. Only the pool's
+ * own logs count.
  */
-export function hasPoolEvent(receipt: EvmReceipt, action: MmAction, hubWallet: string): boolean {
+export function hasPoolEvent(receipt: EvmReceipt, action: MmAction, hubWallet: string, reserve: string): boolean {
   const wallet = addressTopic(hubWallet);
-  if (!wallet || receipt.reverted) return false;
+  const asset = addressTopic(reserve);
+  if (!wallet || !asset || receipt.reverted) return false;
   return receipt.logs.some(({ address, topics, data }) => {
-    const [signature, reserve, named] = topics;
-    if (!signature || !reserve || !named) return false;
+    const [signature, onReserve, named] = topics;
+    if (!signature || !onReserve || !named) return false;
     const start = 2 + AMOUNT_WORD[action] * 64;
     return (
       sameHex(address, moneyMarketConfig.lendingPool) &&
       sameHex(signature, POOL_EVENT_TOPICS[action]) &&
+      sameHex(onReserve, asset) &&
       sameHex(named, wallet) &&
       // An event of that signature whose data isn't laid out as Aave's is not the pool's own.
       WORD.test(data.slice(start, start + 64))

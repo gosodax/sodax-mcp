@@ -188,7 +188,8 @@ async function hubRan(sent: Sent<MmRecord>, hubTxHash: string, now: number): Pro
     // The relay saw the hub transaction before this server's node did.
     if (!receipt) return relaying(hubTxHash);
     // Another position's own hub wallet is what the pool's event names; the sender's ran the calls.
-    if (!hasPoolEvent(receipt, record.action, record.position?.hubWallet ?? record.hubWallet)) {
+    const named = record.position?.hubWallet ?? record.hubWallet;
+    if (!hasPoolEvent(receipt, record.action, named, record.poolReserve)) {
       logger.warn(
         { "chain.key": source.chain.key, "record.id": record.id, "tx.hash": txHash, "hub.tx.hash": hubTxHash },
         `The hub ran a money market ${record.action} without the pool's event`,

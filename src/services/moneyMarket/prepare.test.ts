@@ -38,6 +38,7 @@ import {
   ETH_RESERVE,
   SOLANA,
   USDC_RESERVE,
+  USDC_VAULT,
   packagedToken,
   reserve,
   row,
@@ -334,7 +335,7 @@ describe("a repay", () => {
     expect(quote.lowHealthFactor ?? quote.max).toBeUndefined();
     expect(evm(quote).map(({ kind }) => kind)).toEqual(["approve", "repay"]);
     expect(lower(evm(quote)[1].tx.to)).toBe(lower(ASSET_MANAGER));
-    expect((await kept(quote)).relayData).toEqual({ address: HUB_WALLET, payload });
+    expect(await kept(quote)).toMatchObject({ poolReserve: USDC_VAULT, relayData: { address: HUB_WALLET, payload } });
     expect(userHubWallet).not.toHaveBeenCalled();
   });
 
@@ -613,6 +614,7 @@ describe("a withdraw", () => {
       srcChainKey: ARBITRUM,
       token: BASE_USDC.address,
       dstChainKey: BASE,
+      poolReserve: USDC_VAULT,
       relayData: { payload },
     });
   });

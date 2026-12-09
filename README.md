@@ -396,9 +396,9 @@ pool, with no quote, deadline or cancel. From a spoke the call list is simulated
 returned, and the relay's packet, then the pool's own event on the hub, then a payout's last hop are what its status is
 read from; Sonic's own way follows.
 
-In scope: EVM spokes, Sonic, Solana, Stellar, NEAR and Injective as the source of every action, Sui as the source of a
-withdraw or a borrow, and all of them as the payout chain of a withdraw or a borrow (the same chain, or another with
-`toChain`; `toAddress` is required unless both are EVM chains). A non-EVM source signs one step, the SDK's raw
+In scope: EVM spokes, Sonic, Solana, Sui, Stellar, NEAR and Injective as the source of every action and as the payout
+chain of a withdraw or a borrow (the same chain, or another with `toChain`; `toAddress` is required unless both are EVM
+chains). A non-EVM source signs one step, the SDK's raw
 transaction for its wallet, with no approve. From Sonic each action is one transaction on the hub itself: the user's
 wallet router runs the call list in it, a supply or a repay first pulling the token into the hub wallet (so the approve
 goes to that hub wallet) or wrapping native S. It is simulated by an `eth_call` of exactly that transaction, which a
@@ -538,7 +538,7 @@ To run it locally, start a server with `pnpm build && SODAX_ENV=canary API_KEY_E
 
 The workflow then runs `pnpm e2e:bridge` against the same server, started with `SODAX_BRIDGE_TOOLS_ENABLED=true`, whatever the swap did: it checks the bridge tools up to the transactions a wallet would sign, and that the Bridge API's builds still match the server's SDK. A failure there posts the stage `bridge dry run`. Locally: `SODAX_BRIDGE_TOOLS_ENABLED=true SODAX_ENV=canary node dist/index.js`, then `MCP_URL=http://127.0.0.1:3000/mcp?profile=bridge SODAX_API_KEY=… pnpm e2e:bridge`.
 
-`pnpm e2e:money-market` drives the money market tools, by hand only: without a wallet it lists the reserves, reads a position and builds a supply up to the transactions a wallet would sign; with `E2E_WALLET_PRIVATE_KEY` it moves real funds, a supply, the position and a withdraw of it (and with `E2E_BORROW=1` a borrow and a repay of `"max"` in between). Locally: `SODAX_MONEY_MARKET_TOOLS_ENABLED=true SODAX_ENV=canary node dist/index.js`, then `MCP_URL=http://127.0.0.1:3000/mcp?profile=moneyMarket SODAX_API_KEY=… pnpm e2e:money-market`.
+`pnpm e2e:money-market` drives the money market tools, by hand only: without a wallet it lists the reserves, reads a position and builds a supply up to the transactions a wallet would sign; with `E2E_WALLET_PRIVATE_KEY` it moves real funds, a supply, the position and a withdraw of it (and with `E2E_BORROW=1` a borrow and a repay of `"max"`, or of all the wallet holds when that is less, in between). Locally: `SODAX_MONEY_MARKET_TOOLS_ENABLED=true SODAX_ENV=canary node dist/index.js`, then `MCP_URL=http://127.0.0.1:3000/mcp?profile=moneyMarket SODAX_API_KEY=… pnpm e2e:money-market`.
 
 `pnpm e2e:leverage` is the leverage tools' dry run, run by hand for now: the vaults, a deposit from Arbitrum built and checked up to the transactions a wallet would sign, and a withdraw from an address with no shares refused with `NO_SHARES`. Locally: `SODAX_LEVERAGE_TOOLS_ENABLED=true SODAX_ENV=canary node dist/index.js`, then `MCP_URL=http://127.0.0.1:3000/mcp?profile=leverage SODAX_API_KEY=… pnpm e2e:leverage`.
 

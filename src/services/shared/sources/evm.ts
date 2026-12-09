@@ -202,10 +202,6 @@ export function toStepTx(tx: EvmTx, chainId: number): StepTx {
 }
 
 /**
- * The approve and the step it's for as one atomic EIP-5792 batch, for a wallet that batches. A reset stays out: it must
- * land first.
- */
-/**
  * An EVM action's steps: its approves (`approveSteps`), then `tx`, and with any approve the batch that sends them
  * together, where the product takes one (`batchable`).
  */
@@ -231,6 +227,10 @@ export function withApproves(
   return approvals.length > 0 && batchable ? { steps, batch: approveBatch(chainId, from, kind) } : { steps };
 }
 
+/**
+ * The approve and the step it's for as one atomic EIP-5792 batch, for a wallet that batches. A reset stays out: it must
+ * land first.
+ */
 export function approveBatch(chainId: number, from: string, step: Exclude<StepKind, MessageKind>): Batch {
   return {
     replaces: ["approve", step],

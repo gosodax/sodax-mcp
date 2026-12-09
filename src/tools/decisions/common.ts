@@ -275,8 +275,10 @@ export const pairArgsOf = ({
 export const approveText = (allowance: { spender: string; amount: string; symbol: string }) =>
   ` The approve lets the SODAX contract that takes the tokens, ${allowance.spender}, spend ${allowance.amount} ${allowance.symbol}.`;
 
-/** After a price or a preview: the addresses are asked for only once the user wants to go ahead. */
-/** Whether to go ahead (`lead` asks it, a negative yield named, say), and if so the addresses preparing needs. */
+/**
+ * After a price or a preview: whether to go ahead (`lead` asks it, a negative yield named, say), and if so the
+ * addresses preparing needs, asked for only then.
+ */
 export const readyQuestion = (
   fields: readonly AddressField[],
   fromChain: string,

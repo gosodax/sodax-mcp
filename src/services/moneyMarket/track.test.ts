@@ -51,10 +51,15 @@ const packet = (status: string, dst_chain_id = 146, dst_tx_hash = status === "ex
   ({ success: true, data: [{ dst_chain_id, status, dst_tx_hash }] }) as never;
 const NO_EVENT: EvmReceipt = { reverted: false, logs: [] };
 
-/** A record whose hub wallet is the one the recorded hub receipt of that action names. */
+/** A record whose hub wallet and reserve are the ones the recorded hub receipt of that action names. */
 const prepare = (
   action: MmAction,
-  { srcChainKey = ARBITRUM, dstChainKey = BASE, hubCalldata = undefined as string | undefined } = {},
+  {
+    srcChainKey = ARBITRUM,
+    dstChainKey = BASE,
+    hubCalldata = undefined as string | undefined,
+    poolReserve = receipts[action].reserve,
+  } = {},
 ) =>
   asKey("sodax_a", () =>
     mmRecords.put(
@@ -64,6 +69,7 @@ const prepare = (
         srcAddress: SENDER,
         hubWallet: receipts[action].hubWallet,
         token: USDC,
+        poolReserve,
         relayData: { address: receipts[action].hubWallet, payload: PAYLOAD },
         ...((action === "withdraw" || action === "borrow") && { dstChainKey }),
         ...(hubCalldata && { hubCalldata }),
@@ -248,6 +254,7 @@ describe("trackMoneyMarket", () => {
                 hubWallet: sender,
                 position: { chainKey: BASE, address: SENDER, hubWallet: owner },
                 token: USDC,
+                poolReserve: receipts[action].reserve,
                 relayData: { address: sender, payload: PAYLOAD },
               },
               NOW + MM_KEEP_MS,
@@ -273,6 +280,13 @@ describe("trackMoneyMarket", () => {
     it("the pool's event for another wallet is not this record's", async () => {
       const { id } = await prepare("supply");
       vi.mocked(getEvmReceipt).mockResolvedValue(receipts.withdraw.receipt);
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "hub_refused" });
+    });
+
+    it("the pool's event on another reserve, for the same wallet, is not this record's", async () => {
+      // The relay may run two packets of one hub wallet in one hub transaction: a supply that failed beside one that ran.
+      const { id } = await prepare("supply", { poolReserve: receipts.borrow.reserve });
+      vi.mocked(getEvmReceipt).mockResolvedValue(receipts.supply.receipt);
       expect(await track(id)).toMatchObject({ status: "needs_support", reason: "hub_refused" });
     });
 
