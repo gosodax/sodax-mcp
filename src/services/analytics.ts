@@ -109,6 +109,10 @@ interface SwapOutput {
   to?: { chain?: { key?: unknown }; key?: unknown };
   /** A money market withdraw's or borrow's payout, with its chain. */
   receive?: { chain?: { key?: unknown } };
+  /** A tracked money market withdraw's or borrow's payout chain. */
+  toChain?: { key?: unknown };
+  /** A money market supply's or repay's position, when not the sender's own. */
+  position?: { chain?: { key?: unknown } };
   error?: { code?: unknown };
 }
 
@@ -132,7 +136,10 @@ function resultOutcome(toolName: string, result: unknown): Outcome {
         bridge_id: matching(out.bridgeId, UUID),
         action_id: matching(out.actionId, UUID),
         src_chain: matching(out.from?.chain?.key ?? out.from?.key ?? out.chain?.key, CHAIN_KEY_PATTERN),
-        dst_chain: matching(out.to?.chain?.key ?? out.to?.key ?? out.receive?.chain?.key, CHAIN_KEY_PATTERN),
+        dst_chain: matching(
+          out.to?.chain?.key ?? out.to?.key ?? out.receive?.chain?.key ?? out.toChain?.key ?? out.position?.chain?.key,
+          CHAIN_KEY_PATTERN,
+        ),
         usd_bucket: usdBucket(out.usdValue),
       })),
   };

@@ -41,9 +41,42 @@ Add the MCP server URL to your AI coding assistant's configuration:
 
 Works with Claude, Cursor, VS Code, Windsurf, ChatGPT, and other MCP-compatible agents. One connection gives you access to all cross-network API tools and SDK documentation.
 
+### Cline and Roo Code
+
+Both reject `"type": "http"`, and without a `type` they try SSE, which `/mcp` doesn't serve. Each names streamable HTTP
+its own way.
+
+Cline, in `cline_mcp_settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "sodax": {
+      "type": "streamableHttp",
+      "url": "https://mcp.sodax.com/mcp"
+    }
+  }
+}
+```
+
+Roo Code, in its MCP settings or a project's `.roo/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "sodax": {
+      "type": "streamable-http",
+      "url": "https://mcp.sodax.com/mcp"
+    }
+  }
+}
+```
+
+For the swap tools, add `"headers": { "x-api-key": "<your key>" }` to either block, as in [API Key](#api-key).
+
 ### SSE Transport (Legacy)
 
-For clients that don't support streamable HTTP (e.g. Gemini CLI), use the SSE endpoint instead:
+For clients that don't support streamable HTTP, use the SSE endpoint instead:
 
 ```json
 {
@@ -100,9 +133,9 @@ A connection picks which tools it gets with `?profile=<name>` on the URL or the 
 | `all` (default) | The builder tools, plus the swap tools when you send an API key |
 | `builder` | The data, relay and SDK docs tools |
 | `swap` | The swap tools only. Needs an API key |
-| `bridge` | The bridge tools only. Needs an API key; off unless `SODAX_BRIDGE_TOOLS_ENABLED=true` |
-| `leverage` | The leverage-yield vault tools only. Needs an API key; off unless `SODAX_LEVERAGE_TOOLS_ENABLED=true` |
-| `moneyMarket` | The money market tools only. Needs an API key; off unless `SODAX_MONEY_MARKET_TOOLS_ENABLED=true` |
+| `bridge` | The bridge tools only. Needs an API key; off if `SODAX_BRIDGE_TOOLS_ENABLED=false` |
+| `leverage` | The leverage-yield vault tools only. Needs an API key; off if `SODAX_LEVERAGE_TOOLS_ENABLED=false` |
+| `moneyMarket` | The money market tools only. Needs an API key; off if `SODAX_MONEY_MARKET_TOOLS_ENABLED=false` |
 
 An unknown profile is refused with HTTP 400; `swap` without a key with HTTP 403.
 
@@ -172,6 +205,8 @@ every transaction; the server never signs.
    Sonic the intent is on the hub already and is refunded without a relay. To another chain than Sonic, a filled
    swap's arrival is confirmed through the swap service's relay packet for the fill; until then it is `final_hop`. To
    Bitcoin or Injective it stays `final_hop`: the relay calls a packet there executed once it sent the transaction.
+   It stays `final_hop` too, without asking again, when the service refuses that packet: one fill paid that chain out
+   more than once, and the recipient's balance says whether it arrived.
 5. To cancel a submitted swap that hasn't been filled, `sodax_swap_cancel` with the same `txHash` and `quoteId`
    returns the cancel transaction for the wallet to send, built from the quote's own intent and checked before anyone
    signs it; then call it again with `cancelTxHash`. From a spoke the server hands the sent cancel to the relay; from
@@ -350,7 +385,7 @@ The swap tools never sign or move funds. They also:
 
 See [Swapping](#swapping) for the order they're called in.
 
-### Bridges (need an API key; off unless `SODAX_BRIDGE_TOOLS_ENABLED=true`)
+### Bridges (need an API key; off if `SODAX_BRIDGE_TOOLS_ENABLED=false`)
 
 | Tool | Description |
 |------|-------------|
@@ -362,7 +397,7 @@ See [Swapping](#swapping) for the order they're called in.
 `sodax_get_balance` and `sodax_resolve_token` serve the bridge tools too, with `for: "bridge"`: some tokens bridge but
 don't swap.
 
-### Leverage yield (need an API key; off unless `SODAX_LEVERAGE_TOOLS_ENABLED=true`)
+### Leverage yield (need an API key; off if `SODAX_LEVERAGE_TOOLS_ENABLED=false`)
 
 A deposit swaps a token into a vault's shares, which the user's hub wallet (their SODAX account on Sonic) holds, not
 their wallet; a withdraw swaps them back out to a token on any chain. Both are intents on the leverage-yield API
@@ -382,7 +417,7 @@ EVM chains and Sonic.
 `sodax_get_balance` and `sodax_resolve_token` serve the leverage tools as they do the swap tools: a deposit takes any
 token a swap does on the chains it starts from.
 
-### Money market (need an API key; off unless `SODAX_MONEY_MARKET_TOOLS_ENABLED=true`)
+### Money market (need an API key; off if `SODAX_MONEY_MARKET_TOOLS_ENABLED=false`)
 
 Supply, withdraw, borrow and repay on the SODAX lending pool, from the user's own wallet. A position sits in the
 user's hub wallet (their SODAX account on Sonic) for a chain and an address, by default those it was supplied from:
@@ -396,9 +431,9 @@ pool, with no quote, deadline or cancel. From a spoke the call list is simulated
 returned, and the relay's packet, then the pool's own event on the hub, then a payout's last hop are what its status is
 read from; Sonic's own way follows.
 
-In scope: EVM spokes, Sonic, Solana, Sui, Stellar, NEAR and Injective as the source of every action and as the payout
-chain of a withdraw or a borrow (the same chain, or another with `toChain`; `toAddress` is required unless both are EVM
-chains). A non-EVM source signs one step, the SDK's raw
+In scope: EVM spokes, Sonic, Solana, Sui, Stellar, NEAR and Injective as the source of every action, and all of them as
+the payout chain of a withdraw or a borrow (the same chain, or another with `toChain`; `toAddress` is required unless
+both are EVM chains). A non-EVM source signs one step, the SDK's raw
 transaction for its wallet, with no approve. From Sonic each action is one transaction on the hub itself: the user's
 wallet router runs the call list in it, a supply or a repay first pulling the token into the hub wallet (so the approve
 goes to that hub wallet) or wrapping native S. It is simulated by an `eth_call` of exactly that transaction, which a
@@ -572,10 +607,10 @@ Coolify injects these directly into the process environment.
 | `TRANSPORT` | `http` | Transport mode (`http` or `stdio`) |
 | `SODAX_ENV` | `production` | SODAX API host: `production` (`api.sodax.com`) or `canary` (`canary-api.sodax.com`). The relay stays on `api.sodax.com` in both: canary's relay is the testnet one. Anything else stops the server at startup. |
 | `SODAX_API_KEY` | - | stdio only: the SODAX API key (`sodax_…`) forwarded on data API, solver and Swaps API calls; the swap tools need it. Ignored over HTTP, where each client sends its own `x-api-key`. |
-| `MCP_PROFILE` | `all` | stdio only: the tool profile (`builder`, `swap`, `bridge`, `leverage`, `moneyMarket` or `all`); `--profile` wins. `bridge` stops the server at startup unless `SODAX_BRIDGE_TOOLS_ENABLED=true`, `leverage` unless `SODAX_LEVERAGE_TOOLS_ENABLED=true`, and `moneyMarket` unless `SODAX_MONEY_MARKET_TOOLS_ENABLED=true`. |
-| `SODAX_BRIDGE_TOOLS_ENABLED` | `false` | Kill switch for the bridge tools, off until they're released: `true` serves the `bridge` profile (and the bridge tools in `all`). `true` or `false`; anything else stops the server at startup. |
-| `SODAX_LEVERAGE_TOOLS_ENABLED` | `false` | Kill switch for the leverage-yield tools, off until they're released: `true` serves the `leverage` profile (and the leverage tools in `all`). `true` or `false`; anything else stops the server at startup. |
-| `SODAX_MONEY_MARKET_TOOLS_ENABLED` | `false` | Kill switch for the money market tools, off until they're released: `true` serves the `moneyMarket` profile (and the money market tools in `all`). `true` or `false`; anything else stops the server at startup. |
+| `MCP_PROFILE` | `all` | stdio only: the tool profile (`builder`, `swap`, `bridge`, `leverage`, `moneyMarket` or `all`); `--profile` wins. `bridge` stops the server at startup if `SODAX_BRIDGE_TOOLS_ENABLED=false`, `leverage` if `SODAX_LEVERAGE_TOOLS_ENABLED=false`, and `moneyMarket` if `SODAX_MONEY_MARKET_TOOLS_ENABLED=false`. |
+| `SODAX_BRIDGE_TOOLS_ENABLED` | `true` | Kill switch for the bridge tools: `false` turns off the `bridge` profile (and the bridge tools in `all`). `true` or `false`; anything else stops the server at startup. |
+| `SODAX_LEVERAGE_TOOLS_ENABLED` | `true` | Kill switch for the leverage-yield tools: `false` turns off the `leverage` profile (and the leverage tools in `all`). `true` or `false`; anything else stops the server at startup. |
+| `SODAX_MONEY_MARKET_TOOLS_ENABLED` | `true` | Kill switch for the money market tools: `false` turns off the `moneyMarket` profile (and the money market tools in `all`). `true` or `false`; anything else stops the server at startup. |
 | `SODAX_SWAP_TOOLS_ENABLED` | `true` | Kill switch for the swap tools: `false` turns them off without a redeploy of older code (`?profile=swap` then gets HTTP 400, `all` serves the builder tools). `true` or `false`; anything else stops the server at startup. |
 | `API_KEY_ENFORCEMENT` | `enforce` | HTTP only: checks each `x-api-key` against api-auth's keyset (see [API Key](#api-key)). `enforce` refuses a key that fails, `monitor` only records the verdict (`caller.key_check`), `off` checks the key's shape alone. Unless `off`, the server needs the two `API_AUTH_*` values below or it doesn't start. `off`, `monitor` or `enforce`; anything else stops the server at startup. stdio checks the shape alone. |
 | `API_AUTH_URL` | - | api-auth's base URL, `https://auth.sodax.com` in production. `https` only (`http` on localhost). |
@@ -636,14 +671,14 @@ carry (see [Logging](#logging)). `nixpacks.toml` is kept for a nixpacks build, w
 
 ### Operating the swap tools
 
-A prepared swap or bridge leaves a record for its track and cancel calls: the data submit-tx takes back, the key that prepared it, and two facts set once (when it was first tracked, and the cancel its user sent). Records live in the server's memory, where a restart loses them, unless `REDIS_URL` keeps them in Redis (below). `GET /health` says which: `swapQuotes.store` and `bridges.store` are `memory` or `redis`, with `open` (the records kept) and `openUntil` (when the last of them expires).
+A prepared swap or bridge leaves a record for its track and cancel calls: the data submit-tx takes back, the key that prepared it, and facts set once (when it was first tracked, the cancel its user sent, and the deposit relayed for its refund). Records live in the server's memory, where a restart loses them, unless `REDIS_URL` keeps them in Redis (below). `GET /health` says which: `swapQuotes.store` and `bridges.store` are `memory` or `redis`, with `open` (the records kept) and `openUntil` (when the last of them expires).
 
 - A swap's record lives until 40 minutes past its deadline; a bridge's 80 minutes from its prepare (5 to send, 30 of grace, 45 of tracking). A store holds at most 10,000 records and evicts none: a full one refuses new prepares (`RATE_LIMITED`, `reason: "store"`) until records expire. There is no cap per API key, so one key can fill it; keys are enforced, so find it by `caller.key_hash` on the tool-call records and revoke it.
-- A lost record only matters if its transaction was sent and never tracked: track then answers `not_found`, and nothing has submitted it. The swap or bridge service doesn't know the transaction, so a person relays it (`sodax_relay_submit_tx`; the chain's relay id is in `sodax_get_relay_chain_id_map`). A transaction already submitted is the service's from then on, record or not.
+- A lost record only matters if its transaction was sent and never tracked: track then answers `not_found`, and nothing has submitted it. The swap or bridge service doesn't know the transaction, so a person relays it (`sodax_relay_submit_tx`; the chain's relay id is in `sodax_get_relay_chain_id_map`). Solana's chain keeps only the hash of the relay data, so the relay takes the data too (`data`): each prepare from Solana logs it ("Kept the relay data of a prepare whose chain commits only its hash", found by its `quote.id`, `bridge.id` or money market `action.id`). A transaction already submitted is the service's from then on, record or not. A lost record also takes the cancel away (`not_found`): a swap on the hub that isn't filled is refunded by the swap service once its deadline passes, so only an early cancel is lost.
 - A deploy that loses records (any restart while they live in memory, or a release that changes their layout, Redis or not) goes by one procedure. The person who merges (into `development` for staging, into `master` for production; a merge deploys at once) does the wait:
   1. Read `GET /health` and wait until its `openUntil` has passed: new prepares keep pushing it later, so pick a quiet moment.
-  2. Read it again right before merging, and merge only if `open` is `0` for both stores. Otherwise go back to 1.
-  3. The minutes until the new server is up are the only window left: a transaction sent then and not tracked before the restart answers `not_found` after it, and is relayed by hand (above).
+  2. Read it again right before merging, and merge only if `open` is `0` for every store. Otherwise go back to 1. Post that read in the release's PR: its time, and `open` for every store.
+  3. The minutes until the new server is up are the only window left, and prepares aren't paused for it: anything prepared then is lost with its record. One sent and not tracked before the restart answers `not_found` after it, and is relayed by hand (above); one not sent yet is prepared again.
 
   With Redis and the same layout a restart loses nothing, so there is nothing to wait for. Run one replica all the same: the in-process memos (a recent submit, a checked transaction, calls in flight), the rate limits and the alert caps are each server's own.
 - Set `DISCORD_WEBHOOK_URL` in production. In memory, the stop message and a crash alert say how many records were lost (a kill without SIGTERM, such as running out of memory, sends nothing). Two kinds of operator alert remain: a sent transaction submit-tx refused for good ("Sent transaction refused by submit-tx: check it and relay it by hand", 5 an hour), and tool errors that point at a bug or a broken upstream (5 an hour). Past its cap an alert is held and listed in one post at the end of the hour; past 12 held per cap it is only in the logs (`alert: <kind>`). The swap and bridge services page their own operators for a transaction they give up on.

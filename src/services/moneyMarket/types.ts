@@ -1,6 +1,6 @@
 /**
- * What the money market's services and tools share. Types only, so the SDK wrapper, the reads, the follow and the
- * prepares load without each other.
+ * What the money market's services and tools share: types, and the action list with its one guard. It imports nothing
+ * at runtime, so the SDK wrapper, the reads, the follow and the prepares load without each other.
  *
  * Three units meet here, and each field names its own:
  * - a reserve's amounts are base units of the **vault token** (`MmReserve.decimals`, 18 on every reserve so far);
@@ -20,6 +20,9 @@ export type MmAction = (typeof MM_ACTIONS)[number];
 export type MmInAction = "supply" | "repay";
 /** The actions that pay a token out to a chain: one message to the user's hub wallet, moving nothing from the wallet. */
 export type MmOutAction = "withdraw" | "borrow";
+
+export const isInAction = (action: MmAction | undefined): action is MmInAction =>
+  action === "supply" || action === "repay";
 
 /** An e-mode category a reserve is in: the pool's own figures for wallets that entered it. */
 export interface MmReserveEMode {

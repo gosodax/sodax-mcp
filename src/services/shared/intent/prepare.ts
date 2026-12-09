@@ -7,7 +7,7 @@
 import type { PartnerFee } from "../../partnerFee.js";
 import { intentHash, userHubWallet } from "../../sodax.js";
 import type { ChainInfo } from "../../sodaxApi.js";
-import { chainRead } from "../chain.js";
+import { chainRead, logRelayData } from "../chain.js";
 import type { RecipientCheck } from "../destination.js";
 import { ActionError, NOUN } from "../errors.js";
 import { swapMismatch } from "../sources/evm.js";
@@ -217,6 +217,7 @@ export async function keepIntent(
     },
     Number(deadline) * 1000 + INTENT_KEEP_MS,
   );
+  logRelayData(source, { "chain.key": source.chain.key, "quote.id": quoteId }, built.relayData);
   return {
     status: "ready",
     to: { ...summary.to, minimumAmount },

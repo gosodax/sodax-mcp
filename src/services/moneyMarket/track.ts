@@ -31,7 +31,7 @@ import { TtlCache } from "../ttlCache.js";
 import { getMoneyMarketCatalog } from "./catalog.js";
 import { hasPoolEvent } from "./events.js";
 import { MM_WAIT_MS, mmRecords } from "./records.js";
-import type { MmAction, MmRecord } from "./types.js";
+import { type MmAction, type MmRecord, isInAction } from "./types.js";
 
 export type MmTrackInput = { txHash: string; actionId: string };
 
@@ -112,7 +112,7 @@ export function packetIsOf(record: MmRecord, commitsHash: boolean, packet: Relay
     record.relayData.payload,
   ].map(bare);
   const list = commitsHash ? Buffer.from(keccak_256(Buffer.from(own, "hex"))).toString("hex") : own;
-  if (record.action === "withdraw" || record.action === "borrow") {
+  if (!isInAction(record.action)) {
     if (to !== hubWallet || payload !== list) return false;
     // The sender as the hub derives a wallet from it, or as its chain writes it (a NEAR account, a bech32 address).
     const sender = typeof packet.src_address === "string" ? bare(packet.src_address) : undefined;
@@ -205,7 +205,7 @@ async function hubRan(sent: Sent<MmRecord>, hubTxHash: string, now: number): Pro
     }
     poolRan.set(record.id, hubTxHash);
   }
-  if (record.action === "supply" || record.action === "repay") {
+  if (isInAction(record.action)) {
     return { status: "delivered", arrival: "confirmed", hubTxHash };
   }
   const dstChainKey = record.dstChainKey ?? record.srcChainKey;
@@ -270,10 +270,7 @@ export async function trackMoneyMarket({ txHash: named, actionId }: MmTrackInput
   };
   return once([actionId, txHash], async () => {
     const state = await follow(source.kind === "hub" ? FROM_HUB : FROM_SPOKE, { record, source, txHash });
-    const refusedIn =
-      state.status === "needs_support" &&
-      state.reason === "hub_refused" &&
-      (record.action === "supply" || record.action === "repay");
+    const refusedIn = state.status === "needs_support" && state.reason === "hub_refused" && isInAction(record.action);
     const stranded = refusedIn ? await strandedOf(record) : undefined;
     return { ...base, ...state, ...(stranded && { stranded }) };
   });

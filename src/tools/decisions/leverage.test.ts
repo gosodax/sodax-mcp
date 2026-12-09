@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { CancelResult } from "../../services/shared/intent/cancel.js";
-import { LEVERAGE_PRICES, LEVERAGE_READY, VAULT_FACTS } from "../__fixtures__/leverageResults.js";
+import { LEVERAGE_PRICES, LEVERAGE_READY, POSITIONS, VAULT_FACTS } from "../__fixtures__/leverageResults.js";
 import { CANCEL_RESULTS } from "../__fixtures__/trackResults.js";
-import { cancelDecision, quoteDecision, vaultsDecision } from "./leverage.js";
+import { cancelDecision, positionDecision, quoteDecision, trackDecision, vaultsDecision } from "./leverage.js";
 
 const withdrawal = (status: CancelResult["status"], reason?: string) => {
   const result = CANCEL_RESULTS.find(r => r.status === status && (!reason || ("reason" in r && r.reason === reason)));
@@ -22,6 +22,37 @@ describe("the vault list", () => {
     const { nextStep, terminal } = vaultsDecision([]);
     expect(nextStep).toContain("There is no leverage vault to show right now");
     expect(terminal).toBe(true);
+  });
+});
+
+describe("an amount with no USD price", () => {
+  const unpriced = "no USD price";
+  it("is said of each vault whose holdings have none, and only of those", () => {
+    const none = { ...VAULT_FACTS[0], totalAssets: { amount: "120", usd: null } };
+    expect(vaultsDecision([none]).nextStep).toContain(
+      "No USD price now for what lsodaWEETH holds: show it in the asset only, never as $0.",
+    );
+    expect(vaultsDecision(VAULT_FACTS).nextStep).not.toContain(unpriced);
+  });
+
+  it("is said of each holding that has none, and only of those", () => {
+    const some = POSITIONS["every chain, some"];
+    const none = { ...some, rows: some.rows.map(row => ({ ...row, usd: null })) };
+    expect(positionDecision(none).nextStep).toContain(
+      "No USD price now for lsodaWEETH through Arbitrum: show it in the asset only, never as $0.",
+    );
+    expect(positionDecision(some).nextStep).not.toContain(unpriced);
+  });
+
+  it("is said of a delivered deposit's shares that have none", () => {
+    const some = POSITIONS["every chain, some"].rows[0];
+    const delivered = { txHash: "0xaa", quoteId: "q", status: "delivered", arrival: "confirmed", operation: "deposit" };
+    const held = (usd: string | null) =>
+      trackDecision({ ...delivered, held: { ...some, usd } } as Parameters<typeof trackDecision>[0]).nextStep;
+    expect(held(null)).toContain(
+      "worth 0.0013 weETH (no USD price for it now: show it in the asset only, never as $0)",
+    );
+    expect(held("4.98")).toContain("worth 0.0013 weETH (about $4.98)");
   });
 });
 

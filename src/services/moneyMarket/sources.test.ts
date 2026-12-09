@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { toChain } from "../shared/resolver.js";
 import { pinnedSourceOf } from "../shared/sources/index.js";
 import { ARBITRUM, BASE, SOLANA } from "./__fixtures__/reads.js";
-import { holdsPositions, mmChains, mmSourceFor, rateLimitReadable } from "./sources.js";
+import { MM_NON_EVM_CHAINS, isMmChain, mmChains, mmSourceFor, rateLimitReadable } from "./sources.js";
 import { MM_ACTIONS } from "./types.js";
 
 const SONIC = "sonic";
@@ -66,8 +66,13 @@ describe("the money market's chains", () => {
     expect(keys).toEqual(expect.arrayContaining([SONIC, ARBITRUM, BASE, ...NON_EVM]));
     for (const key of keys) expect(pinnedSourceOf(key)).toBeDefined();
     expect(keys).not.toContain("bitcoin");
-    expect(holdsPositions(SUI)).toBe(true);
-    expect(holdsPositions("bitcoin")).toBe(false);
+    expect(isMmChain(SUI)).toBe(true);
+    expect(isMmChain("bitcoin")).toBe(false);
+  });
+
+  it("are named in the tool texts, every non-EVM one and no other", () => {
+    const nonEvm = mmChains().filter(({ key }) => pinnedSourceOf(key)?.adapter.family !== "EVM");
+    expect(MM_NON_EVM_CHAINS.split(/, | or /).sort()).toEqual(nonEvm.map(({ name }) => name).sort());
   });
 
   it("leave no rate limit unread on an EVM spoke or on the hub, which has none", () => {

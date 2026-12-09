@@ -1,8 +1,9 @@
 /**
  * Which source families a vault deposit or withdraw may start from: one table, so switching a family on after its
  * canary run is a data change. Read by prepare, position and cancel, so a family not yet proven is refused before any
- * upstream call. A non-EVM family's withdraw or withdraw cancel also needs its `message` checked (sender, hub wallet,
- * payload) first: today it checks only the program the build calls.
+ * upstream call. A non-EVM family's withdraw and each cancel also need their `message` checked (sender, hub wallet,
+ * payload) first: today it checks only the program the build calls. A deposit's cancel is on with its deposit
+ * (`flow.ts`), so switching a family's deposit on switches that cancel on too.
  */
 
 import { isBitcoinChainKeyType } from "@sodax/sdk";

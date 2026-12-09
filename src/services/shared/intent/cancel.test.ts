@@ -91,9 +91,19 @@ describe("cancelIntent", () => {
     const { id } = await prepare();
     const record = await asKey("sodax_a", () => swapRecords.get(id));
     if (!record || record === "key_mismatch") throw new Error("no record");
-    await swapRecords.refundRelayed(record);
+    await swapRecords.refundRelayed(record, TX);
     vi.mocked(getSubmitTxStatus).mockResolvedValue(null);
     expect(await cancel(id)).toMatchObject({ status: "not_cancellable", reason: "refunding" });
+    expect(buildCancel).not.toHaveBeenCalled();
+  });
+
+  it("doesn't call a deposit refunding for another deposit under the same quote relayed for its refund", async () => {
+    const { id } = await prepare();
+    const record = await asKey("sodax_a", () => swapRecords.get(id));
+    if (!record || record === "key_mismatch") throw new Error("no record");
+    await swapRecords.refundRelayed(record, `0x${"b".repeat(64)}`);
+    vi.mocked(getSubmitTxStatus).mockResolvedValue(null);
+    expect(await cancel(id)).toMatchObject({ status: "not_cancellable", reason: "not_submitted" });
     expect(buildCancel).not.toHaveBeenCalled();
   });
 

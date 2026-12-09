@@ -28,7 +28,15 @@ import {
   supplyRoom,
   tokensOf,
 } from "./reserves.js";
-import type { HealthFactors, MmAction, MmOutAction, MmReserve, MmUserSummary } from "./types.js";
+import {
+  type HealthFactors,
+  type MmAction,
+  type MmInAction,
+  type MmOutAction,
+  type MmReserve,
+  type MmUserSummary,
+  isInAction,
+} from "./types.js";
 
 /** Under it after a withdraw or a borrow, the action is refused: the position could be liquidated at once. */
 export const HEALTH_FACTOR_MIN = 1;
@@ -153,7 +161,7 @@ export function checkReserve(reserve: MmReserve, action: MmAction, amount: bigin
     });
   }
   const liquidity = reserve.availableLiquidity;
-  if ((action === "borrow" || action === "withdraw") && asked > liquidity) {
+  if (!isInAction(action) && asked > liquidity) {
     throw tooLarge(
       "liquidity",
       side,
@@ -174,7 +182,7 @@ export function checkReserve(reserve: MmReserve, action: MmAction, amount: bigin
 }
 
 /** A supply or a repay from `side`: the vault takes its chain's token and has room for `amount`. A repay is a deposit too. */
-export async function checkSupplyRoom(side: ChainSide, amount: bigint, action: MmAction = "supply"): Promise<void> {
+export async function checkSupplyRoom(side: ChainSide, amount: bigint, action: MmInAction = "supply"): Promise<void> {
   const { chain, token } = side;
   const { supported, room } = await chainRead(toChain(HUB_CHAIN_KEY), () => supplyRoom(chain.key, token.address));
   if (!supported) {
@@ -410,7 +418,9 @@ export function mostOut(
   const safe = largestSafe(summary, reserve, action, Math.max(floor, HEALTH_FACTOR_MIN));
   const power = action === "borrow" ? borrowPower(summary, reserve, reserve.decimals) : undefined;
   if (safe === null || power === null) return null;
-  const most = [room, power].reduce<bigint>((least, bound) => (bound != null && bound < least ? bound : least), safe);
+  let most = safe;
+  if (room !== null && room < most) most = room;
+  if (power !== undefined && power < most) most = power;
   const fewest = Math.min(reserve.decimals, ...tokensOf(reserve.vault).map(({ decimals }) => decimals));
   const unit = 10n ** BigInt(reserve.decimals - fewest);
   return most > 0n ? (most / unit) * unit : 0n;

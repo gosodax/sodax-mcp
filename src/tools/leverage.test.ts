@@ -400,6 +400,16 @@ describe("a vault deposit", () => {
     expect(out.nextStep).toContain("The vault's net yield is 4.20% a year now.");
   });
 
+  it.each([
+    ["the shares", 1, 0, { usdValue: "5.00", usdOut: null }],
+    ["the token sent", 0, 1, { usdValue: null, usdOut: "0.00" }],
+  ])("quotes a deposit whose %s the oracle prices at zero, as having no USD price", async (_side, usdc, share, usd) => {
+    stubLeverage();
+    priced(["0xdb7bda65c3a1c51d64dc4444e418684677334109", usdc], [VAULT.address, share]);
+    const out = await call("sodax_leverage_quote", { action: "deposit", ...DEPOSIT });
+    expect(out).toMatchObject({ status: "price", ...usd });
+  });
+
   it("prepares the deposit the SDK builds, the shares going to the user's hub wallet", async () => {
     stubLeverage();
     const out = await call("sodax_leverage_deposit_prepare", { ...DEPOSIT, fromAddress: USER });
