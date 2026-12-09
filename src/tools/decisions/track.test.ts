@@ -105,6 +105,7 @@ describe("what follows a tracked swap", () => {
       terminal: false,
       nextAction: {
         type: "ask_user",
+        question: "What is the quoteId this swap was given when it was prepared?",
         answer: { fields: [{ name: "quoteId" }], call: { tool: "sodax_swap_submit_and_track", args: { txHash: TX } } },
       },
     });

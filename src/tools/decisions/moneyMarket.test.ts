@@ -401,7 +401,7 @@ describe("what follows a tracked money market action", () => {
         nextAction: { type: "done", outcome: "held" },
       });
       expect(decision.nextStep).toBe(
-        `The SODAX hub ran this ${action}'s transaction, but the lending pool did not carry it out. The user's SODAX hub wallet (${stranded.hubWallet}) now holds 1.5 USDC, which the ${action} sent there and the pool didn't take. It doesn't come back by itself, and it isn't lost: SODAX support can recover it. Tell the user to give the transaction hash ${TX} and this result's requestId to the SODAX team on Discord, https://www.sodax.com/discord. ${NO_RESEND(action)}`,
+        `The SODAX hub ran this ${action}'s transaction, but the lending pool did not carry it out. The user's SODAX hub wallet (${stranded.hubWallet}) now holds 1.5 USDC, which includes what the ${action} sent there and the pool didn't take. It doesn't come back by itself, and it isn't lost: SODAX support can recover it. Tell the user to give the transaction hash ${TX} and this result's requestId to the SODAX team on Discord, https://www.sodax.com/discord. ${NO_RESEND(action)}`,
       );
     });
 

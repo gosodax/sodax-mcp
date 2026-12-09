@@ -427,6 +427,23 @@ describe("tool call records", () => {
   });
 
   it.each([
+    ["a tracked payout's chain", { toChain: { key: "0x2105.base" } }],
+    ["a supply's position chain", { position: { chain: { key: "0x2105.base" }, address: "0xabc" } }],
+  ])("logs %s as a money market action's destination", async (_, side) => {
+    const { call, info } = await wrapTool(
+      undefined,
+      async () => ({
+        content: [],
+        structuredContent: { status: "delivered", chain: { key: "0xa4b1.arbitrum" }, ...side },
+      }),
+      "moneyMarketActions",
+    );
+    await call();
+    const [record] = info.mock.calls.at(-1) as [Record<string, unknown>];
+    expect(record).toMatchObject({ "chain.key": "0xa4b1.arbitrum", "dst_chain.key": "0x2105.base" });
+  });
+
+  it.each([
     ["UPSTREAM_5XX", 503, "warn"],
     ["UPSTREAM_4XX", 400, "info"],
   ] as const)("names a data tool's failure (%s) and levels it by whose it is", async (code, status, level) => {

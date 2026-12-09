@@ -235,7 +235,7 @@ function hubRefused({ txHash, action, stranded }: MmTrack): Decision {
   const what = action ?? "money market action";
   const sentIn = isInAction(action);
   const where = stranded
-    ? `The user's SODAX hub wallet (${stranded.hubWallet}) now holds ${stranded.amount} ${stranded.symbol}, which the ${what} sent there and the pool didn't take`
+    ? `The user's SODAX hub wallet (${stranded.hubWallet}) now holds ${stranded.amount} ${stranded.symbol}, which includes what the ${what} sent there and the pool didn't take`
     : `What the ${what} sent sits in the user's SODAX hub wallet, not in their own wallet or in the pool`;
   const funds = sentIn
     ? `${where}. It doesn't come back by itself, and it isn't lost: SODAX support can recover it`
