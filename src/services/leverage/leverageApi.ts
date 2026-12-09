@@ -50,13 +50,14 @@ export const previewWithdraw = (vault: string, assets: bigint) =>
   readUint("/preview/withdraw", { vault, assets: assets.toString() }, "shares");
 
 /**
- * A deposit takes no `toToken`: a refusal whose ask offers another one (no route, no liquidity) asks for the amount
- * alone, or the call it came from couldn't take it.
+ * A deposit takes no `toToken`: a refusal whose ask offers another one (no route, no liquidity) offers another
+ * `fromToken`, since the token sent may be what has no path into the vault, at any amount.
  */
 function depositAsk(error: unknown): never {
   if (!(error instanceof ActionError) || !JSON.stringify(error.recovery ?? {}).includes('"toToken"')) throw error;
   const { code, message, explain, details, retryable } = error;
-  throw new ActionError(code, message, { explain, details, retryable, recovery: ask("amount") });
+  const recovery = ask("amount", { name: "fromToken", optional: true });
+  throw new ActionError(code, message, { explain, details, retryable, recovery });
 }
 
 /** Shares for `amount` of a token sent from a chain. */

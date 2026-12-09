@@ -54,6 +54,8 @@ const SHARES = 2n * 10n ** 18n;
 const TX = `0x${"a".repeat(64)}`;
 const TRACK_WAIT_MS = trackWait.maxMs;
 const DOWN = () => new Response("down", { status: 503 });
+// The solver's answer for a token with no path and for an amount too large alike.
+const NO_PATH = { message: "getDepositQuote failed: No path was found between 0x… and 0x…", code: -4 };
 const LEVERAGE_ONLY = { builder: false, swap: false, bridge: false, leverage: true };
 
 const builder = new Sodax();
@@ -447,6 +449,23 @@ describe("a vault deposit", () => {
     expect(out.nextAction).toMatchObject({ type: "ask_user", answer: { fields: [{ name: "fromToken" }] } });
   });
 
+  // Live, SODA on Base finds no path into any vault at $1 as at $100, while $10,000 of USDC finds one into a vault
+  // holding $2,200: the token sent may be the cause, never the vault's size.
+  it.each([
+    ["quote", "sodax_leverage_quote", "/quote/deposit", { action: "deposit", ...DEPOSIT }],
+    ["build", "sodax_leverage_deposit_prepare", "/intents/deposit", { ...DEPOSIT, fromAddress: USER }],
+  ])("offers another token to send when a deposit's %s finds no route", async (_, tool, route, args) => {
+    stubLeverage({
+      respond: path => (path === route ? Response.json(NO_PATH, { status: 422 }) : undefined),
+    });
+    const out = await call(tool, args);
+    expect(out.error).toMatchObject({ code: "SWAP_REJECTED", reason: "no_route" });
+    expect(out.nextAction).toMatchObject({
+      type: "ask_user",
+      answer: { fields: [{ name: "amount" }, { name: "fromToken", optional: true }] },
+    });
+  });
+
   // Shares too: an amount named in shares is never read as that many tokens.
   it.each(["usd", "shares"])("refuses a deposit counted in %s rather than pricing that many tokens", async unit => {
     const calls = stubLeverage();
@@ -656,6 +675,24 @@ describe("a vault withdraw", () => {
     const out = await call("sodax_leverage_quote", { action: "withdraw", ...WITHDRAW, amount: "max" });
     expect(out.error).toMatchObject({ code: "AMOUNT_TOO_LOW", held: "2" });
     expect(out.error?.suggestedAmount).toBeUndefined();
+  });
+
+  it("names what the vault holds when a withdraw finds no route, asking for another amount or token", async () => {
+    // 120 of the asset at $100.
+    priced([VAULT.asset.address, 100]);
+    const calls = stubLeverage({
+      respond: path => (path === "/quote/withdraw" ? Response.json(NO_PATH, { status: 422 }) : undefined),
+    });
+    holding(SHARES);
+    const out = await call("sodax_leverage_quote", { action: "withdraw", ...WITHDRAW });
+    expect(out.error).toMatchObject({ code: "SWAP_REJECTED", reason: "no_route", totalAssetsUsd: "12000.00" });
+    expect(out.nextStep).toContain(`${VAULT.name} holds about $12,000 in all`);
+    // The vault is read once for the quote, its refusal included.
+    expect(calls.filter(({ path }) => path.startsWith("/total-assets?"))).toHaveLength(1);
+    expect(out.nextAction).toMatchObject({
+      type: "ask_user",
+      answer: { fields: [{ name: "amount" }, { name: "toToken", optional: true }] },
+    });
   });
 
   it("prepares one message to the hub wallet that carries the checked intent", async () => {
