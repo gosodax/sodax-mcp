@@ -41,9 +41,42 @@ Add the MCP server URL to your AI coding assistant's configuration:
 
 Works with Claude, Cursor, VS Code, Windsurf, ChatGPT, and other MCP-compatible agents. One connection gives you access to all cross-network API tools and SDK documentation.
 
+### Cline and Roo Code
+
+Both reject `"type": "http"`, and without a `type` they try SSE, which `/mcp` doesn't serve. Each names streamable HTTP
+its own way.
+
+Cline, in `cline_mcp_settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "sodax": {
+      "type": "streamableHttp",
+      "url": "https://mcp.sodax.com/mcp"
+    }
+  }
+}
+```
+
+Roo Code, in its MCP settings or a project's `.roo/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "sodax": {
+      "type": "streamable-http",
+      "url": "https://mcp.sodax.com/mcp"
+    }
+  }
+}
+```
+
+For the swap tools, add `"headers": { "x-api-key": "<your key>" }` to either block, as in [API Key](#api-key).
+
 ### SSE Transport (Legacy)
 
-For clients that don't support streamable HTTP (e.g. Gemini CLI), use the SSE endpoint instead:
+For clients that don't support streamable HTTP, use the SSE endpoint instead:
 
 ```json
 {
