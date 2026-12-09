@@ -871,6 +871,22 @@ describe("from a chain that isn't an EVM one", () => {
     expect(quote).toMatchObject({ max: true, send: { amount: "400" } });
   });
 
+  it("logs the relay data of a prepare from Solana, whose chain keeps only its hash, by the actionId", async () => {
+    const info = vi.spyOn(logger, "info").mockImplementation(() => undefined);
+    vi.mocked(buildDeposit).mockResolvedValue(NON_EVM.SOLANA.deposit);
+    const quote = await asKey(() => prepareSupply(from("SOLANA")));
+    const { relayData } = await kept(quote);
+    expect(info).toHaveBeenCalledWith(
+      {
+        "chain.key": SOLANA,
+        "action.id": quote.actionId,
+        "relay.address": relayData.address,
+        "relay.payload": relayData.payload,
+      },
+      expect.any(String),
+    );
+  });
+
   it("hands out a JSON step: a Sui-style sender set, bigints as strings, bytes as base64", async () => {
     vi.mocked(buildDeposit).mockResolvedValue(NON_EVM.INJECTIVE.deposit);
     const [injective] = nonEvm(await asKey(() => prepareSupply(from("INJECTIVE"))));

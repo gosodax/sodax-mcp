@@ -11,7 +11,7 @@ import { HUB_CHAIN_KEY } from "@sodax/types";
 import { EVM_ADDRESS_PATTERN, sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
-import { chainRead } from "../shared/chain.js";
+import { chainRead, logRelayData } from "../shared/chain.js";
 import { type Recipient, checkAccountExists, checkRecipient, readRecipient } from "../shared/destination.js";
 import { ActionError } from "../shared/errors.js";
 import { hubWalletOf } from "../shared/intent/prepare.js";
@@ -173,6 +173,7 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
   const onHub = await path.built(built.steps, allowance >= amount);
 
   return ready(
+    source,
     {
       action,
       srcChainKey: chain.key,
@@ -282,6 +283,7 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
   );
   const onHub = await path.built([step]);
   return ready(
+    source,
     {
       action,
       srcChainKey: chain.key,
@@ -569,6 +571,7 @@ const legOf = ({ chain, token }: ChainSide, amount: bigint): MmLeg => ({
 
 /** Keeps what the track call takes, then the result: the build is offered for signing from now. */
 async function ready(
+  source: Source,
   built: Pick<
     MmRecord,
     "action" | "srcChainKey" | "srcAddress" | "hubWallet" | "position" | "token" | "dstChainKey" | "hubCalldata"
@@ -582,10 +585,9 @@ async function ready(
   >,
 ): Promise<MmQuote> {
   const { payload, reserve, ...record } = built;
-  const { id, ...expiry } = await mmRecords.putForSigning(
-    { ...record, relayData: { address: record.hubWallet, payload } },
-    MM_KEEP_MS,
-  );
+  const relayData = { address: record.hubWallet, payload };
+  const { id, ...expiry } = await mmRecords.putForSigning({ ...record, relayData }, MM_KEEP_MS);
+  logRelayData(source, { "chain.key": source.chain.key, "action.id": id }, relayData);
   return {
     status: "ready",
     action: record.action,
