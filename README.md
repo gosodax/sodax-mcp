@@ -41,9 +41,42 @@ Add the MCP server URL to your AI coding assistant's configuration:
 
 Works with Claude, Cursor, VS Code, Windsurf, ChatGPT, and other MCP-compatible agents. One connection gives you access to all cross-network API tools and SDK documentation.
 
+### Cline and Roo Code
+
+Both reject `"type": "http"`, and without a `type` they try SSE, which `/mcp` doesn't serve. Each names streamable HTTP
+its own way.
+
+Cline, in `cline_mcp_settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "sodax": {
+      "type": "streamableHttp",
+      "url": "https://mcp.sodax.com/mcp"
+    }
+  }
+}
+```
+
+Roo Code, in its MCP settings or a project's `.roo/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "sodax": {
+      "type": "streamable-http",
+      "url": "https://mcp.sodax.com/mcp"
+    }
+  }
+}
+```
+
+For the swap tools, add `"headers": { "x-api-key": "<your key>" }` to either block, as in [API Key](#api-key).
+
 ### SSE Transport (Legacy)
 
-For clients that don't support streamable HTTP (e.g. Gemini CLI), use the SSE endpoint instead:
+For clients that don't support streamable HTTP, use the SSE endpoint instead:
 
 ```json
 {
@@ -642,8 +675,8 @@ A prepared swap or bridge leaves a record for its track and cancel calls: the da
 - A lost record only matters if its transaction was sent and never tracked: track then answers `not_found`, and nothing has submitted it. The swap or bridge service doesn't know the transaction, so a person relays it (`sodax_relay_submit_tx`; the chain's relay id is in `sodax_get_relay_chain_id_map`). Solana's chain keeps only the hash of the relay data, so the relay takes the data too (`data`): each prepare from Solana logs it ("Kept the relay data of a prepare whose chain commits only its hash", found by its `quote.id`, `bridge.id` or money market `action.id`). A transaction already submitted is the service's from then on, record or not. A lost record also takes the cancel away (`not_found`): a swap on the hub that isn't filled is refunded by the swap service once its deadline passes, so only an early cancel is lost.
 - A deploy that loses records (any restart while they live in memory, or a release that changes their layout, Redis or not) goes by one procedure. The person who merges (into `development` for staging, into `master` for production; a merge deploys at once) does the wait:
   1. Read `GET /health` and wait until its `openUntil` has passed: new prepares keep pushing it later, so pick a quiet moment.
-  2. Read it again right before merging, and merge only if `open` is `0` for both stores. Otherwise go back to 1. Post that read in the release's PR: its time, and `open` for both stores.
-  3. The minutes until the new server is up are the only window left, and prepares aren't paused for it: a swap or bridge prepared then is lost with its record. One sent and not tracked before the restart answers `not_found` after it, and is relayed by hand (above); one not sent yet is prepared again.
+  2. Read it again right before merging, and merge only if `open` is `0` for every store. Otherwise go back to 1. Post that read in the release's PR: its time, and `open` for every store.
+  3. The minutes until the new server is up are the only window left, and prepares aren't paused for it: anything prepared then is lost with its record. One sent and not tracked before the restart answers `not_found` after it, and is relayed by hand (above); one not sent yet is prepared again.
 
   With Redis and the same layout a restart loses nothing, so there is nothing to wait for. Run one replica all the same: the in-process memos (a recent submit, a checked transaction, calls in flight), the rate limits and the alert caps are each server's own.
 - Set `DISCORD_WEBHOOK_URL` in production. In memory, the stop message and a crash alert say how many records were lost (a kill without SIGTERM, such as running out of memory, sends nothing). Two kinds of operator alert remain: a sent transaction submit-tx refused for good ("Sent transaction refused by submit-tx: check it and relay it by hand", 5 an hour), and tool errors that point at a bug or a broken upstream (5 an hour). Past its cap an alert is held and listed in one post at the end of the hour; past 12 held per cap it is only in the logs (`alert: <kind>`). The swap and bridge services page their own operators for a transaction they give up on.

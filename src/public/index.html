@@ -126,7 +126,7 @@
         "name": "How do I connect this server to my AI agent?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Add https://mcp.sodax.com/mcp to your agent's MCP config. It works with Claude, Cursor, VS Code, Windsurf, ChatGPT and other MCP clients. If yours doesn't support streamable HTTP (Gemini CLI, for example), use https://mcp.sodax.com/sse instead. For the tools that act for a user, also send your SODAX API key in an x-api-key header."
+          "text": "Add https://mcp.sodax.com/mcp to your agent's MCP config. It works with Claude, Cursor, VS Code, Windsurf, ChatGPT and other MCP clients. If yours doesn't support streamable HTTP, use https://mcp.sodax.com/sse instead. For the tools that act for a user, also send your SODAX API key in an x-api-key header."
         }
       },
       {
@@ -1689,7 +1689,10 @@
         For the tools that act for a user, also send your SODAX API key in an <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">x-api-key</code> header. <a href="https://docs.sodax.com/developers/how-to/api-keys">Get a key</a> or <a href="https://docs.sodax.com/sodax-mcp">read how it works</a>.
       </p>
       <p class="contact-info" style="font-size: 0.8125rem; opacity: 0.7;">
-        If your client doesn't support streamable HTTP (Gemini CLI, for example), use the SSE endpoint instead: <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">https://mcp.sodax.com/sse</code>
+        If your client doesn't support streamable HTTP, use the SSE endpoint instead: <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">https://mcp.sodax.com/sse</code>
+      </p>
+      <p class="contact-info" style="font-size: 0.8125rem; opacity: 0.7;">
+        Cline and Roo Code need a type in the block above: <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">"type": "streamableHttp"</code> for Cline, <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">"type": "streamable-http"</code> for Roo Code.
       </p>
     </div>
   </section>
@@ -1768,7 +1771,7 @@
             <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
           </summary>
           <div class="tool-detail">
-            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">Add <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">https://mcp.sodax.com/mcp</code> to your agent's MCP config. It works with Claude, Cursor, VS Code, Windsurf, ChatGPT and other MCP clients. If yours doesn't support streamable HTTP (Gemini CLI, for example), use <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">https://mcp.sodax.com/sse</code> instead. For the tools that act for a user, also send your SODAX API key in an <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">x-api-key</code> header.</p>
+            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">Add <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">https://mcp.sodax.com/mcp</code> to your agent's MCP config. It works with Claude, Cursor, VS Code, Windsurf, ChatGPT and other MCP clients. If yours doesn't support streamable HTTP, use <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">https://mcp.sodax.com/sse</code> instead. For the tools that act for a user, also send your SODAX API key in an <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">x-api-key</code> header.</p>
           </div>
         </details>
 
