@@ -7,7 +7,8 @@
 import { logger } from "../logger.js";
 import { sourceTxHash } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
-import { type Followed, type Sent, afterSend, follow, followWaiting, once, ownRow } from "../shared/follow.js";
+import { type Followed, type Sent, afterSend, follow, followWaiting, once, ownRow, stuck } from "../shared/follow.js";
+import { createdIntentIn } from "../shared/hubTx.js";
 import { toChain } from "../shared/resolver.js";
 import type { Source } from "../shared/sources/types.js";
 import { type FollowState, RETRY_AFTER_SEC, executedOnSend } from "../shared/states.js";
@@ -68,6 +69,16 @@ async function refundExpired(
 export const swapMark = (record: SwapRecord, source: Source) =>
   source.kind === "spoke" ? record.relayData.payload : intentHash(record.intent);
 
+/**
+ * Whether the hub transaction the row names created this quote's intent. A row says only that the relay ran it: a
+ * second deposit under the quote (whose intent the first one created), or one the hub wallet couldn't run, leaves its
+ * funds in the user's hub wallet, where cancelling the intent would undo the other deposit's swap and recover nothing.
+ */
+export async function intentOnHub(record: SwapRecord, row: SubmitTxStatus): Promise<boolean> {
+  const hubTx = row.result?.dstIntentTxHash;
+  return hubTx !== undefined && createdIntentIn(hubTx, intentHash(record.intent));
+}
+
 const SWAP: Followed<SwapRecord, SubmitTxStatus> = {
   product: "swap",
   records: swapRecords,
@@ -88,7 +99,13 @@ const SWAP: Followed<SwapRecord, SubmitTxStatus> = {
   refused: refundExpired,
   mark: ({ record, source }) => swapMark(record, source),
   belongs: ({ record }, row) => rowIsOf(record, row),
-  toState: ({ record }, row, now) => arrival(record, swapState(record, row, now), now),
+  async toState(sent, row, now) {
+    const state = swapState(sent.record, row, now);
+    if (state.status === "failed" && state.funds === "cancel_to_recover" && !(await intentOnHub(sent.record, row))) {
+      return stuck("swap", sent, "held_on_hub");
+    }
+    return arrival(sent.record, state, now);
+  },
   waitUntil: followedUntil,
 };
 

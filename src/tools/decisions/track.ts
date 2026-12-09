@@ -51,6 +51,10 @@ const SUPPORT: Record<NeedsSupport, (what: string) => string> = {
   submit_refused: what => `The SODAX ${what} service refused this transaction, so the ${what} hasn't started`,
   submitted_differently: what =>
     `The SODAX ${what} service already holds this transaction with other ${what} data than this one's`,
+  multiple_messages: what =>
+    `This transaction sends more than one SODAX transfer, so the SODAX ${what} service can't follow this ${what} in it on its own; SODAX's operators were alerted`,
+  held_on_hub: what =>
+    `The SODAX hub received this ${what}'s tokens but couldn't go on with them: they are held on the hub for the user, and SODAX's operators were alerted to recover them`,
   stalled: what => `This ${what} is taking far longer than it should`,
   cancel_unconfirmed: what =>
     `A cancel was sent for this ${what}, but the SODAX ${what} service doesn't show it cancelled`,

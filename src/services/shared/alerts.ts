@@ -1,8 +1,8 @@
 /**
- * Operator alerts: a sent transaction submit-tx refused for good, which only an operator can move on, and tool errors
- * that point at a bug or a broken upstream. Logged, and posted to Discord when configured, at most once a day per
- * kind and fields. They carry enums, chain keys, hashes, ids and a short hash of the caller's key: never an address,
- * the key or error text.
+ * Operator alerts: a sent transaction only an operator can move on (submit-tx refused it, or its funds are stuck), and
+ * tool errors that point at a bug or a broken upstream. Logged, and posted to Discord when configured, at most once a
+ * day per kind and fields. They carry enums, chain keys, hashes, ids and a short hash of the caller's key: never an
+ * address, the key or error text.
  */
 
 import { SODAX_ENV } from "../../constants.js";
@@ -10,13 +10,14 @@ import { COLOR, isDiscordConfigured, postToDiscord, truncate } from "../discord.
 import { logger, redact } from "../logger.js";
 import { callerKeyHash, callerKeyTag } from "../requestContext.js";
 
-export type AlertKind = "submit_refused" | "swap_error" | "bridge_error";
+export type AlertKind = "submit_refused" | "funds_stuck" | "swap_error" | "bridge_error";
 
 /** A tool's own failure, alerted per tool, code, reason and chain from the tools' budget. */
-const isToolError = (kind: AlertKind) => kind !== "submit_refused";
+const isToolError = (kind: AlertKind) => kind === "swap_error" || kind === "bridge_error";
 
 const TITLES: Record<AlertKind, string> = {
   submit_refused: "Sent transaction refused by submit-tx: check it and relay it by hand",
+  funds_stuck: "Sent transaction stuck (see reason): check it, then relay it or recover its funds by hand",
   swap_error: "Swap tool error: a bug, or the swap service built or priced something other than asked",
   bridge_error: "Bridge tool error: a bug, or the bridge service built something other than asked",
 };
@@ -25,8 +26,8 @@ const DEDUPE_MS = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 1_000;
 // Discord allows 1024; a hash or a fixed reason fits well within this.
 const FIELD_VALUE_MAX = 256;
-// Past this many posts an hour an alert is held, and the hour ends with one post listing the held ones. A refused
-// submit is of a transaction this server didn't check as a deposit, so its budget is small and apart from the tools'.
+// Past this many posts an hour an alert is held, and the hour ends with one post listing the held ones. A sent
+// transaction's alerts (refused or stuck) have a small budget, apart from the tools'.
 const POSTS_PER_HOUR = { submits: 5, tools: 5 };
 // Held alerts listed per budget in that post; past this, only logged.
 const MAX_HELD = 12;

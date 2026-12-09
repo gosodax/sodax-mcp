@@ -131,8 +131,8 @@ function wrongTx(product: Product, chain: string, reason: "reverted" | "no_log" 
       `It succeeded but sent nothing to SODAX. ${which}`,
     ],
     unseen: [
-      `${chain}'s node doesn't have that transaction.`,
-      `It may not be a transaction hash on ${chain}. ${which}`,
+      `${chain}'s node doesn't show that transaction yet.`,
+      `One sent through a private relay can stay out of sight for minutes: the same hash works once it shows. It may also not be a transaction hash on ${chain}. ${which}`,
     ],
     other: [
       `That transaction on ${chain} is another ${product}'s, not this ${id}'s.`,
@@ -157,6 +157,16 @@ const NOT_MINED: FollowState = { status: "pending", reason: "not_mined", retryAf
 const memoOf = ({ record, source, txHash }: Sent<StoredRecord>) =>
   `${callerKeyHash()}:${record.id}:${source.chain.key}:${txHash}`;
 
+/** A sent transaction whose funds only a person can move on: the operator is alerted. */
+export async function stuck<T extends StoredRecord>(
+  product: Product,
+  { record, source, txHash }: Sent<T>,
+  reason: "multiple_messages" | "held_on_hub" | "failed",
+): Promise<FollowState> {
+  const fields = { product, chainKey: source.chain.key, txHash, id: record.id, reason };
+  return { status: "needs_support", reason, alerted: await alertOperator("funds_stuck", fields) };
+}
+
 /** The backend's row for the transaction, or `null` while it has none. */
 const rowFor = <T extends StoredRecord, Row>(of: Followed<T, Row>, sent: Sent<T>): Promise<Row | null> =>
   of.status(sent).catch(error => {
@@ -164,24 +174,28 @@ const rowFor = <T extends StoredRecord, Row>(of: Followed<T, Row>, sent: Sent<T>
   });
 
 /**
- * Whether the transaction is shown to be this record's own: by the row where it says, else by the transaction itself
- * on its chain, read once. `not_mined` or `unseen` while its chain can't show it yet. One that can't be this record's
- * is refused, and a chain that can't be read throws, to be retried: a row isn't this record's for lack of a read that
- * says otherwise.
+ * Whether the transaction is shown to be this record's own, read once on its chain: one sending more than one transfer
+ * is `multiple_messages` whatever its row says, as the services follow one of them only. Else the row's word, where it
+ * says whose it is, stands over what the chain shows; without it the transaction must show it. `not_mined` or `unseen`
+ * while its chain can't show it yet. One that can't be this record's is refused, and a chain that can't be read throws,
+ * to be retried: a row isn't this record's for lack of a read that says otherwise.
  */
 async function shown<T extends StoredRecord, Row>(
   of: Followed<T, Row>,
   sent: Sent<T>,
   row: Row | null,
   memo: string,
-): Promise<"ok" | "not_mined" | "unseen"> {
+): Promise<"ok" | "not_mined" | "unseen" | "multiple_messages"> {
   const { source, txHash } = sent;
+  // Set only for a transaction shown to send this record's transfer alone.
+  const onChain = verified.get<true>(memo) ? "ok" : await checkSent(source, txHash, of.product, of.mark(sent));
+  // It carries this record's transfer (else `other`), so a row naming another intent followed another one in it.
+  if (onChain === "multiple") return "multiple_messages";
   const belongs = row === null ? undefined : of.belongs?.(sent, row);
   if (belongs === false) throw wrongTx(of.product, source.chain.name, "other");
-  if (belongs === true || verified.get<true>(memo)) return "ok";
-  const onChain = await checkSent(source, txHash, of.product, of.mark(sent));
   if (onChain === "ok") verified.set(memo, true);
-  if (onChain === "ok" || onChain === "not_mined" || onChain === "unseen") return onChain;
+  if (belongs === true || onChain === "ok") return "ok";
+  if (onChain === "not_mined" || onChain === "unseen") return onChain;
   throw wrongTx(of.product, source.chain.name, onChain);
 }
 
@@ -191,15 +205,41 @@ async function shown<T extends StoredRecord, Row>(
  */
 export async function ownRow<T extends StoredRecord, Row>(of: Followed<T, Row>, sent: Sent<T>): Promise<Row | null> {
   const row = await rowFor(of, sent);
-  if (row === null || (await shown(of, sent, row, memoOf(sent))) === "ok") return row;
+  if (row === null) return row;
+  const onChain = await shown(of, sent, row, memoOf(sent));
+  if (onChain === "ok") return row;
+  if (onChain === "multiple_messages") {
+    await stuck(of.product, sent, onChain);
+    throw new ActionError(
+      of.product === "swap" ? "SWAP_REJECTED" : "BRIDGE_REJECTED",
+      `That transaction sends more than one SODAX transfer, so this server can't follow this ${of.product} in it.`,
+      { explain: "SODAX's operators were alerted to look at it." },
+    );
+  }
   throw new ActionError("CHAIN_UNAVAILABLE", `${sent.source.chain.name}'s node doesn't show that transaction yet.`);
 }
 
+/** Until when a sent transaction is waited for, and the call that starts that wait once it is shown to be its own. */
+interface Clock {
+  until(): number;
+  start(): Promise<void>;
+}
+
 export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, sent: Sent<T>): Promise<FollowState> {
-  const since = await of.records.trackedSince(sent.record);
-  const until = waitedUntil(of.waitUntil(sent.record, since), sent.record);
+  const { record } = sent;
+  // The wait runs from the first call that didn't refuse the transaction and found it real (held by the backend, or
+  // shown to be the record's), so a wrong hash tracked first doesn't start it; until then the record's end bounds it.
+  const untilFrom = (since: number | undefined) =>
+    waitedUntil(of.waitUntil(record, since ?? Number.POSITIVE_INFINITY), record);
+  let until = untilFrom(record.trackedSince);
+  const clock: Clock = {
+    until: () => until,
+    start: async () => {
+      until = untilFrom(await of.records.trackedSince(record));
+    },
+  };
   try {
-    return await read(of, sent, until);
+    return await read(of, sent, clock);
   } catch (error) {
     // Past the wait, a failure that would be retried goes to a person, as a state still waiting would.
     if (error instanceof ActionError && error.retryable && Date.now() >= until) return STALLED;
@@ -210,7 +250,7 @@ export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, 
 async function read<T extends StoredRecord, Row>(
   of: Followed<T, Row>,
   sent: Sent<T>,
-  until: number,
+  clock: Clock,
 ): Promise<FollowState> {
   const { record, source, txHash } = sent;
   const { product } = of;
@@ -218,12 +258,16 @@ async function read<T extends StoredRecord, Row>(
   const now = Date.now();
   const bounded = (state: FollowState): FollowState =>
     // A cancel on its way is bounded by its own wait (the product's `toState`), not by the swap's.
-    isWaiting(state) && !("stage" in state && state.stage === "cancelling") && now >= until ? STALLED : state;
+    isWaiting(state) && !("stage" in state && state.stage === "cancelling") && now >= clock.until() ? STALLED : state;
   const memo = memoOf(sent);
   const queued: FollowState = { status: "pending", reason: "submitted", retryAfterSec: RETRY_AFTER_SEC };
   if (!row && submitted.get<true>(memo)) return bounded(queued);
 
   const onChain = await shown(of, sent, row, memo);
+  // Not submitted, nor read as this record's: the services would follow one of its deposits, maybe another's.
+  if (onChain === "multiple_messages") return stuck(product, sent, onChain);
+  // Not refused, and real: another record's transaction, with a row of its own, was refused above.
+  if (row || onChain === "ok") await clock.start();
   // A transaction the backend has a row for is real: its node not showing it yet only waits.
   if (row) return bounded(onChain === "ok" ? await of.toState(sent, row, now) : NOT_MINED);
   if (onChain === "not_mined") return bounded(NOT_MINED);

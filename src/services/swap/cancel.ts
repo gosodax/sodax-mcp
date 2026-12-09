@@ -7,7 +7,7 @@
 
 import { sourceTxHash } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
-import { afterSend, once } from "../shared/follow.js";
+import { afterSend, once, stuck } from "../shared/follow.js";
 import { ask, callAgain } from "../shared/recovery.js";
 import { type SentTx, checkSent } from "../shared/sentTx.js";
 import type { CancelStep, Source } from "../shared/sources/types.js";
@@ -17,7 +17,7 @@ import type { ChainInfo } from "../sodaxApi.js";
 import { type SwapRecord, sourceOf, swapRecord, swapRecords } from "./records.js";
 import { type NotCancellable, cancelWaited, followedUntil, whyNotCancellable } from "./status.js";
 import { type SubmitTxStatus, buildCancel, relaySpokeTx } from "./swapsApi.js";
-import { swapRow } from "./track.js";
+import { intentOnHub, swapRow } from "./track.js";
 
 export type CancelState =
   /** No quote for that id here: it expired, or this server restarted. */
@@ -206,6 +206,15 @@ async function cancelState(
   const over = why === "solved" || why === "cancelled" || why === "refunding";
   const reason = over ? why : now >= followedUntil(found) ? "too_late" : why;
   if (reason) return { status: "not_cancellable", reason };
+  // The intent is the quote's, so its cancel would undo whichever deposit created it: only this one's is cancelled.
+  if (!row || !(await intentOnHub(found, row))) {
+    await stuck("swap", { record: found, source, txHash }, "held_on_hub");
+    throw new ActionError(
+      "SWAP_REJECTED",
+      "This deposit didn't open the swap's intent on the SODAX hub, so a cancel can't get its funds back.",
+      { explain: "Its funds wait on the SODAX hub; SODAX's operators were alerted to recover them." },
+    );
+  }
   const step = await source.adapter.cancelStep(source, found.intent, buildCancel).catch(error => {
     throw afterSend(error, "swap");
   });

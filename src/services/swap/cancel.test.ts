@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runWithRequestContext } from "../requestContext.js";
 import { ActionError } from "../shared/errors.js";
 import { clearSubmitMemo } from "../shared/follow.js";
+import { createdIntentIn } from "../shared/hubTx.js";
 import { MemoryRecordBackend } from "../shared/recordStore.js";
 import { type SentTx, checkSent } from "../shared/sentTx.js";
 import { cancelPayload, intentHash } from "../sodax.js";
@@ -21,6 +22,12 @@ vi.mock("./swapsApi.js", async importOriginal => ({
 vi.mock("../shared/sentTx.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../shared/sentTx.js")>()),
   checkSent: vi.fn(),
+}));
+
+vi.mock("../shared/hubTx.js", () => ({
+  hookFailedIn: vi.fn(),
+  createdIntentIn: vi.fn(),
+  clearHubReceipts: () => undefined,
 }));
 
 await initSodax();
@@ -70,6 +77,7 @@ beforeEach(() => {
   vi.mocked(getSubmitTxStatus).mockResolvedValue(ON_HUB);
   vi.mocked(relaySpokeTx).mockResolvedValue(true);
   vi.mocked(checkSent).mockResolvedValue("ok");
+  vi.mocked(createdIntentIn).mockReset().mockResolvedValue(true);
 });
 afterEach(() => vi.useRealTimers());
 
@@ -78,6 +86,18 @@ describe("cancelSwap", () => {
     expect(await cancel("00000000-0000-4000-8000-000000000000")).toMatchObject({ status: "not_found" });
     const { id } = await prepare();
     await expect(cancel(id, undefined, "sodax_b")).rejects.toMatchObject({ code: "QUOTE_KEY_MISMATCH" });
+    expect(buildCancel).not.toHaveBeenCalled();
+  });
+
+  it("builds no cancel for a deposit whose hub transaction didn't create the intent: it would undo another's swap", async () => {
+    const { id } = await prepare();
+    vi.mocked(createdIntentIn).mockResolvedValue(false);
+    await expect(cancel(id)).rejects.toMatchObject({ code: "SWAP_REJECTED", retryable: false });
+    expect(createdIntentIn).toHaveBeenCalledWith(HUB_TX, intentHash(FROM_SPOKE.intent));
+    expect(buildCancel).not.toHaveBeenCalled();
+    // The hub node not showing it yet is waited for: nothing is built meanwhile.
+    vi.mocked(createdIntentIn).mockRejectedValue(new ActionError("CHAIN_UNAVAILABLE", "not yet"));
+    await expect(cancel(id)).rejects.toMatchObject({ code: "CHAIN_UNAVAILABLE", retryable: true });
     expect(buildCancel).not.toHaveBeenCalled();
   });
 
@@ -124,6 +144,17 @@ describe("cancelSwap", () => {
       code: "INVALID_TX_HASH",
       details: { field: "txHash", reason: "other" },
     });
+    expect(buildCancel).not.toHaveBeenCalled();
+  });
+
+  it("builds no cancel for a swap in a batch of transfers, though its row names this quote's intent", async () => {
+    const { id } = await prepare();
+    vi.mocked(getSubmitTxStatus).mockResolvedValue({
+      status: "failed",
+      result: { dstIntentTxHash: HUB_TX, intent_hash: intentHash(FROM_SPOKE.intent) },
+    });
+    chainShows("unseen", "multiple");
+    await expect(cancel(id)).rejects.toMatchObject({ code: "SWAP_REJECTED", retryable: false });
     expect(buildCancel).not.toHaveBeenCalled();
   });
 

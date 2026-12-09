@@ -4,7 +4,7 @@ import { runWithRequestContext } from "../requestContext.js";
 import { initSodax } from "../sodax.js";
 import { clearAlerts } from "./alerts.js";
 import { ActionError } from "./errors.js";
-import { type Followed, clearSubmitMemo, follow } from "./follow.js";
+import { type Followed, clearSubmitMemo, follow, ownRow } from "./follow.js";
 import { MemoryRecordBackend, Records, type StoredRecord } from "./recordStore.js";
 import { toChain } from "./resolver.js";
 import { checkSent } from "./sentTx.js";
@@ -113,7 +113,27 @@ describe("follow", () => {
     vi.setSystemTime(NOW + 2 * MINUTE);
     const error = await refusal(run());
     expect(error).toMatchObject({ code: "INVALID_TX_HASH", details: { field: "txHash", reason: "unseen" } });
+    // Not called wrong: one sent through a private relay shows late, and the same hash works then.
+    expect(error.message).toContain("doesn't show that transaction yet");
+    expect(error.explain).toContain("the same hash works once it shows");
     expect(submit).not.toHaveBeenCalled();
+    vi.mocked(checkSent).mockResolvedValue("ok");
+    expect(await run()).toEqual({ status: "pending", reason: "submitted", retryAfterSec: 15 });
+  });
+
+  it("submits nothing of a transaction that sends more than one deposit, and hands it to a person", async () => {
+    vi.mocked(checkSent).mockResolvedValue("multiple");
+    expect(await run()).toEqual({ status: "needs_support", reason: "multiple_messages", alerted: true });
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("reads no row as this record's from a transaction that sends more than one deposit", async () => {
+    status.mockResolvedValue({ state: PENDING });
+    vi.mocked(checkSent).mockResolvedValue("multiple");
+    await expect(asKey(() => ownRow(OF, { record: kept, source: SOURCE, txHash: TX }))).rejects.toMatchObject({
+      code: "SWAP_REJECTED",
+      retryable: false,
+    });
   });
 
   it("counts those two minutes per hash: a corrected hash gets its own", async () => {
@@ -154,13 +174,29 @@ describe("follow", () => {
       await expect(tracked()).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { reason: sent } });
     });
 
-    it("takes the row's own word where it says whose it is, and reads no chain", async () => {
+    it("takes the row's own word where it says whose it is, over what the chain shows", async () => {
+      vi.mocked(checkSent).mockResolvedValue("unseen");
       expect(await tracked({ ...OF, belongs: () => true })).toEqual(relaying);
+      vi.mocked(checkSent).mockResolvedValue("ok");
       await expect(tracked({ ...OF, belongs: () => false })).rejects.toMatchObject({
         details: { reason: "other" },
       });
-      expect(checkSent).not.toHaveBeenCalled();
     });
+
+    // A smart wallet's batch: the service follows one transfer, whichever the row was stamped with.
+    it.each([true, false, undefined])(
+      "hands a transaction sending more than one transfer to a person, its row saying %s",
+      async says => {
+        vi.mocked(checkSent).mockResolvedValue("multiple");
+        const of = { ...OF, belongs: () => says };
+        expect(await tracked(of)).toEqual({ status: "needs_support", reason: "multiple_messages", alerted: true });
+        expect(submit).not.toHaveBeenCalled();
+        const record = (await asKey(() => records.get(kept.id))) as StoredRecord;
+        await expect(asKey(() => ownRow(of, { record, source: SOURCE, txHash: TX }))).rejects.toMatchObject({
+          code: "SWAP_REJECTED",
+        });
+      },
+    );
 
     it("says nothing of the row until the chain shows the transaction is this record's", async () => {
       status.mockResolvedValue({ state: delivered });

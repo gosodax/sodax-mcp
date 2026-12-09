@@ -22,6 +22,13 @@ vi.mock("../../src/services/solver.js", () => ({
   getSolverOracle: async () => Promise.reject(new Error("no oracle")),
 }));
 
+// The hub took every deposit it ran: its calls ran and created the intent.
+vi.mock("../../src/services/shared/hubTx.js", () => ({
+  hookFailedIn: async () => false,
+  createdIntentIn: async () => true,
+  clearHubReceipts: () => undefined,
+}));
+
 await initSodax();
 
 // An agent that only does what each nextAction says finishes every scenario: nothing is counted, merged or sent twice.
