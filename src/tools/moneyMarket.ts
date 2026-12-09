@@ -1,5 +1,5 @@
 /**
- * Money market tools: the `moneyMarket` profile, off unless `SODAX_MONEY_MARKET_TOOLS_ENABLED` is set, and only for a
+ * Money market tools: the `moneyMarket` profile, on unless `SODAX_MONEY_MARKET_TOOLS_ENABLED` is false, and only for a
  * connection with an API key. A supply, withdraw, borrow or repay is one transaction on the user's chain that has
  * their hub wallet run a fixed call list on the pool: no quote, deadline or cancel. The token lookup and balance tools
  * serve it too, with for: moneyMarket.

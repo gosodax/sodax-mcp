@@ -100,9 +100,9 @@ A connection picks which tools it gets with `?profile=<name>` on the URL or the 
 | `all` (default) | The builder tools, plus the swap tools when you send an API key |
 | `builder` | The data, relay and SDK docs tools |
 | `swap` | The swap tools only. Needs an API key |
-| `bridge` | The bridge tools only. Needs an API key; off unless `SODAX_BRIDGE_TOOLS_ENABLED=true` |
-| `leverage` | The leverage-yield vault tools only. Needs an API key; off unless `SODAX_LEVERAGE_TOOLS_ENABLED=true` |
-| `moneyMarket` | The money market tools only. Needs an API key; off unless `SODAX_MONEY_MARKET_TOOLS_ENABLED=true` |
+| `bridge` | The bridge tools only. Needs an API key; off if `SODAX_BRIDGE_TOOLS_ENABLED=false` |
+| `leverage` | The leverage-yield vault tools only. Needs an API key; off if `SODAX_LEVERAGE_TOOLS_ENABLED=false` |
+| `moneyMarket` | The money market tools only. Needs an API key; off if `SODAX_MONEY_MARKET_TOOLS_ENABLED=false` |
 
 An unknown profile is refused with HTTP 400; `swap` without a key with HTTP 403.
 
@@ -352,7 +352,7 @@ The swap tools never sign or move funds. They also:
 
 See [Swapping](#swapping) for the order they're called in.
 
-### Bridges (need an API key; off unless `SODAX_BRIDGE_TOOLS_ENABLED=true`)
+### Bridges (need an API key; off if `SODAX_BRIDGE_TOOLS_ENABLED=false`)
 
 | Tool | Description |
 |------|-------------|
@@ -364,7 +364,7 @@ See [Swapping](#swapping) for the order they're called in.
 `sodax_get_balance` and `sodax_resolve_token` serve the bridge tools too, with `for: "bridge"`: some tokens bridge but
 don't swap.
 
-### Leverage yield (need an API key; off unless `SODAX_LEVERAGE_TOOLS_ENABLED=true`)
+### Leverage yield (need an API key; off if `SODAX_LEVERAGE_TOOLS_ENABLED=false`)
 
 A deposit swaps a token into a vault's shares, which the user's hub wallet (their SODAX account on Sonic) holds, not
 their wallet; a withdraw swaps them back out to a token on any chain. Both are intents on the leverage-yield API
@@ -384,7 +384,7 @@ EVM chains and Sonic.
 `sodax_get_balance` and `sodax_resolve_token` serve the leverage tools as they do the swap tools: a deposit takes any
 token a swap does on the chains it starts from.
 
-### Money market (need an API key; off unless `SODAX_MONEY_MARKET_TOOLS_ENABLED=true`)
+### Money market (need an API key; off if `SODAX_MONEY_MARKET_TOOLS_ENABLED=false`)
 
 Supply, withdraw, borrow and repay on the SODAX lending pool, from the user's own wallet. A position sits in the
 user's hub wallet (their SODAX account on Sonic) for a chain and an address, by default those it was supplied from:
@@ -572,10 +572,10 @@ Coolify injects these directly into the process environment.
 | `TRANSPORT` | `http` | Transport mode (`http` or `stdio`) |
 | `SODAX_ENV` | `production` | SODAX API host: `production` (`api.sodax.com`) or `canary` (`canary-api.sodax.com`). The relay stays on `api.sodax.com` in both: canary's relay is the testnet one. Anything else stops the server at startup. |
 | `SODAX_API_KEY` | - | stdio only: the SODAX API key (`sodax_…`) forwarded on data API, solver and Swaps API calls; the swap tools need it. Ignored over HTTP, where each client sends its own `x-api-key`. |
-| `MCP_PROFILE` | `all` | stdio only: the tool profile (`builder`, `swap`, `bridge`, `leverage`, `moneyMarket` or `all`); `--profile` wins. `bridge` stops the server at startup unless `SODAX_BRIDGE_TOOLS_ENABLED=true`, `leverage` unless `SODAX_LEVERAGE_TOOLS_ENABLED=true`, and `moneyMarket` unless `SODAX_MONEY_MARKET_TOOLS_ENABLED=true`. |
-| `SODAX_BRIDGE_TOOLS_ENABLED` | `false` | Kill switch for the bridge tools, off until they're released: `true` serves the `bridge` profile (and the bridge tools in `all`). `true` or `false`; anything else stops the server at startup. |
-| `SODAX_LEVERAGE_TOOLS_ENABLED` | `false` | Kill switch for the leverage-yield tools, off until they're released: `true` serves the `leverage` profile (and the leverage tools in `all`). `true` or `false`; anything else stops the server at startup. |
-| `SODAX_MONEY_MARKET_TOOLS_ENABLED` | `false` | Kill switch for the money market tools, off until they're released: `true` serves the `moneyMarket` profile (and the money market tools in `all`). `true` or `false`; anything else stops the server at startup. |
+| `MCP_PROFILE` | `all` | stdio only: the tool profile (`builder`, `swap`, `bridge`, `leverage`, `moneyMarket` or `all`); `--profile` wins. `bridge` stops the server at startup if `SODAX_BRIDGE_TOOLS_ENABLED=false`, `leverage` if `SODAX_LEVERAGE_TOOLS_ENABLED=false`, and `moneyMarket` if `SODAX_MONEY_MARKET_TOOLS_ENABLED=false`. |
+| `SODAX_BRIDGE_TOOLS_ENABLED` | `true` | Kill switch for the bridge tools: `false` turns off the `bridge` profile (and the bridge tools in `all`). `true` or `false`; anything else stops the server at startup. |
+| `SODAX_LEVERAGE_TOOLS_ENABLED` | `true` | Kill switch for the leverage-yield tools: `false` turns off the `leverage` profile (and the leverage tools in `all`). `true` or `false`; anything else stops the server at startup. |
+| `SODAX_MONEY_MARKET_TOOLS_ENABLED` | `true` | Kill switch for the money market tools: `false` turns off the `moneyMarket` profile (and the money market tools in `all`). `true` or `false`; anything else stops the server at startup. |
 | `SODAX_SWAP_TOOLS_ENABLED` | `true` | Kill switch for the swap tools: `false` turns them off without a redeploy of older code (`?profile=swap` then gets HTTP 400, `all` serves the builder tools). `true` or `false`; anything else stops the server at startup. |
 | `API_KEY_ENFORCEMENT` | `enforce` | HTTP only: checks each `x-api-key` against api-auth's keyset (see [API Key](#api-key)). `enforce` refuses a key that fails, `monitor` only records the verdict (`caller.key_check`), `off` checks the key's shape alone. Unless `off`, the server needs the two `API_AUTH_*` values below or it doesn't start. `off`, `monitor` or `enforce`; anything else stops the server at startup. stdio checks the shape alone. |
 | `API_AUTH_URL` | - | api-auth's base URL, `https://auth.sodax.com` in production. `https` only (`http` on localhost). |

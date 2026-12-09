@@ -1,5 +1,5 @@
 /**
- * Leverage tools: the `leverage` profile, off unless `SODAX_LEVERAGE_TOOLS_ENABLED` is set, and only for a connection
+ * Leverage tools: the `leverage` profile, on unless `SODAX_LEVERAGE_TOOLS_ENABLED` is false, and only for a connection
  * with an API key. A vault deposit or withdraw is a swap to or from the vault's shares: tracked and cancelled with the
  * swap's lifecycle (`shared/intent/`), on the leverage flow. The token lookup and balance tools serve it too.
  */

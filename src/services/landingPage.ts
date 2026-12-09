@@ -47,10 +47,10 @@ export function renderLandingPage(template: string, data: LandingPageData): stri
     // No swap tools registered (the kill switch is off): no card.
     SWAP_CARD_HIDDEN: moduleCounts.swap > 0 ? "" : "hidden",
     BRIDGE_TOOLS: String(moduleCounts.bridge),
-    // Likewise for the bridge tools, off by default.
+    // Likewise for the bridge tools.
     BRIDGE_CARD_HIDDEN: moduleCounts.bridge > 0 ? "" : "hidden",
     LEVERAGE_TOOLS: String(moduleCounts.leverage),
-    // And the leverage tools, off by default too.
+    // And the leverage tools.
     LEVERAGE_CARD_HIDDEN: moduleCounts.leverage > 0 ? "" : "hidden",
     MONEY_MARKET_ACTION_TOOLS: String(moneyMarketActions),
     // And the money market's own tools, apart from the builder's reads of it.

@@ -1,5 +1,5 @@
 /**
- * Bridge tools: the `bridge` profile. Registered only while its kill switch is on (off by default) and the connection
+ * Bridge tools: the `bridge` profile. Registered only while its kill switch is on (the default) and the connection
  * sent an API key (see services/profiles.ts). The token lookup and balance tools come with them (`registerTokenTools`).
  */
 

@@ -28,7 +28,7 @@ export const TOOLSETS = {
     module: "bridge",
     scopes: BRIDGE_SCOPES,
     envFlag: "SODAX_BRIDGE_TOOLS_ENABLED",
-    defaultOn: false,
+    defaultOn: true,
   },
   // A vault deposit or withdraw is an intent the swap service runs, under the same key scopes as a swap.
   leverage: {
@@ -37,7 +37,7 @@ export const TOOLSETS = {
     module: "leverage",
     scopes: SWAP_SCOPES,
     envFlag: "SODAX_LEVERAGE_TOOLS_ENABLED",
-    defaultOn: false,
+    defaultOn: true,
   },
   // No service checks a money market scope: the key only says who the caller is, under the swap's scopes as leverage.
   // The builder's money market reads already hold the module `moneyMarket`: these tools get their own.
@@ -47,7 +47,7 @@ export const TOOLSETS = {
     module: "moneyMarketActions",
     scopes: SWAP_SCOPES,
     envFlag: "SODAX_MONEY_MARKET_TOOLS_ENABLED",
-    defaultOn: false,
+    defaultOn: true,
   },
 } as const;
 
@@ -100,8 +100,7 @@ export const TOOLSET_SCOPES: Record<KeyedToolset, readonly string[]> = perKeyedT
 
 /**
  * One kill switch from its env var: unset or empty is the toolset's default, `true` serves its tools, `false` turns
- * them off (`SODAX_SWAP_TOOLS_ENABLED` is on by default, `SODAX_BRIDGE_TOOLS_ENABLED`,
- * `SODAX_LEVERAGE_TOOLS_ENABLED` and `SODAX_MONEY_MARKET_TOOLS_ENABLED` off).
+ * them off. Every one is on by default.
  */
 export function readSwitch(toolset: KeyedToolset, env: NodeJS.ProcessEnv): boolean {
   const { envFlag, defaultOn } = TOOLSETS[toolset];
