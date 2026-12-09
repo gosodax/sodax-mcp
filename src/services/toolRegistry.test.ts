@@ -111,6 +111,16 @@ describe("landing page template", () => {
     }
   });
 
+  it("hides each example that acts for a user while its toolset is off", () => {
+    const useCases = template.slice(0, template.indexOf("</section>", template.indexOf("use-cases-heading")));
+    const acting = useCases
+      .split('<div class="case-card"')
+      .slice(1)
+      .filter(card => card.includes("Your wallet signs"));
+    expect(acting).toHaveLength(4);
+    for (const card of acting) expect(card).toMatch(/^ \{\{[A-Z_]+_CARD_HIDDEN\}\}>/);
+  });
+
   it("renders with every placeholder substituted", () => {
     const html = renderLandingPage(template, { networks: 24, sdkDocsToolCount: 5 });
     expect(html).not.toMatch(/\{\{[A-Z_]+\}\}/);
