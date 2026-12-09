@@ -11,7 +11,9 @@ import { BRIDGE_HELP, LEVERAGE_HELP, MONEY_MARKET_HELP, SWAP_HELP } from "./cons
 import { withAnalytics } from "./services/analytics.js";
 import { bridgeRecords } from "./services/bridge/records.js";
 import { leverageRecords } from "./services/leverage/flow.js";
+import { HEALTH_FACTOR_WARN } from "./services/moneyMarket/guards.js";
 import { mmRecords } from "./services/moneyMarket/records.js";
+import { MM_NON_EVM_CHAINS } from "./services/moneyMarket/sources.js";
 import type { ToolSelection, Toolsets } from "./services/profiles.js";
 import type { Records, StoredRecord } from "./services/shared/recordStore.js";
 import { swapRecords } from "./services/swap/flow.js";
@@ -137,7 +139,7 @@ const LEVERAGE_INSTRUCTIONS = [
 
 const MONEY_MARKET_INSTRUCTIONS = [
   "The SODAX money market lends and borrows on the SODAX hub, from the user's own wallet on an EVM chain (Sonic,",
-  "the hub itself, included), Solana, Sui, Stellar, NEAR or Injective.",
+  `the hub itself, included), ${MM_NON_EVM_CHAINS}.`,
   "`sodax_mm_markets` lists the reserves with each one's supply and borrow rate, its limits, and per chain how much",
   "can be supplied from it and paid out to it now. `sodax_mm_position` reads what an address supplied and borrowed,",
   "with its health factor and the most it can still withdraw and borrow per reserve. A position belongs to a chain",
@@ -150,7 +152,7 @@ const MONEY_MARKET_INSTRUCTIONS = [
   "token from the wallet, and pays out to that chain or to another (toChain), which needs toAddress unless both are",
   "EVM chains. Only an EVM chain's rate limit on payouts can be read: to any other chain the result says it wasn't",
   "checked. Under a health factor of 1 a position can be liquidated: a withdraw or a borrow that would leave it",
-  "there is refused with the most that passes, and one that leaves it under 1.5 says so in its result, for the user to",
+  `there is refused with the most that passes, and one that leaves it under ${HEALTH_FACTOR_WARN} says so in its result, for the user to`,
   "agree to before signing.",
   "Look a token up with `sodax_resolve_token` and read a balance with `sodax_get_balance`, each with for:",
   "moneyMarket; never guess a token or an address.",

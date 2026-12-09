@@ -57,7 +57,7 @@ import {
 import { addressChains, positionOf } from "./position.js";
 import { MM_KEEP_MS, mmRecords } from "./records.js";
 import { payoutRoom, reserveFor, tokensOf, vaultOf } from "./reserves.js";
-import { mmChains, mmSourceFor } from "./sources.js";
+import { isMmChain, mmChains, mmSourceFor } from "./sources.js";
 import type {
   MmAction,
   MmBorrowInput,
@@ -107,16 +107,16 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
     action === "repay"
       ? positionOf(owner.chain.key, owner.address).then(({ summary }) => ({
           position: summary,
-          owns: summary.hubWallet,
+          ownerHubWallet: summary.hubWallet,
         }))
-      : hubWalletOf(owner.chain.key, owner.address).then(owns => ({ position: undefined, owns }));
+      : hubWalletOf(owner.chain.key, owner.address).then(ownerHubWallet => ({ position: undefined, ownerHubWallet }));
   const sender = target && hubWalletOf(chain.key, address);
   const notHub = target && checkNotHubWallet(target.address, address);
   const owned =
     target &&
     checkAccountExists({
       chainKey: target.chain.key,
-      chainType: getMoneyMarketCatalog().chains[target.chain.key]?.type ?? "",
+      chainType: target.type,
       chainName: target.chain.name,
       address: target.address,
     });
@@ -125,8 +125,8 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
   const whole = action === "supply" && max ? checkBalance(side, address, undefined) : undefined;
   for (const read of [held, sender, notHub, owned, whole]) read?.catch(() => {});
   const reserve = await reserveOf(side);
-  const { position, owns } = await held;
-  const hubWallet = (await sender) ?? owns;
+  const { position, ownerHubWallet } = await held;
+  const hubWallet = (await sender) ?? ownerHubWallet;
   await notHub;
   await owned;
   const debt = position && positionAmount(position, reserve, side, "borrowed");
@@ -146,7 +146,12 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
       ? checkHealthFactor(position, reserve, side, { action: "repay", amount })
       : undefined;
 
-  const payload = mmInPayload(action, { srcChainKey: chain.key, token: token.address, amount, hubWallet: owns });
+  const payload = mmInPayload(action, {
+    srcChainKey: chain.key,
+    token: token.address,
+    amount,
+    hubWallet: ownerHubWallet,
+  });
   if (!payload) throw notBuilt(action, chain);
   const deposit = { srcChainKey: chain.key, srcAddress: address, token: token.address, amount, hubWallet, payload };
   const path = hubPathOf(source, action, side);
@@ -173,7 +178,7 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
       srcChainKey: chain.key,
       srcAddress: address,
       hubWallet,
-      ...(target && { position: { chainKey: target.chain.key, address: target.address, hubWallet: owns } }),
+      ...(target && { position: { chainKey: target.chain.key, address: target.address, hubWallet: ownerHubWallet } }),
       token: token.address,
       payload,
       reserve,
@@ -181,7 +186,7 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
     },
     {
       chain,
-      ...(target && { position: { chain: target.chain, address: target.address, hubWallet: owns } }),
+      ...(target && { position: { chain: target.chain, address: target.address, hubWallet: ownerHubWallet } }),
       send: legOf(side, amount),
       ...(max && { max }),
       ...(healthFactor && { healthFactor }),
@@ -320,19 +325,19 @@ async function registerStep(recipient: Recipient, source: Source, sender: string
 
 /**
  * The position a supply or a repay goes to when it isn't the sender's own on the chain it signs on: `toAddress`'s on
- * `toChain`, each the sender's by default. Only on a chain a withdraw starts from here: what these tools put in, they
- * can take back out. `undefined`: the sender's own.
+ * `toChain`, each the sender's by default, with that chain's type. Only on a chain a withdraw starts from here: what
+ * these tools put in, they can take back out. `undefined`: the sender's own.
  */
 function positionTarget(
   input: MmSupplyInput,
   from: { chain: ChainInfo; source: Source; address: string },
-): { chain: ChainInfo; address: string } | undefined {
+): { chain: ChainInfo; address: string; type: string } | undefined {
   if (input.toChain === undefined && input.toAddress === undefined) return undefined;
   const catalog = getMoneyMarketCatalog();
   const chain = input.toChain ? resolveChain(catalog, input.toChain, false, "toChain") : from.chain;
   const toType = catalog.chains[chain.key]?.type ?? "";
-  const reachable = mmChains();
-  if (!reachable.some(({ key }) => key === chain.key)) {
+  if (!isMmChain(chain.key)) {
+    const reachable = mmChains();
     const names = reachable.map(({ name }) => name).join(", ");
     throw new ActionError("UNSUPPORTED_CHAIN", `A position on ${chain.name} can't be supplied to or repaid here yet.`, {
       explain: `These tools act only on a position they can withdraw from: one on ${names}.`,
@@ -344,7 +349,7 @@ function positionTarget(
   // Its owner withdraws by signing on that chain: an address no action starts from there never could.
   pinnedSourceOf(chain.key)?.adapter.checkSender?.(address, "moneyMarket", "toAddress");
   const ownAddress = toType === "EVM" ? same(address, from.address) : address === from.address;
-  return chain.key === from.chain.key && ownAddress ? undefined : { chain, address };
+  return chain.key === from.chain.key && ownAddress ? undefined : { chain, address, type: toType };
 }
 
 /** "max" of the native coin: the coin pays the chain's fees too, so all of it can't go. */
@@ -416,8 +421,8 @@ async function checkNotHubWallet(toAddress: string, signer: string): Promise<voi
 
 /** A payout goes only to a spoke a source is pinned for, where the vault's share can be read: the refusal names those. */
 function checkPayoutChain(action: MmOutAction, { chain, token }: ChainSide, field: string): void {
+  if (isMmChain(chain.key)) return;
   const chains = mmChains();
-  if (chains.some(({ key }) => key === chain.key)) return;
   // Only where the reserve has a token: one picked elsewhere wouldn't resolve.
   const vault = vaultOf(chain.key, token.address);
   const payouts = chains.filter(({ key }) => !vault || tokensOf(vault, key).length > 0);

@@ -24,8 +24,11 @@ export const mmChains = (): ChainInfo[] =>
     .filter(chainKey => pinnedSourceOf(chainKey) !== undefined)
     .map(toChain);
 
-/** Whether a position on the chain can be acted on here: one of `mmChains`. */
-export const holdsPositions = (chainKey: string): boolean => mmChains().some(({ key }) => key === chainKey);
+/** One of `mmChains`: an action starts there, a payout goes there, and a position there is acted on. */
+export const isMmChain = (chainKey: string): boolean => mmChains().some(({ key }) => key === chainKey);
+
+/** The chains of `mmChains` other than EVM ones, as the tool texts name them. A test holds it to `mmChains`. */
+export const MM_NON_EVM_CHAINS = "Solana, Sui, Stellar, NEAR or Injective";
 
 const EXPLAIN: Record<MmAction, (names: string, chain: string) => string> = {
   supply: names => `A supply can start only from ${names}.`,

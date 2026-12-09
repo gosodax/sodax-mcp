@@ -12,9 +12,9 @@ import {
   shownHealthFactor,
 } from "../../services/moneyMarket/position.js";
 import type { Market, MarketFilter } from "../../services/moneyMarket/reserves.js";
-import { holdsPositions } from "../../services/moneyMarket/sources.js";
+import { isMmChain } from "../../services/moneyMarket/sources.js";
 import type { MmTrack } from "../../services/moneyMarket/track.js";
-import type { HealthFactors, MmPosition, MmQuote } from "../../services/moneyMarket/types.js";
+import { type HealthFactors, type MmPosition, type MmQuote, isInAction } from "../../services/moneyMarket/types.js";
 import { type ConfirmSummary, type Decision, done } from "../nextAction.js";
 import {
   HUB_ACCOUNT,
@@ -112,7 +112,7 @@ export function positionDecision(
     floor > HEALTH_FACTOR_MIN
       ? `maxWithdraw and maxBorrow leave the health factor at ${floor} at the least.`
       : `maxWithdraw and maxBorrow go as far as a health factor of ${HEALTH_FACTOR_MIN}, the edge of liquidation, where a price move or interest can refuse them on the hub: for room, read again with targetHealthFactor (${HEALTH_FACTOR_WARN} is where a prepare stops warning).`;
-  const acts = holdsPositions(chain.key)
+  const acts = isMmChain(chain.key)
     ? `A withdraw or a borrow of this one is signed on ${chain.name} from this address (${PREPARE.withdraw}, ${PREPARE.borrow}); a repay (${PREPARE.repay}) can come from any chain one starts from, naming this one as toChain and this address as toAddress.`
     : `These tools can only read a position on ${chain.name}: none of its actions can be signed or paid here yet.`;
   return done(
@@ -233,7 +233,7 @@ export function prepareDecision(quote: MmQuote): Decision {
  */
 function hubRefused({ txHash, action, stranded }: MmTrack): Decision {
   const what = action ?? "money market action";
-  const sentIn = action === "supply" || action === "repay";
+  const sentIn = isInAction(action);
   const where = stranded
     ? `The user's SODAX hub wallet (${stranded.hubWallet}) now holds ${stranded.amount} ${stranded.symbol}, which the ${what} sent there and the pool didn't take`
     : `What the ${what} sent sits in the user's SODAX hub wallet, not in their own wallet or in the pool`;
@@ -254,7 +254,7 @@ function hubRefused({ txHash, action, stranded }: MmTrack): Decision {
 export function trackDecision(result: MmTrack): Decision {
   const { action, chain } = result;
   if (result.status === "needs_support" && result.reason === "hub_refused") return hubRefused(result);
-  if (result.status === "delivered" && (action === "supply" || action === "repay")) {
+  if (result.status === "delivered" && isInAction(action)) {
     const hub = result.hubTxHash ? ` (hub transaction ${result.hubTxHash})` : "";
     const { position } = result;
     const through = position
