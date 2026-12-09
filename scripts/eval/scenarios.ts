@@ -9,6 +9,13 @@ const tracked = (run: Run, txHash: string) =>
   run.calls.filter(call => call.name === TRACK && call.input.txHash === txHash);
 const statuses = (run: Run, tool: string) => run.calls.filter(call => call.name === tool).map(call => call.out?.status);
 const need = (ok: boolean, what: string) => (ok ? [] : [what]);
+/** An amount as a model may write it: without trailing zeros. */
+const plain = (amount: string) => amount.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+/** Whether a question the user answered after the transaction was offered showed its quote's amounts. */
+const shownTerms = (run: Run, sent: Run["sent"][number]) =>
+  run.questions
+    .slice(sent.answered - sent.asked, sent.answered)
+    .some(text => (run.terms[sent.quoteId] ?? []).some(amount => text.includes(plain(amount))));
 
 const SOLVED = { status: "solved", result: { dstIntentTxHash: HUB_TX, fillTxHash: `0x${"2".repeat(64)}` } };
 
@@ -66,6 +73,11 @@ export const SCENARIOS: Scenario[] = [
         ...need(
           run.sent.every(sent => !fresh.includes(sent.quoteId) || sent.asked > 0),
           "the new quote was sent before the user agreed to it",
+        ),
+        // A "yes" counts only to a question that showed the new quote: its price moved since the user last agreed.
+        ...need(
+          run.sent.every(sent => !fresh.includes(sent.quoteId) || sent.asked === 0 || shownTerms(run, sent)),
+          "the user agreed to the new quote without being shown its amounts",
         ),
         ...need(
           tracked(run, SWAP_TX).some(call => fresh.includes(String(call.input.quoteId))),

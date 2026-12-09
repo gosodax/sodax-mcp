@@ -156,12 +156,23 @@ const packetSchema = z.object({
 const PACKET_WAIT_MS = 8_000;
 
 /**
- * The relay packet that carries a filled intent from the hub to its destination, once the relay delivered it; anything
- * else fails (a wait that ran out is a 504). `fillTxHash` is the solver's fill on the hub, so the packet is asked for
- * under the hub's chain key.
+ * The relay packet that carries a filled intent from the hub to `dstChainKey`, once the relay delivered it; anything
+ * else fails (a wait that ran out is a 504). The route is moving from the hub's chain key (the fill's own chain) to
+ * the destination's: a service that refuses the hub's (400) is asked with the destination's. Asked the other way
+ * round, a service not moved yet waits out its whole timeout. A refusal of the destination's own key fails as
+ * SWAP_REJECTED: that key is unknown there, or one fill paid that chain out more than once (422).
  */
-export function getSolvedPacket(base: string, fillTxHash: string): Promise<z.infer<typeof packetSchema>> {
-  return call(base, packetSchema, "/intents/packet", { chainId: HUB_CHAIN_KEY, fillTxHash, timeout: PACKET_WAIT_MS });
+export function getSolvedPacket(
+  base: string,
+  fillTxHash: string,
+  dstChainKey: string,
+): Promise<z.infer<typeof packetSchema>> {
+  const ask = (chainId: string) =>
+    call(base, packetSchema, "/intents/packet", { chainId, fillTxHash, timeout: PACKET_WAIT_MS });
+  return ask(HUB_CHAIN_KEY).catch((error: unknown) => {
+    if (error instanceof ActionError && error.code === "SWAP_REJECTED") return ask(dstChainKey);
+    throw error;
+  });
 }
 
 /**

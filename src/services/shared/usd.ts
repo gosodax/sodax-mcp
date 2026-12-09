@@ -1,8 +1,8 @@
 /**
  * What a swap is worth in USD, from the solver's oracle (cached, keyless; production's on canary too,
  * as its swaps run on mainnet chains). The quote warns on the input's value and refuses an output
- * worth far less than the input. Anything doubtful (no price, an old price, a slow or failing oracle)
- * is `null`, which never refuses.
+ * worth far less than the input. Anything doubtful (no price, a price of zero or less, an old price, a
+ * slow or failing oracle) is `null`, which never refuses.
  */
 
 import { SODAX_SWAP_ORACLE_BASE_URL, sameHex } from "../../constants.js";
@@ -43,6 +43,8 @@ export async function usdValue(hubAsset: string, amount: string): Promise<number
     p =>
       typeof p?.address === "string" &&
       typeof p.priceUsd === "number" &&
+      // A price of zero or less is the oracle having none: valued at $0, an output would be refused as off market.
+      p.priceUsd > 0 &&
       p.chainId === String(HUB_RELAY_ID) &&
       sameHex(p.address, hubAsset),
   );

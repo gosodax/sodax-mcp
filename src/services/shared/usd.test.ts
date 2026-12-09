@@ -53,6 +53,8 @@ describe("usdValue", () => {
     ["no price for the asset", [price({ address: "0x0000000000000000000000000000000000000001" })]],
     ["a price older than an hour", [price({ updatedAt: NOW - 61 * 60_000 })]],
     ["a price that isn't a number", [price({ priceUsd: Number.NaN })]],
+    ["a price of zero", [price({ priceUsd: 0 })]],
+    ["a negative price", [price({ priceUsd: -1 })]],
   ])("is null for %s", async (_case, prices) => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     vi.mocked(getSolverOracle).mockResolvedValue(prices as never);

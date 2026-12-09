@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.js";
 import { initSodax } from "../sodax.js";
 import { fixtureCatalog } from "./__fixtures__/catalog.js";
-import { chainRead, sourceChainFor } from "./chain.js";
+import { chainRead, logRelayData, sourceChainFor } from "./chain.js";
 import { ActionError } from "./errors.js";
 import { toChain } from "./resolver.js";
 import { HUB } from "./sources/evm.js";
@@ -149,5 +149,23 @@ describe("a chain read", () => {
     const failed = await chainRead(ARBITRUM, async () => Promise.reject(bare)).catch((error: unknown) => error);
     expect(failed).toMatchObject({ code: "CHAIN_UNAVAILABLE", details: { chainKey: ARBITRUM.key } });
     expect(JSON.stringify(failed)).not.toContain("rpc.example");
+  });
+});
+
+describe("logRelayData", () => {
+  const relayData = { address: `0x${"ab".repeat(20)}`, payload: "0x1234" };
+
+  it("logs the relay data of a prepare whose chain commits only its hash, and of no other", () => {
+    const info = vi.spyOn(logger, "info").mockImplementation(() => undefined);
+    const solana = pinnedSourceOf("solana");
+    const arbitrum = pinnedSourceOf("0xa4b1.arbitrum");
+    if (!solana || !arbitrum) throw new Error("no source");
+    logRelayData(arbitrum, { "chain.key": "0xa4b1.arbitrum", "quote.id": "q1" }, relayData);
+    expect(info).not.toHaveBeenCalled();
+    logRelayData(solana, { "chain.key": "solana", "bridge.id": "b1" }, relayData);
+    expect(info).toHaveBeenCalledExactlyOnceWith(
+      { "chain.key": "solana", "bridge.id": "b1", "relay.address": relayData.address, "relay.payload": "0x1234" },
+      expect.any(String),
+    );
   });
 });
