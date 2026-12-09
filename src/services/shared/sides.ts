@@ -1,12 +1,13 @@
 /** One side of a swap or a bridge as the user names it, and the addresses preparing one needs. */
 
-import { sameHex as same } from "../../constants.js";
-import { packagedToken, stellarRecipientCheckable } from "../sodax.js";
+import { HUB_CHAIN_KEY } from "@sodax/types";
+import { EVM_ADDRESS_PATTERN, sameHex as same } from "../../constants.js";
+import { isHubWallet, packagedToken, stellarRecipientCheckable } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
-import { configDisagrees, sourceChainFor } from "./chain.js";
+import { chainRead, configDisagrees, sourceChainFor } from "./chain.js";
 import { ActionError, NOUN, type Product } from "./errors.js";
 import { ask } from "./recovery.js";
-import { checkAddress, resolveExactly } from "./resolver.js";
+import { checkAddress, resolveExactly, toChain } from "./resolver.js";
 import type { Source } from "./sources/types.js";
 import { type CatalogChain, type CatalogToken, type TokenCatalog, canUseAs } from "./tokens.js";
 
@@ -106,6 +107,26 @@ export function checkSenderAddress(
 export function checkNotBurnAddress(address: string, chain: ChainInfo, chainType: string, field: string): void {
   if (chainType !== "EVM" || !same(address, EVM_BURN_ADDRESS)) return;
   throw new ActionError("INVALID_ADDRESS", `That address burns whatever it receives on ${chain.name}.`, {
+    details: { field },
+    recovery: ask(field),
+  });
+}
+
+/**
+ * A recipient that is a SODAX account (hub wallet), named in `field`: no key signs for one, so what goes to it can't be
+ * taken back out with these tools. `own` reads the signer's, known before they are deployed; anyone else's is told by its
+ * code on the hub once deployed. A failed read of the hub is `CHAIN_UNAVAILABLE`, never a wallet.
+ */
+export async function checkNotHubWallet(address: string, own: () => Promise<string[]>, field: string): Promise<void> {
+  // A hub wallet is an EVM address: no other spelling is one, and nothing is read for one.
+  if (!EVM_ADDRESS_PATTERN.test(address)) return;
+  const anyones = chainRead(toChain(HUB_CHAIN_KEY), () => isHubWallet(address));
+  anyones.catch(() => {});
+  const whose = (await own()).some(wallet => same(wallet, address)) ? "the signing wallet's" : (await anyones) && "a";
+  if (!whose) return;
+  throw new ActionError("INVALID_ADDRESS", `That is ${whose} SODAX account (hub wallet), not a wallet.`, {
+    explain:
+      "No key signs for it, so what goes to it can't be taken back out with these tools: name the user's own wallet.",
     details: { field },
     recovery: ask(field),
   });

@@ -17,6 +17,7 @@ import {
   buildMessage,
   buildMmDeposit,
   initSodax,
+  isHubWallet,
   mmInPayload,
   mmOutPayload,
   recipientReady,
@@ -60,6 +61,7 @@ vi.mock("../sodax.js", async importOriginal => {
     buildMessage: vi.fn(actual.buildMessage),
     buildMmDeposit: vi.fn(actual.buildMmDeposit),
     buildDeposit: vi.fn(),
+    isHubWallet: vi.fn(),
     mmInPayload: vi.fn(actual.mmInPayload),
     mmOutPayload: vi.fn(actual.mmOutPayload),
     recipientReady: vi.fn(),
@@ -126,6 +128,7 @@ beforeEach(() => {
   vi.mocked(buildMessage).mockClear();
   vi.mocked(buildMmDeposit).mockClear();
   vi.mocked(buildDeposit).mockReset();
+  vi.mocked(isHubWallet).mockReset().mockResolvedValue(false);
   vi.mocked(mmInPayload).mockClear();
   vi.mocked(mmOutPayload).mockClear();
   vi.mocked(recipientReady).mockReset().mockResolvedValue(true);
@@ -426,6 +429,29 @@ describe("a supply or a repay for another position", () => {
     await expect(withdraw({ toChain: "sonic", toAddress: BASE_WALLET })).rejects.toMatchObject(refused);
     // Another address entirely is still taken.
     await expect(supply({ toChain: "sonic", toAddress: TARGET })).resolves.toMatchObject({ status: "ready" });
+  });
+
+  it("refuses anyone's hub wallet as toAddress, as its code on the hub tells one", async () => {
+    wallets();
+    const ANOTHERS = `0x${"c".repeat(40)}`;
+    vi.mocked(isHubWallet).mockImplementation(async address => address === ANOTHERS);
+    const refused = {
+      code: "INVALID_ADDRESS",
+      message: "That is a SODAX account (hub wallet), not a wallet.",
+      details: { field: "toAddress" },
+    };
+    await expect(supply({ toChain: "base", toAddress: ANOTHERS })).rejects.toMatchObject(refused);
+    await expect(withdraw({ toChain: "base", toAddress: ANOTHERS })).rejects.toMatchObject(refused);
+    await expect(borrow({ toChain: "sonic", toAddress: ANOTHERS })).rejects.toMatchObject(refused);
+    expect(isHubWallet).toHaveBeenCalledWith(ANOTHERS);
+    expect(simulateMmDeposit).not.toHaveBeenCalled();
+    expect(simulateMmMessage).not.toHaveBeenCalled();
+    // A failed read of it is the hub's, never a wallet.
+    vi.mocked(isHubWallet).mockRejectedValue(new Error("SDK call failed"));
+    await expect(supply({ toChain: "base", toAddress: ANOTHERS })).rejects.toMatchObject({
+      code: "CHAIN_UNAVAILABLE",
+      details: { chainKey: "sonic" },
+    });
   });
 
   it("names toChain, not chain, when the position's chain isn't one", async () => {

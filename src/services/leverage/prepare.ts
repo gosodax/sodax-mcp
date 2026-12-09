@@ -34,6 +34,7 @@ import {
   type AddressField,
   addressesNeeded,
   chainConfigOf,
+  checkNotHubWallet,
   checkSenderAddress,
   resolveAddresses,
   resolveSide,
@@ -348,6 +349,13 @@ export async function quoteWithdraw(input: WithdrawInput): Promise<LeverageQuote
   if (input.mode === "prepare" && missing.length > 0) throw addressesNeeded(missing, chain, side.chain, "leverage");
   const isReady = input.mode === "prepare" && fromAddress !== undefined && toAddress !== undefined;
   if (isReady) await LEVERAGE.records.checkRoom();
+  // A deposit's result names the hub wallet as its toAddress: a withdraw paid to it reaches no wallet. Read beside the
+  // price, and refused before anything is built.
+  const notHub =
+    isReady && holding && toAddress !== undefined
+      ? checkNotHubWallet(toAddress, async () => [holding.hubWallet], "toAddress")
+      : undefined;
+  notHub?.catch(() => {});
 
   const quoted = await price("withdraw", vault, {
     from,
@@ -374,6 +382,7 @@ export async function quoteWithdraw(input: WithdrawInput): Promise<LeverageQuote
     return { status: "price", ...summary, prepareNeeds: missing, ...given };
   }
   const { hubWallet } = holding;
+  await notHub;
 
   checkPinnedConfig(chain.key, config, source);
   const [recipient, built] = await Promise.all([

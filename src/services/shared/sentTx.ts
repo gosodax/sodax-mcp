@@ -1,6 +1,7 @@
 /**
  * A light look at a sent EVM transaction: it was mined, it succeeded, it logged what its kind of transaction logs, and
- * it carries what its record's own must (`Mark`). Other chain families aren't read here at all.
+ * it carries what its record's own must (`Mark`). Of the other chain families, only one whose adapter reads a sent
+ * transaction (`readSent`, Solana's) is read.
  */
 
 import { moneyMarketConfig } from "@sodax/types";
@@ -8,6 +9,7 @@ import { sameHex as same } from "../../constants.js";
 import { getEvmReceipt, getEvmTxInput } from "../sodax.js";
 import { chainRead } from "./chain.js";
 import { ActionError, type Product } from "./errors.js";
+import { carries } from "./sources/bytes.js";
 import type { Source } from "./sources/types.js";
 
 /** keccak256("Message(uint256,bytes,uint256,uint256,bytes,bytes)"): what a `connection` logs for everything it sends. */
@@ -51,22 +53,23 @@ function bytesOf(hex: string): string {
   return bytes;
 }
 
-/** Whether `hex` holds those bytes, on a byte's boundary. */
-function carries(hex: string, bytes: string): boolean {
-  const within = hex.replace(/^0x/i, "").toLowerCase();
-  for (let at = within.indexOf(bytes); at !== -1; at = within.indexOf(bytes, at + 1)) {
-    if (at % 2 === 0) return true;
-  }
-  return false;
-}
+/** Whether `checkSent` reads a transaction from this source on its chain: an EVM one, or a family with `readSent`. */
+export const readsSent = ({ adapter }: Source): boolean => adapter.family === "EVM" || adapter.readSent !== undefined;
 
 /**
- * `ok` for any chain family but EVM: only the backend checks those. `mark` is what the record's own transaction carries:
+ * `ok` for a non-EVM family whose adapter reads no sent transaction: only the backend checks those. Solana's is read:
+ * the relay takes the payload beside its transaction, unchecked. `mark` is what the record's own transaction carries:
  * a deposit's relay payload or a cancel's call in its `Message`, an intent's hash in the intents contract's log, a hub
  * bridge's build in its calldata. Nothing is decoded: those bytes sit there as they are.
  */
 export async function checkSent(source: Source, txHash: string, kind: Product | "cancel", mark: Mark): Promise<SentTx> {
-  if (source.adapter.family !== "EVM") return "ok";
+  if (source.adapter.family !== "EVM") {
+    const { readSent } = source.adapter;
+    // A spoke's mark is its payload; only the hub's is calldata, and the hub is EVM.
+    if (!readSent || typeof mark !== "string") return "ok";
+    const payload = bytesOf(mark);
+    return chainRead(source.chain, () => readSent(txHash, payload));
+  }
   const inLog = typeof mark === "string" ? bytesOf(mark) : undefined;
   const inCalldata = typeof mark === "object" ? bytesOf(mark.calldata) : undefined;
   const { key } = source.chain;

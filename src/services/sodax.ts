@@ -14,6 +14,7 @@ import {
   HUB_CHAIN_KEY,
   type SpokeChainKey,
   getIntentRelayChainId,
+  hubConfig,
   isBitcoinChainKey,
   isNativeToken,
   isStellarChainKey,
@@ -27,6 +28,7 @@ import {
   EVM_ADDRESS_PATTERN,
   SODAX_API_ORIGIN,
   ZERO_ADDRESS_PATTERN,
+  base58Bytes,
   isRecord,
   isRpcUrl,
   parseRpcConfigJson,
@@ -308,6 +310,32 @@ export function hubBalances(owners: string[], tokens: string[]): Promise<bigint[
   });
 }
 
+const BEACON_ABI = [
+  {
+    type: "function",
+    name: "beacon",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "address" }],
+  },
+] as const;
+
+/**
+ * Whether `address` is anyone's hub wallet: a deployed one names the wallet factory as its beacon, or the wallet router
+ * for a Sonic address's. One not deployed yet has no code to tell it by. One hub RPC read; fails as a bare error, never
+ * as `false`.
+ */
+export function isHubWallet(address: string): Promise<boolean> {
+  return bounded({ label: "hub wallet code", chainKey: HUB_CHAIN_KEY, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+    // Through multicall, where a reverted or empty answer is a failed entry and only the RPC's own failure throws.
+    const [read] = await sdk().sodax.hubProvider.publicClient.multicall({
+      contracts: [{ address: address as `0x${string}`, abi: BEACON_ABI, functionName: "beacon" }],
+    });
+    if (read?.status !== "success") return false;
+    return [hubConfig.addresses.hubWallet, hubWalletRouter()].some(beacon => sameHex(beacon, read.result));
+  });
+}
+
 /** The user's own hub wallet for an address on a chain (an intent's creator). One hub RPC read, cached by the SDK. */
 export function userHubWallet(chainKey: string, address: string): Promise<string> {
   return bounded({ label: "hub wallet", chainKey }, () =>
@@ -470,6 +498,55 @@ export function getEvmReceipt(chainKey: string, txHash: string): Promise<EvmRece
       if (isNotFound(error)) return null;
       throw error;
     }
+  });
+}
+
+/** A Solana tx as a sent one is checked: whether it failed, and every instruction it ran, inner ones included. */
+export interface SolanaTx {
+  failed: boolean;
+  /** Each instruction's program, as base58, and its data, as `0x` hex. */
+  calls: { program: string; data: string }[];
+}
+
+// The node's refusal of a transaction of a version past the one asked for: Solana's JSON-RPC code for it.
+const NEWER_SOLANA_TX = -32015;
+
+/**
+ * A confirmed Solana tx, `null` while its node doesn't have it at that commitment, or `"newer"` for one of a version
+ * past 0, which the SDK doesn't build and the relay doesn't read. Fails as a bare error.
+ */
+export function getSolanaTx(signature: string): Promise<SolanaTx | null | "newer"> {
+  return bounded({ label: "tx", chainKey: "solana", timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+    const connection = sdk().sodax.spoke.solana.connection;
+    const tx = await connection
+      .getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 })
+      .catch(error => {
+        if (isRecord(error) && error.code === NEWER_SOLANA_TX) return "newer" as const;
+        throw error;
+      });
+    if (!tx || tx === "newer") return tx;
+    // Without its meta neither its outcome nor its inner instructions show: a failed read, not a failed tx.
+    const { meta } = tx;
+    if (!meta) throw new Error("no meta");
+    const { message } = tx.transaction;
+    const loaded = meta.loadedAddresses;
+    const keys = [...message.staticAccountKeys, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])].map(key =>
+      key.toBase58(),
+    );
+    const call = (index: number, data: Uint8Array) => {
+      const program = keys[index];
+      if (program === undefined) throw new Error("a program outside the Solana message");
+      return { program, data: `0x${Buffer.from(data).toString("hex")}` };
+    };
+    return {
+      failed: meta.err !== null,
+      calls: [
+        ...message.compiledInstructions.map(({ programIdIndex, data }) => call(programIdIndex, data)),
+        ...(meta.innerInstructions ?? []).flatMap(({ instructions }) =>
+          instructions.map(({ programIdIndex, data }) => call(programIdIndex, base58Bytes(data))),
+        ),
+      ],
+    };
   });
 }
 
@@ -984,7 +1061,7 @@ export function mmReserves(): Promise<MmReserve[]> {
 
 /**
  * A hub wallet's position as the pool's own maths give it: health factor (`null` with no debt), collateral, debt,
- * what can still be borrowed, and its rows. Takes the hub wallet, not a user's address (`userHubWallet`). One read on
+ * what can still be borrowed, and its rows. Takes the hub wallet, not a user's address (`userHubWallet`). Reads on
  * the hub, over the reserves as last read if that was under half a minute ago. Fails as a bare error.
  */
 export function mmUserSummary(hubWallet: string): Promise<MmUserSummary> {
@@ -995,9 +1072,22 @@ export function mmUserSummary(hubWallet: string): Promise<MmUserSummary> {
       data.uiPoolDataProviderService.getUserReservesHumanized(hubWallet as `0x${string}`),
     ]);
     const summary = data.formatUserSummary(data.buildUserSummaryRequest(reserves, formatted, user));
+    // The SDK carries interest to the clock, which runs ahead of the last block: a little more than the pool pays out
+    // now, so a withdraw of all of it fails. The aToken's balance caps it.
+    const held = summary.userReservesData.filter(row => toBaseUnits(row.underlyingBalance, row.reserve.decimals) > 0n);
+    const [balances = []] =
+      held.length > 0
+        ? await hubBalances(
+            [hubWallet],
+            held.map(row => row.reserve.aTokenAddress),
+          )
+        : [];
+    const onChain = new Map(held.map((row, i) => [row, balances[i]]));
     const rows = summary.userReservesData.flatMap(row => {
       const { decimals, symbol, priceInUSD } = row.reserve;
-      const supplied = toBaseUnits(row.underlyingBalance, decimals);
+      const projected = toBaseUnits(row.underlyingBalance, decimals);
+      const balance = onChain.get(row) ?? projected;
+      const supplied = balance < projected ? balance : projected;
       const borrowed = toBaseUnits(row.totalBorrows, decimals);
       if (supplied === 0n && borrowed === 0n) return [];
       const priced = usablePrice(priceInUSD) !== null;

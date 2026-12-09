@@ -7,6 +7,7 @@ import type { ChainInfo } from "../../sodaxApi.js";
 import type { Product } from "../errors.js";
 import type { EvmTx } from "../evmTx.js";
 import type { Approval, BuiltIntent, Intent, IntentRequest } from "../intent/types.js";
+import type { SentTx } from "../sentTx.js";
 
 /**
  * The non-EVM families a swap can start from. Not Bitcoin (its swaps go through a Bound trading wallet), Stacks
@@ -146,6 +147,11 @@ export interface SourceAdapter {
   commitsHash: boolean;
   /** A read a ready quote makes first where building the swap doesn't read the chain, so a dead RPC fails then. */
   probe?(chainKey: string): Promise<unknown>;
+  /**
+   * A sent transaction, read on its chain (`checkSent`): whether it is one that sent `payload` (bare hex) to the hub.
+   * Fails as a bare error. A family without one isn't read here.
+   */
+  readSent?(txHash: string, payload: string): Promise<SentTx>;
   /**
    * Refuses a sender whose `product` actions nothing here is known to follow, naming `field`, the argument that holds
    * the address (`fromAddress` by default).

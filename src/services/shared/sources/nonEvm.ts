@@ -51,6 +51,7 @@ export interface NonEvmFamily {
   /** The refusal of an amount its allowance doesn't cover, where the family has one of its own. */
   notApproved?(symbol: string): ActionError;
   probe?: SourceAdapter["probe"];
+  readSent?: SourceAdapter["readSent"];
   checkSender?: SourceAdapter["checkSender"];
 }
 
@@ -63,6 +64,7 @@ export function nonEvmAdapter(family: NonEvmFamily): SourceAdapter {
     txHash: family.txHash,
     commitsHash: family.commitsHash ?? false,
     ...(family.probe && { probe: family.probe }),
+    ...(family.readSent && { readSent: family.readSent }),
     ...(family.checkSender && { checkSender: family.checkSender }),
     async prepareSwap(source, { kind, request, built, approved, symbol }) {
       const { chain } = source;

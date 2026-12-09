@@ -2,16 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../services/logger.js";
 import builds from "../services/shared/__fixtures__/non-evm-builds.json" with { type: "json" };
 import fixtures from "../services/shared/__fixtures__/non-evm-txs.json" with { type: "json" };
+import SOLANA_SENT from "../services/shared/__fixtures__/solana-sent.json" with { type: "json" };
 import { clearSwapCatalogCache } from "../services/shared/intent/catalog.js";
-import { type IntentJson, buildNonEvmCancel, createIntentPayload, initSodax } from "../services/sodax.js";
+import { type IntentJson, buildNonEvmCancel, createIntentPayload, getSolanaTx, initSodax } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
 import { swapRecords } from "../services/swap/flow.js";
 import { NOW, cacheQuote, callTool, stubBackend } from "./__fixtures__/swapBackend.js";
 
-// Unit tests don't reach a chain: the SDK's cancel build is scripted per test.
+// Unit tests don't reach a chain: the SDK's cancel build is scripted per test, and a Solana swap's transaction is the
+// real one's as recorded.
 vi.mock("../services/sodax.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../services/sodax.js")>();
-  return { ...actual, buildNonEvmCancel: vi.fn() };
+  return { ...actual, buildNonEvmCancel: vi.fn(), getSolanaTx: vi.fn() };
 });
 
 await initSodax();
@@ -48,6 +50,9 @@ beforeEach(async () => {
   await swapRecords.clear();
   vi.spyOn(logger, "error").mockImplementation(() => undefined);
   vi.spyOn(logger, "info").mockImplementation(() => undefined);
+  vi.mocked(getSolanaTx).mockImplementation(async signature =>
+    signature === SOLANA_SENT.swap.signature ? SOLANA_SENT.swap.tx : null,
+  );
 });
 
 afterEach(() => {

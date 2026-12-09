@@ -421,8 +421,8 @@ describe("cancelIntent", () => {
   });
 
   it("lets a corrected hash stand where the cancel's chain isn't read, until one is handed on", async () => {
-    const [swap, wrong, right] = ["5", "4", "3"].map(last => "5".repeat(87) + last);
-    const { id } = await prepare(FROM_SPOKE, "solana");
+    const [swap, wrong, right] = ["5", "4", "3"].map(digit => digit.repeat(64));
+    const { id } = await prepare(FROM_SPOKE, "stellar");
     const from = (cancelTxHash?: string) =>
       asKey("sodax_a", () => cancelIntent(SWAP, { txHash: swap, quoteId: id, ...(cancelTxHash && { cancelTxHash }) }));
     chainShows("ok");
@@ -430,10 +430,34 @@ describe("cancelIntent", () => {
     await expect(from(wrong)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
     vi.mocked(relaySpokeTx).mockResolvedValue(true);
     expect(await from(right)).toMatchObject({ status: "cancelling", cancelTxHash: right });
-    expect(relaySpokeTx).toHaveBeenLastCalledWith(SODAX_SWAPS_BASE_URL, expect.any(String), right, expect.anything());
+    // Stellar's message carries its payload, so the relay is given none.
+    expect(relaySpokeTx).toHaveBeenLastCalledWith(SODAX_SWAPS_BASE_URL, expect.any(String), right, undefined);
     // Handed on: it is only waited for, whatever is named after.
     expect(await from(wrong)).toMatchObject({ status: "cancelling", cancelTxHash: right });
     expect(relaySpokeTx).toHaveBeenCalledTimes(2);
+  });
+
+  it("from Solana, where the cancel is read, drops a kept hash only once shown wrong, as on an EVM chain", async () => {
+    const [swap, wrong, right] = ["5", "4", "3"].map(last => "5".repeat(87) + last);
+    const { id } = await prepare(FROM_SPOKE, "solana");
+    const from = (cancelTxHash?: string) =>
+      asKey("sodax_a", () => cancelIntent(SWAP, { txHash: swap, quoteId: id, ...(cancelTxHash && { cancelTxHash }) }));
+    // Shown to be this swap's cancel, the kept one is handed on whatever is named after it.
+    chainShows({ [wrong]: "ok", [right]: "ok" });
+    vi.mocked(relaySpokeTx).mockResolvedValue(false);
+    await expect(from(wrong)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
+    vi.mocked(relaySpokeTx).mockResolvedValue(true);
+    expect(await from(right)).toMatchObject({ status: "cancelling", cancelTxHash: wrong });
+    expect(relaySpokeTx).toHaveBeenLastCalledWith(SODAX_SWAPS_BASE_URL, expect.any(String), wrong, expect.anything());
+  });
+
+  it("from Solana, hands on no cancel the chain shows is another transaction", async () => {
+    const [swap, other] = ["5", "4"].map(last => "5".repeat(87) + last);
+    const { id } = await prepare(FROM_SPOKE, "solana");
+    chainShows({ [other]: "other" });
+    const sent = asKey("sodax_a", () => cancelIntent(SWAP, { txHash: swap, quoteId: id, cancelTxHash: other }));
+    await expect(sent).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { field: "cancelTxHash" } });
+    expect(relaySpokeTx).not.toHaveBeenCalled();
   });
 
   it("hands a cancel to the relay once for calls made together", async () => {

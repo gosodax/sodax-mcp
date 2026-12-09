@@ -221,7 +221,7 @@ export function registerLeverageTools(server: McpServer): void {
       toChain: chainArg().describe("Destination chain name, ticker, key or EVM chain id."),
       toToken: tokenArg().describe('Token the user receives: symbol, contract address, or "native".'),
       toAddress: addressArg().describe(
-        "Recipient on the destination chain. Needed unless both chains are EVM; then it defaults to fromAddress.",
+        "Recipient on the destination chain: a wallet, never the SODAX account (hub wallet) a deposit's result names. Needed unless both chains are EVM; then it defaults to fromAddress.",
       ),
       slippageBps: slippageArg("it"),
       deadlineMinutes: deadlineArg("Minutes the user has to send it before the quote expires (expiresAt)."),

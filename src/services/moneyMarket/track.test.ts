@@ -3,13 +3,14 @@ import type { RelayPacketData } from "../../types.js";
 import { logger } from "../logger.js";
 import { getRelayTransactionPackets, submitRelayTx } from "../relay.js";
 import { runWithRequestContext } from "../requestContext.js";
+import SOLANA_SENT from "../shared/__fixtures__/solana-sent.json" with { type: "json" };
 import { clearAlerts } from "../shared/alerts.js";
 import { clearSubmitMemo } from "../shared/follow.js";
 import { LAST_HOP_WAIT_MS, clearLastHopMemo } from "../shared/lastHop.js";
 import { LAST_ANSWER_MS, MemoryRecordBackend } from "../shared/recordStore.js";
 import { MESSAGE_TOPIC, checkSent } from "../shared/sentTx.js";
 import { pinnedSourceOf } from "../shared/sources/index.js";
-import { type EvmReceipt, getEvmReceipt, hubBalances, initSodax } from "../sodax.js";
+import { type EvmReceipt, getEvmReceipt, getSolanaTx, hubBalances, initSodax } from "../sodax.js";
 import receipts from "./__fixtures__/track/hub-receipts.json" with { type: "json" };
 import sent from "./__fixtures__/track/relay-packets.json" with { type: "json" };
 import { MM_KEEP_MS, MM_WAIT_MS, mmRecords } from "./records.js";
@@ -24,6 +25,7 @@ vi.mock("../shared/sentTx.js", async importOriginal => ({
 vi.mock("../sodax.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../sodax.js")>()),
   getEvmReceipt: vi.fn(),
+  getSolanaTx: vi.fn(),
   hubBalances: vi.fn(),
 }));
 
@@ -59,6 +61,7 @@ const prepare = (
     dstChainKey = BASE,
     hubCalldata = undefined as string | undefined,
     poolReserve = receipts[action].reserve,
+    payload = PAYLOAD,
   } = {},
 ) =>
   asKey("sodax_a", () =>
@@ -70,7 +73,7 @@ const prepare = (
         hubWallet: receipts[action].hubWallet,
         token: USDC,
         poolReserve,
-        relayData: { address: receipts[action].hubWallet, payload: PAYLOAD },
+        relayData: { address: receipts[action].hubWallet, payload },
         ...((action === "withdraw" || action === "borrow") && { dstChainKey }),
         ...(hubCalldata && { hubCalldata }),
       },
@@ -440,6 +443,46 @@ describe("trackMoneyMarket", () => {
       await expect(track(id)).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { reason: "no_log" } });
       expect(submitRelayTx).not.toHaveBeenCalled();
     });
+  });
+});
+
+// `checkSent` itself, not stubbed: the relay takes a Solana signature's payload unchecked, so Solana is read first.
+describe("trackMoneyMarket from Solana, by the transaction read there", () => {
+  const { message } = SOLANA_SENT;
+  const fromSolana = (payload = message.payload) => prepare("borrow", { srcChainKey: "solana", payload });
+  beforeEach(() => {
+    vi.mocked(checkSent).mockImplementation(realCheckSent);
+    vi.mocked(getSolanaTx).mockReset().mockResolvedValue(null);
+  });
+
+  it("submits the one that carries the keccak of the payload, with the payload", async () => {
+    const { id, relayData } = await fromSolana();
+    vi.mocked(getSolanaTx).mockResolvedValue(message.tx);
+    expect(await track(id, message.signature)).toMatchObject({ status: "pending", reason: "submitted" });
+    expect(getSolanaTx).toHaveBeenCalledWith(message.signature);
+    expect(submitRelayTx).toHaveBeenCalledExactlyOnceWith({
+      chain_id: "1",
+      tx_hash: message.signature,
+      data: relayData,
+    });
+  });
+
+  it("never submits a signature Solana doesn't have, or another action's with this one's payload", async () => {
+    const { id } = await fromSolana();
+    const invented = "5".repeat(88);
+    expect(await track(id, invented)).toMatchObject({ status: "pending", reason: "not_mined" });
+    vi.setSystemTime(NOW + 2 * 60 * 1000 + 1);
+    const unseen = await track(id, invented).catch(error => error);
+    expect(unseen).toMatchObject({ code: "INVALID_TX_HASH", details: { reason: "unseen" } });
+    // An approve and a batch are an EVM wallet's: not named to a Solana one.
+    expect(`${unseen.message} ${unseen.explain}`).not.toMatch(/approve|wallet_getCallsStatus/);
+    const other = await fromSolana(PAYLOAD);
+    vi.mocked(getSolanaTx).mockResolvedValue(message.tx);
+    await expect(track(other.id, message.signature)).rejects.toMatchObject({
+      code: "INVALID_TX_HASH",
+      details: { reason: "other" },
+    });
+    expect(submitRelayTx).not.toHaveBeenCalled();
   });
 });
 

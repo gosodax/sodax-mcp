@@ -12,7 +12,7 @@ import { checkSent } from "../services/shared/sentTx.js";
 import { HUB_RELAY_ID, decodeSendMessage } from "../services/shared/sourceTx.js";
 import type { EvmStep } from "../services/shared/sources/types.js";
 import { clearUsdBackoff } from "../services/shared/usd.js";
-import { type IntentJson, blockNumber, buildMessage, hubBalances } from "../services/sodax.js";
+import { type IntentJson, blockNumber, buildMessage, hubBalances, isHubWallet } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
 import { getSolverOracle } from "../services/solver.js";
 import { trackWait } from "../services/trackWait.js";
@@ -23,6 +23,7 @@ vi.mock("../services/sodax.js", async importOriginal => {
   return {
     ...actual,
     userHubWallet: vi.fn(async () => HUB_WALLET),
+    isHubWallet: vi.fn(async () => false),
     blockNumber: vi.fn(async () => 1n),
     hubBalances: vi.fn(async (owners: string[], tokens: string[]) => owners.map(() => tokens.map(() => 0n))),
     buildMessage: vi.fn(actual.buildMessage),
@@ -662,6 +663,23 @@ describe("a vault withdraw", () => {
     expect(message?.payload.toLowerCase()).toBe(record.relayData.payload.toLowerCase());
     expect(record).toMatchObject({ operation: "withdraw", srcChainKey: "0xa4b1.arbitrum", srcAddress: USER });
     expect(out.nextStep).toContain("no token leaves the wallet");
+  });
+
+  it("refuses a hub wallet as toAddress, the user's own as a deposit names it or anyone's: no wallet gets it", async () => {
+    stubLeverage();
+    holding(SHARES);
+    const own = await call("sodax_leverage_withdraw_prepare", { ...WITHDRAW, toAddress: HUB_WALLET });
+    expect(own.error).toMatchObject({ code: "INVALID_ADDRESS", field: "toAddress" });
+    expect(own.error?.message).toContain("the signing wallet's SODAX account");
+    const anyones = `0x${"e".repeat(40)}`;
+    vi.mocked(isHubWallet).mockImplementation(async address => address === anyones);
+    const other = await call("sodax_leverage_withdraw_prepare", { ...WITHDRAW, toAddress: anyones });
+    expect(other.error).toMatchObject({ code: "INVALID_ADDRESS", field: "toAddress" });
+    expect(vi.mocked(buildMessage)).not.toHaveBeenCalled();
+    // Refused before the API builds anything.
+    const paths = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => new URL(String(input)).pathname);
+    expect(paths.filter(path => path.endsWith("/intents/withdraw"))).toEqual([]);
+    vi.mocked(isHubWallet).mockResolvedValue(false);
   });
 
   it.each([

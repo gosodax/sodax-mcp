@@ -74,8 +74,8 @@ const logFields = (record: IntentRecord, source: Source) => ({
 });
 
 /**
- * What a record's own transaction carries on an EVM chain: its relay payload from a spoke, its intent's hash on the
- * hub, where the transaction creates the intent itself.
+ * What a record's own transaction carries, on a chain it is read on: its relay payload from a spoke (on Solana its
+ * keccak), its intent's hash on the hub, where the transaction creates the intent itself.
  */
 export const intentMark = (record: IntentRecord, source: Source) =>
   source.kind === "spoke" ? record.relayData.payload : intentHash(record.intent);

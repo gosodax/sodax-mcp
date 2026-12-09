@@ -9,6 +9,7 @@ import { solverConfig, spokeChainConfig } from "@sodax/types";
 import { http, type Hex, createPublicClient } from "viem";
 import { describe, expect, it } from "vitest";
 import { initSodax } from "../sodax.js";
+import SOLANA_SENT from "./__fixtures__/solana-sent.json" with { type: "json" };
 import { toChain } from "./resolver.js";
 import { INTENT_CREATED_TOPIC, checkSent } from "./sentTx.js";
 import { pinnedSourceOf } from "./sources/index.js";
@@ -36,5 +37,17 @@ describe("checkSent on Sonic", () => {
     const source = { ...hub, chain: toChain("sonic") };
     expect(await checkSent(source, log.transactionHash, "swap", log.args.intentHash)).toBe("ok");
     expect(await checkSent(source, log.transactionHash, "swap", `0x${"ab".repeat(32)}`)).toBe("other");
+  });
+});
+
+describe("checkSent on Solana", () => {
+  it("finds the payload's keccak in recorded messages and deposits read live, and no other payload's", async () => {
+    const solana = pinnedSourceOf("solana");
+    if (!solana) throw new Error("Solana is no source");
+    const source = { ...solana, chain: toChain("solana") };
+    for (const { signature, payload } of [SOLANA_SENT.message, SOLANA_SENT.deposit, SOLANA_SENT.swap]) {
+      expect(await checkSent(source, signature, "moneyMarket", payload)).toBe("ok");
+      expect(await checkSent(source, signature, "moneyMarket", `0x${"ab".repeat(64)}`)).toBe("other");
+    }
   });
 });

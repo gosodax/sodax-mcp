@@ -148,8 +148,8 @@ const FROM_SPOKE: Followed<MmRecord, RelayPacketData> = {
     );
     const fields = { "chain.key": source.chain.key, "record.id": record.id, "tx.hash": txHash };
     if (!answer.success) {
-      // Why isn't told apart here, so it is tried again until the wait ends with a person. An EVM transaction was read
-      // on its chain as this record's; another family's wasn't, and a wrong hash ends there too.
+      // Why isn't told apart here, so it is tried again until the wait ends with a person. An EVM or a Solana
+      // transaction was read on its chain as this record's; another family's wasn't, and a wrong hash ends there too.
       logger.warn(fields, "The relay didn't take a money market transaction");
       throw relayDown();
     }

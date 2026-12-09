@@ -8,7 +8,7 @@
  */
 
 import { HUB_CHAIN_KEY } from "@sodax/types";
-import { EVM_ADDRESS_PATTERN, sameHex as same } from "../../constants.js";
+import { sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
 import { chainRead } from "../shared/chain.js";
@@ -17,7 +17,7 @@ import { ActionError } from "../shared/errors.js";
 import { hubWalletOf } from "../shared/intent/prepare.js";
 import { ask, pickOr } from "../shared/recovery.js";
 import { chainOptions, checkAddress, resolveChain, resolveExactly, toChain } from "../shared/resolver.js";
-import { addressesNeeded, checkNotBurnAddress, checkSenderAddress } from "../shared/sides.js";
+import { addressesNeeded, checkNotBurnAddress, checkNotHubWallet, checkSenderAddress } from "../shared/sides.js";
 import { approveSpender, approveTxs, withApproves } from "../shared/sources/evm.js";
 import { pinnedSourceOf } from "../shared/sources/index.js";
 import { builtDeposit, toNonEvmStep } from "../shared/sources/nonEvm.js";
@@ -112,7 +112,7 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
         }))
       : hubWalletOf(owner.chain.key, owner.address).then(owns => ({ position: undefined, owns }));
   const sender = target && hubWalletOf(chain.key, address);
-  const notHub = target && checkNotHubWallet(target.address, address);
+  const notHub = target && notHubWallet(target.address, address);
   const owned =
     target &&
     checkAccountExists({
@@ -223,7 +223,7 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
   // Read together, and awaited in the guards' order: an earlier refusal stands.
   const position = positionOf(chain.key, address);
   const payout = payoutRoom(side.chain.key, token.address);
-  const notHub = input.toAddress ? checkNotHubWallet(toAddress, address) : undefined;
+  const notHub = input.toAddress ? notHubWallet(toAddress, address) : undefined;
   for (const read of [position, payout, notHub]) read?.catch(() => {});
   const reserve = await reserveOf(side);
   const { summary } = await position;
@@ -398,22 +398,13 @@ function recipientOf(
   return toAddress;
 }
 
-/**
- * Results show the signer's SODAX accounts (hub wallets) beside its address, one per chain it is an address on, and no
- * key signs for any: a payout to one, or a position named for one, is never taken back out here.
- */
-async function checkNotHubWallet(toAddress: string, signer: string): Promise<void> {
-  // A hub wallet is an EVM address: no other spelling is one.
-  if (!EVM_ADDRESS_PATTERN.test(toAddress)) return;
-  const wallets = await Promise.all(addressChains(signer).map(({ key }) => hubWalletOf(key, signer)));
-  if (!wallets.some(wallet => same(wallet, toAddress))) return;
-  throw new ActionError("INVALID_ADDRESS", "That is the signing wallet's SODAX account (hub wallet), not a wallet.", {
-    explain:
-      "No key signs for it, so what goes to it can't be taken back out with these tools: name the user's own wallet.",
-    details: { field: "toAddress" },
-    recovery: ask("toAddress"),
-  });
-}
+/** Results show the signer's hub wallets beside its address, one per chain it is an address on. */
+const notHubWallet = (toAddress: string, signer: string) =>
+  checkNotHubWallet(
+    toAddress,
+    () => Promise.all(addressChains(signer).map(({ key }) => hubWalletOf(key, signer))),
+    "toAddress",
+  );
 
 /** A payout goes only to a spoke a source is pinned for, where the vault's share can be read: the refusal names those. */
 function checkPayoutChain(action: MmOutAction, { chain, token }: ChainSide, field: string): void {

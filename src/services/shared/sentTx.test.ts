@@ -3,8 +3,9 @@ import { moneyMarketConfig } from "@sodax/types";
 import { decodeAbiParameters, getAbiItem, parseAbiParameters, toEventSelector } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import HUB_RECEIPTS from "../moneyMarket/__fixtures__/track/hub-receipts.json" with { type: "json" };
-import { type EvmReceipt, getEvmReceipt, getEvmTxInput, initSodax } from "../sodax.js";
+import { type EvmReceipt, getEvmReceipt, getEvmTxInput, getSolanaTx, initSodax } from "../sodax.js";
 import { DEPOSIT_RECEIPT, DEPOSIT_TX } from "./__fixtures__/deposit.js";
+import SOLANA_SENT from "./__fixtures__/solana-sent.json" with { type: "json" };
 import { toChain } from "./resolver.js";
 import { INTENT_CANCELLED_TOPIC, INTENT_CREATED_TOPIC, MESSAGE_TOPIC, checkSent } from "./sentTx.js";
 import { pinnedSourceOf } from "./sources/index.js";
@@ -14,6 +15,7 @@ vi.mock("../sodax.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../sodax.js")>()),
   getEvmReceipt: vi.fn(),
   getEvmTxInput: vi.fn(),
+  getSolanaTx: vi.fn(),
 }));
 
 await initSodax();
@@ -43,6 +45,7 @@ const mined = (logs: [string, string][], reverted = false) =>
 beforeEach(() => {
   vi.mocked(getEvmReceipt).mockResolvedValue(null);
   vi.mocked(getEvmTxInput).mockResolvedValue(null);
+  vi.mocked(getSolanaTx).mockReset().mockResolvedValue(null);
 });
 
 describe("the events checkSent goes by", () => {
@@ -74,9 +77,12 @@ describe("checkSent", () => {
     expect(await checkSent(ARBITRUM, TX, "swap", MARK)).toBe("other");
   });
 
-  it("reads nothing for a chain that isn't EVM", async () => {
-    expect(await checkSent(sourceOn("solana"), "sig", "swap", MARK)).toBe("ok");
+  it("reads nothing for a chain that isn't EVM and has no read of a sent transaction", async () => {
+    for (const chainKey of ["stellar", "sui", "injective-1", "near"]) {
+      expect(await checkSent(sourceOn(chainKey), "sig", "swap", MARK)).toBe("ok");
+    }
     expect(getEvmReceipt).not.toHaveBeenCalled();
+    expect(getSolanaTx).not.toHaveBeenCalled();
   });
 
   it("tells a transaction its node has from one it doesn't know", async () => {
@@ -188,6 +194,47 @@ describe("checkSent", () => {
       vi.mocked(getEvmReceipt).mockResolvedValue(withData(SONIC.swapContract, INTENT_CANCELLED_TOPIC, hash));
       expect(await checkSent(SONIC, TX, "cancel", hash)).toBe("ok");
       expect(await checkSent(SONIC, TX, "cancel", `0x${"f".repeat(64)}`)).toBe("other");
+    });
+  });
+
+  describe("from Solana, whose relay submit carries the payload the transaction commits only the keccak of", () => {
+    const SOLANA = sourceOn("solana");
+    const { message, deposit, swap } = SOLANA_SENT;
+    const OTHER_PAYLOAD = `0x${"ab".repeat(64)}`;
+
+    it("finds a real message's and real deposits' payload in the connection's own instruction, and no other", async () => {
+      for (const [{ signature, payload, tx }, kind] of [
+        [message, "moneyMarket"],
+        [deposit, "moneyMarket"],
+        [swap, "swap"],
+      ] as const) {
+        vi.mocked(getSolanaTx).mockResolvedValue(tx);
+        expect(await checkSent(SOLANA, signature, kind, payload)).toBe("ok");
+        expect(getSolanaTx).toHaveBeenLastCalledWith(signature);
+        expect(await checkSent(SOLANA, signature, kind, OTHER_PAYLOAD)).toBe("other");
+      }
+    });
+
+    it("refuses a signature its node doesn't have, a failed transaction, and one that sent nothing to SODAX", async () => {
+      expect(await checkSent(SOLANA, message.signature, "moneyMarket", message.payload)).toBe("unseen");
+      vi.mocked(getSolanaTx).mockResolvedValue({ ...message.tx, failed: true });
+      expect(await checkSent(SOLANA, message.signature, "moneyMarket", message.payload)).toBe("reverted");
+      // The payload's keccak in another program's instruction proves nothing.
+      const elsewhere = message.tx.calls.map(call => ({ ...call, program: "11111111111111111111111111111111" }));
+      vi.mocked(getSolanaTx).mockResolvedValue({ failed: false, calls: elsewhere });
+      expect(await checkSent(SOLANA, message.signature, "moneyMarket", message.payload)).toBe("no_log");
+      // A version the SDK doesn't build and the relay doesn't read sent nothing to SODAX.
+      vi.mocked(getSolanaTx).mockResolvedValue("newer");
+      expect(await checkSent(SOLANA, message.signature, "moneyMarket", message.payload)).toBe("no_log");
+    });
+
+    it("fails as CHAIN_UNAVAILABLE when Solana can't be read, and tells nothing by an empty payload", async () => {
+      vi.mocked(getSolanaTx).mockRejectedValue(new Error("SDK call failed"));
+      await expect(checkSent(SOLANA, message.signature, "swap", message.payload)).rejects.toMatchObject({
+        code: "CHAIN_UNAVAILABLE",
+        details: { chainKey: "solana" },
+      });
+      await expect(checkSent(SOLANA, message.signature, "swap", "0x")).rejects.toMatchObject({ code: "INTERNAL" });
     });
   });
 

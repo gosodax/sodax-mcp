@@ -10,7 +10,7 @@ import {
   spokeAssetManagerAbi,
   vaultTokenAbi,
 } from "@sodax/sdk";
-import { moneyMarketConfig, spokeChainConfig } from "@sodax/types";
+import { hubConfig, moneyMarketConfig, spokeChainConfig } from "@sodax/types";
 import {
   type AbiFunction,
   decodeAbiParameters,
@@ -30,6 +30,7 @@ import {
   clearReservesSnapshot,
   encodeRecipient,
   initSodax,
+  isHubWallet,
   mmInPayload,
   mmOutPayload,
   mmPoolReserve,
@@ -249,10 +250,16 @@ describe("mmUserSummary", () => {
     vi
       .spyOn(UiPoolDataProviderService.prototype, "getUserReservesHumanized")
       .mockResolvedValue(RECORDED.users[name].answer);
+  /** The aToken balances on the last block, `balance` each; by default more than any row carries, so none is capped. */
+  const stubBalances = (balance = 2n ** 128n) =>
+    vi
+      .spyOn(hubClient(), "multicall")
+      .mockImplementation(async (call: { contracts: unknown[] }) => call.contracts.map(() => balance));
 
   it("gives a wallet with debt its health factor, totals and rows", async () => {
     setClock(100);
     stubPool();
+    stubBalances();
     const read = stubUser("debt");
     const { hubWallet } = RECORDED.users.debt;
     const summary = await mmUserSummary(hubWallet);
@@ -281,10 +288,31 @@ describe("mmUserSummary", () => {
     expect(summary.healthFactor).toBeCloseTo(2.01, 2);
   });
 
-  it("gives no health factor to a wallet with no debt", async () => {
+  it("caps what is supplied at the aToken's balance on the last block, which the clock runs ahead of", async () => {
+    setClock(100);
+    stubPool();
+    stubUser("debt");
+    const { hubWallet } = RECORDED.users.debt;
+    const balances = stubBalances();
+    const [projected] = (await mmUserSummary(hubWallet)).rows;
+    const { aTokenAddress } = RECORDED.reserves.reservesData.find(
+      (reserve: { underlyingAsset: string }) => reserve.underlyingAsset.toLowerCase() === projected.vault,
+    );
+    expect(balances).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contracts: [expect.objectContaining({ address: aTokenAddress, functionName: "balanceOf", args: [hubWallet] })],
+      }),
+    );
+    balances.mockImplementation(async () => [projected.supplied - 1n]);
+    const [capped] = (await mmUserSummary(hubWallet)).rows;
+    expect(capped).toEqual({ ...projected, supplied: projected.supplied - 1n });
+  });
+
+  it("gives no health factor to a wallet with no debt, and reads no balance", async () => {
     setClock(200);
     stubPool();
     stubUser("none");
+    const balances = stubBalances();
     expect(await mmUserSummary(USER)).toEqual({
       hubWallet: USER,
       healthFactor: null,
@@ -296,11 +324,13 @@ describe("mmUserSummary", () => {
       eModeCategoryId: 0,
       rows: [],
     });
+    expect(balances).not.toHaveBeenCalled();
   });
 
   it("keeps the wallet's e-mode category, whose figures replace the reserves' own", async () => {
     setClock(300);
     stubPool();
+    stubBalances();
     stubUser("eMode");
     const summary = await mmUserSummary(RECORDED.users.eMode.hubWallet);
     // wstETH alone is 0.785 and 0.81; "ETH Staking" makes them 0.95 and 0.97.
@@ -336,6 +366,38 @@ describe("mmUserSummary", () => {
     pool.reserves.mockRejectedValueOnce(requestFailed());
     await expect(mmUserSummary(USER)).rejects.toThrow(new Error(FAILED));
     expect((await mmUserSummary(USER)).healthFactor).toBeNull();
+
+    stubUser("debt");
+    stubBalances().mockRejectedValueOnce(requestFailed());
+    await expect(mmUserSummary(RECORDED.users.debt.hubWallet)).rejects.toThrow(new Error(FAILED));
+  });
+});
+
+describe("isHubWallet", () => {
+  const ADDRESS = `0x${"c".repeat(40)}`;
+  const answers = (answer: unknown) =>
+    vi.spyOn(hubClient(), "multicall").mockImplementation(async () => [answer] as never);
+
+  it("is one whose beacon is the wallet factory, or the wallet router for a Sonic address's", async () => {
+    const read = answers({ status: "success", result: hubConfig.addresses.hubWallet.toLowerCase() });
+    expect(await isHubWallet(ADDRESS)).toBe(true);
+    expect(read).toHaveBeenCalledWith(
+      expect.objectContaining({ contracts: [expect.objectContaining({ address: ADDRESS, functionName: "beacon" })] }),
+    );
+    answers({ status: "success", result: spokeChainConfig.sonic.addresses.walletRouter });
+    expect(await isHubWallet(ADDRESS)).toBe(true);
+  });
+
+  it("isn't one with another beacon, or none: an account, or a contract without it", async () => {
+    answers({ status: "success", result: USER });
+    expect(await isHubWallet(ADDRESS)).toBe(false);
+    answers({ status: "failure", error: reverted() });
+    expect(await isHubWallet(ADDRESS)).toBe(false);
+  });
+
+  it("fails as a bare error when the read fails: never a wallet", async () => {
+    vi.spyOn(hubClient(), "multicall").mockRejectedValue(requestFailed());
+    await expect(isHubWallet(ADDRESS)).rejects.toThrow(new Error(FAILED));
   });
 });
 
