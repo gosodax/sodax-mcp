@@ -310,13 +310,24 @@ describe("trackBridge", () => {
         },
       );
 
-      it("hands a failed one to a person once the bridge's wait is over", async () => {
+      // The relay has no failed state: a packet it can't run stays on its way for good.
+      it("hands a failed one to a person once the bridge's wait is over, with the operator alerted", async () => {
         const { id } = await prepare();
         vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "failed" });
         relayHas("executing");
         expect(await track(id)).toMatchObject({ status: "in_progress" });
+        vi.setSystemTime(NOW + BRIDGE_WAIT_MS - 1);
+        expect(await track(id)).toMatchObject({ status: "in_progress" });
         vi.setSystemTime(NOW + BRIDGE_WAIT_MS);
-        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
+        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "failed", alerted: true });
+      });
+
+      it("alerts on a failed one first tracked in its build's last minutes, where the wait it starts is over", async () => {
+        const { id } = await prepare();
+        vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "failed" });
+        relayHas("executing");
+        vi.setSystemTime(NOW + BRIDGE_KEEP_MS - LAST_ANSWER_MS);
+        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "failed", alerted: true });
       });
 
       it("takes a state the relay doesn't list as no packet on its way", async () => {
