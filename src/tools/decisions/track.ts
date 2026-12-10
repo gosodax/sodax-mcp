@@ -35,8 +35,8 @@ interface Words {
 }
 
 /**
- * How long the last hop from the hub usually takes at most, in minutes: past it the user asks SODAX. A hint in words
- * only, as nothing here can see that hop.
+ * How long the last hop from the hub usually takes at most, in minutes: past it a swap's user asks SODAX, and a hub
+ * payout is likely waiting for its rate limit. A hint in words only, as nothing here can see that hop.
  */
 const LAST_HOP_MINUTES = 15;
 
@@ -131,8 +131,13 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
           callTool(tool, args, result.retryAfterSec),
         );
       }
+      // A hub payout leaves through the destination's rate limit, shared by every user: a used-up one holds it, for days.
+      const late =
+        service === "swap"
+          ? `; if they aren't there in ${LAST_HOP_MINUTES} minutes, to ${helpDesk(txHash)}.`
+          : `. Most arrive within ${LAST_HOP_MINUTES} minutes; a later one is most likely waiting for ${to}'s rate limit, which every user's payouts share, to refill, which can take hours or days: the tokens aren't lost and arrive on their own. To have it checked, the user can ${helpDesk(txHash)}.`;
       return done(
-        `${onItsWay}; this server can't see them arrive. Tell the user sodax_get_balance on the recipient or ${to}'s explorer shows it; if they aren't there in ${LAST_HOP_MINUTES} minutes, to ${helpDesk(txHash)}. ${noResend}`,
+        `${onItsWay}; this server can't see them arrive. Tell the user sodax_get_balance on the recipient or ${to}'s explorer shows it${late} ${noResend}`,
         "sent",
       );
     }

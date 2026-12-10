@@ -64,7 +64,9 @@ describe("what follows a tracked swap", () => {
     const onItsWay = swap({ status: "delivered", arrival: "final_hop" });
     expect(onItsWay).toMatchObject({ terminal: true, outcome: "sent" });
     expect(onItsWay.nextStep).not.toMatch(/\b(received|arrived|complete)\b/);
-    expect(onItsWay.nextStep).toContain("15 minutes");
+    expect(onItsWay.nextStep).toContain("if they aren't there in 15 minutes, to give the transaction hash");
+    // Only a hub payout (bridge, money market) is worded as a rate-limit wait.
+    expect(onItsWay.nextStep).not.toContain("rate limit");
     expect(swap({ status: "delivered", arrival: "final_hop", retryAfterSec: 15 })).toMatchObject({
       terminal: false,
       nextAction: { type: "call_tool", tool: "sodax_swap_submit_and_track" },
@@ -124,6 +126,9 @@ describe("what follows a tracked bridge", () => {
     expect(sent.nextStep).toContain(`hub transaction ${HUB_TX}`);
     expect(sent.nextStep).toContain("Base");
     expect(sent.nextStep).not.toMatch(/\bswap\b/);
+    // The hub pays it out through Base's rate limit: a late one is a wait, not a support case.
+    expect(sent.nextStep).toContain("waiting for Base's rate limit");
+    expect(sent.nextStep).not.toContain("if they aren't there in 15 minutes");
   });
 });
 
