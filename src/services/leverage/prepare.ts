@@ -55,7 +55,7 @@ import {
   previewWithdraw,
 } from "./leverageApi.js";
 import { positions, sharesHeld } from "./position.js";
-import { type Vault, resolveVault, tooLargeFor, vaultFacts } from "./vaults.js";
+import { type Vault, type VaultFacts, resolveVault, vaultFacts, withVaultSize } from "./vaults.js";
 
 export type Operation = IntentOperation;
 /** How a withdraw's amount is counted: in shares, in the vault's asset, or in USD. */
@@ -101,6 +101,9 @@ export type LeverageQuote =
   /** A deposit's `toAddress` is the user's hub wallet, where the shares go. */
   | ReadyIntent<Summary>;
 
+/** The vault's rates and holdings, or nothing if they can't be read: they never fail a quote. */
+const readFacts = (vault: Vault) => vaultFacts(vault).catch(() => undefined);
+
 const shareLeg = (vault: Vault, chain: ChainInfo): Leg => ({
   chain,
   symbol: vault.name,
@@ -110,25 +113,16 @@ const shareLeg = (vault: Vault, chain: ChainInfo): Leg => ({
 });
 
 /**
- * The shared price, with what a vault adds: no route is the vault's size, and its net APR, which the quote's question
- * names when negative. A failed APR read leaves it out rather than failing the quote.
+ * The shared price, with what a vault adds: its net APR, which the quote's question names when negative. A failed APR
+ * read leaves it out rather than failing the quote. `read` is the vault's read, if the caller started it.
  */
 async function price(
   operation: Operation,
   vault: Vault,
   args: Omit<PriceArgs, "verb">,
+  read: Promise<VaultFacts | undefined> = readFacts(vault),
 ): Promise<{ priced: Priced; summary: Summary }> {
-  const [priced, facts] = await Promise.all([
-    priceIntent(LEVERAGE, {
-      ...args,
-      verb: operation,
-      quote: () =>
-        args.quote().catch(async (error: unknown) => {
-          throw await tooLargeFor(vault, error);
-        }),
-    }),
-    vaultFacts(vault).catch(() => undefined),
-  ]);
+  const [priced, facts] = await Promise.all([priceIntent(LEVERAGE, { ...args, verb: operation }), read]);
   const about = {
     name: vault.name,
     address: vault.address,
@@ -357,24 +351,33 @@ export async function quoteWithdraw(input: WithdrawInput): Promise<LeverageQuote
       : undefined;
   notHub?.catch(() => {});
 
-  const quoted = await price("withdraw", vault, {
-    from,
-    to,
-    amount: shares,
-    held: holding?.shares,
-    // A suggested amount is in shares, whatever unit this call counted its own in.
-    ...(input.unit !== "shares" && { pickArgs: { unit: "shares" } }),
-    quote: () =>
-      getWithdrawQuote({
-        vault: vault.address,
-        srcChainKey: chain.key,
-        tokenDst: to.address,
-        tokenDstChainKey: side.chain.key,
-        amount: shares,
-      }),
-    ...(isReady && { prepare: { source, deadlineMinutes: input.deadlineMinutes } }),
-    slippageBps: input.slippageBps,
-  });
+  // One read for the summary and a no-route refusal alike.
+  const read = readFacts(vault);
+  const quoted = await price(
+    "withdraw",
+    vault,
+    {
+      from,
+      to,
+      amount: shares,
+      held: holding?.shares,
+      // A suggested amount is in shares, whatever unit this call counted its own in.
+      ...(input.unit !== "shares" && { pickArgs: { unit: "shares" } }),
+      quote: () =>
+        getWithdrawQuote({
+          vault: vault.address,
+          srcChainKey: chain.key,
+          tokenDst: to.address,
+          tokenDstChainKey: side.chain.key,
+          amount: shares,
+        }).catch(async (error: unknown) => {
+          throw withVaultSize(error, await read);
+        }),
+      ...(isReady && { prepare: { source, deadlineMinutes: input.deadlineMinutes } }),
+      slippageBps: input.slippageBps,
+    },
+    read,
+  );
   const { priced, summary } = quoted;
   const { deadline } = priced;
   if (!isReady || !holding || deadline === undefined) {

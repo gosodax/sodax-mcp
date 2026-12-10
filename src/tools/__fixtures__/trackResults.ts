@@ -15,15 +15,18 @@ export const ARBITRUM = { key: "0xa4b1.arbitrum", name: "Arbitrum" };
 export const BASE = { key: "0x2105.base", name: "Base" };
 const MINIMUM = { amount: "9.9", symbol: "USDC", chainName: "Base" };
 
-const SUPPORT: NeedsSupport[] = [
-  "failed",
-  "abandoned",
-  "submit_refused",
-  "submitted_differently",
-  "stalled",
-  "cancel_unconfirmed",
-  "hub_refused",
-];
+// Every reason, so a new one can't be left out of what decisions are tested on.
+const SUPPORT = Object.keys({
+  failed: true,
+  abandoned: true,
+  submit_refused: true,
+  submitted_differently: true,
+  multiple_messages: true,
+  held_on_hub: true,
+  stalled: true,
+  cancel_unconfirmed: true,
+  hub_refused: true,
+} satisfies Record<NeedsSupport, true>) as NeedsSupport[];
 export const STATES: FollowState[] = [
   { status: "not_found" },
   { status: "pending", reason: "not_mined", retryAfterSec: 15 },

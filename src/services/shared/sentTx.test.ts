@@ -109,6 +109,40 @@ describe("checkSent", () => {
     expect(await checkSent(ARBITRUM, TX, "bridge", MARK)).toBe("no_log");
   });
 
+  it("tells a deposit in a transaction that sends more than one, of any kind but a cancel", async () => {
+    mined([
+      [connection, MESSAGE_TOPIC],
+      [connection, MESSAGE_TOPIC],
+    ]);
+    expect(await checkSent(ARBITRUM, TX, "swap", MARK)).toBe("multiple");
+    expect(await checkSent(ARBITRUM, TX, "bridge", MARK)).toBe("multiple");
+    // A cancel is relayed as its transaction, every message in it.
+    expect(await checkSent(ARBITRUM, TX, "cancel", MARK)).toBe("ok");
+    mined([
+      [SONIC.swapContract, INTENT_CREATED_TOPIC],
+      [SONIC.swapContract, INTENT_CREATED_TOPIC],
+    ]);
+    expect(await checkSent(SONIC, TX, "swap", MARK)).toBe("multiple");
+  });
+
+  it("tells a hub bridge sending several transfers by its calldata first: another build's is another's", async () => {
+    vi.mocked(getEvmTxInput).mockResolvedValue(MARK);
+    mined([
+      [OTHER, MESSAGE_TOPIC],
+      [OTHER, MESSAGE_TOPIC],
+    ]);
+    expect(await checkSent(SONIC, TX, "bridge", { calldata: MARK })).toBe("multiple");
+    expect(await checkSent(SONIC, TX, "bridge", { calldata: "0xdeadbeef" })).toBe("other");
+  });
+
+  it("calls none of several deposits multiple when none is this record's", async () => {
+    vi.mocked(getEvmReceipt).mockResolvedValue({
+      reverted: false,
+      logs: [connection, connection].map(address => ({ address, topics: [MESSAGE_TOPIC], data: "0x00" })),
+    });
+    expect(await checkSent(ARBITRUM, TX, "swap", MARK)).toBe("other");
+  });
+
   it("takes a hub swap by the intents contract's IntentCreated, a hub cancel by its IntentCancelled", async () => {
     mined([[SONIC.swapContract, INTENT_CREATED_TOPIC]]);
     expect(await checkSent(SONIC, TX, "swap", MARK)).toBe("ok");

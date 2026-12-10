@@ -16,6 +16,13 @@ vi.mock("../services/sodax.js", async importOriginal => {
   return { ...actual, buildNonEvmCancel: vi.fn(), getSolanaTx: vi.fn() };
 });
 
+// The hub took every deposit it ran: its calls ran and created the intent.
+vi.mock("../services/shared/hubTx.js", () => ({
+  hookFailedIn: async () => false,
+  createdIntentIn: async () => true,
+  clearHubReceipts: () => undefined,
+}));
+
 await initSodax();
 
 interface RealSwap {

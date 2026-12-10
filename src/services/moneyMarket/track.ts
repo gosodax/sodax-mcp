@@ -211,7 +211,7 @@ async function hubRan(sent: Sent<MmRecord>, hubTxHash: string, now: number): Pro
   const dstChainKey = record.dstChainKey ?? record.srcChainKey;
   if (isHubChain(dstChainKey)) return { status: "delivered", arrival: "confirmed", hubTxHash, dstTxHash: hubTxHash };
   if (source.kind === "hub") await relayFromHub(sent);
-  return arrival({ id: record.id, dstChainKey }, { status: "delivered", arrival: "final_hop", hubTxHash }, now);
+  return arrival({ dstChainKey }, { status: "delivered", arrival: "final_hop", hubTxHash }, now);
 }
 
 /**

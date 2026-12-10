@@ -6,47 +6,76 @@
 import { getRelayTransactionPackets } from "../relay.js";
 import { bounded, intentChainId, isHubChain } from "../sodax.js";
 import { TtlCache } from "../ttlCache.js";
+import { ActionError } from "./errors.js";
 import { HUB_RELAY_ID } from "./sourceTx.js";
 import { type FollowState, RETRY_AFTER_SEC, executedOnSend } from "./states.js";
+
+/** The hub's chain id, as the relay names it. */
+export const HUB_ID = HUB_RELAY_ID.toString();
 
 /** How long the hub's packet to the destination chain is waited for, from the first call that saw the hub run. */
 export const LAST_HOP_WAIT_MS = 3 * 60 * 1000;
 const PACKET_READ_MS = 8_000;
 const TX_HASH = /^[A-Za-z0-9:_-]{1,128}$/;
-// When this server first saw the hub run a record. Kept here, not on the record: a restart only waits again.
+// When this server first saw the hub run a payout, by hub transaction: a second deposit under one record has its own.
+// Kept here, not on the record: a restart only waits again.
 const hubRanSince = new TtlCache(60 * 60 * 1000, 10_000);
 
 /** Test only. */
 export const clearLastHopMemo = (): void => hubRanSince.clear();
 
-/** What is paid out: the record's id, and the chain the hub sends it to. */
+/** What is paid out: the chain the hub sends it to. */
 export interface PaidOut {
-  id: string;
   dstChainKey: string;
 }
 
 /**
  * A payout the hub ran for another chain: whether the relay delivered the hub transaction's packet there, asked of
- * the relay. A hub transaction whose calls failed sends no packet, so only an executed one is the arrival; until
- * then it is on its way, asked again for `LAST_HOP_WAIT_MS`. To Sonic the hub pays in that same transaction,
- * which nothing here reads; where a delivered packet only says the relay sent the transaction, there is nothing to ask.
+ * the relay. Only an executed packet is the arrival (one whose calls failed is held); until then it is on its way,
+ * asked again for `LAST_HOP_WAIT_MS`. To Sonic the hub pays in that same transaction, which nothing here reads; where a
+ * delivered packet only says the relay sent the transaction, there is nothing to ask.
  */
-export async function arrival({ id, dstChainKey }: PaidOut, state: FollowState, now: number): Promise<FollowState> {
+export async function arrival({ dstChainKey }: PaidOut, state: FollowState, now: number): Promise<FollowState> {
   if (state.status !== "delivered" || state.arrival === "confirmed" || !state.hubTxHash) return state;
   const dstChainId = intentChainId(dstChainKey);
   if (!dstChainId || isHubChain(dstChainKey) || executedOnSend(dstChainKey)) return state;
-  const params = { chain_id: HUB_RELAY_ID.toString(), tx_hash: state.hubTxHash };
-  const packets = await bounded({ label: "relay packets", timeoutMs: PACKET_READ_MS }, () =>
-    getRelayTransactionPackets(params),
-  ).catch(() => undefined);
-  const delivered =
-    packets?.success && Array.isArray(packets.data)
-      ? packets.data.find(packet => String(packet.dst_chain_id) === dstChainId && packet.status === "executed")
-      : undefined;
-  if (typeof delivered?.dst_tx_hash === "string" && TX_HASH.test(delivered.dst_tx_hash)) {
-    return { ...state, arrival: "confirmed", dstTxHash: delivered.dst_tx_hash };
-  }
-  const since = hubRanSince.get<number>(id) ?? now;
-  hubRanSince.set(id, since);
+  // A relay that can't be read leaves it on its way.
+  const dstTxHash = (await packetTo(HUB_ID, state.hubTxHash, dstChainId).catch(() => undefined))?.ranIn;
+  if (dstTxHash) return { ...state, arrival: "confirmed", dstTxHash };
+  const since = hubRanSince.get<number>(state.hubTxHash) ?? now;
+  hubRanSince.set(state.hubTxHash, since);
   return now - since < LAST_HOP_WAIT_MS ? { ...state, retryAfterSec: RETRY_AFTER_SEC } : state;
+}
+
+// The relay's states of a packet still to run. Any other is no packet on its way.
+const ON_ITS_WAY = new Set(["pending", "validating", "executing"]);
+
+/**
+ * The relay's packet `txHash` sent from chain `chainId` to chain `dstChainId`: `ranIn`, the transaction on that chain
+ * once it executed there, and `onItsWay` while one is still to run. A relay that can't be read throws, to be retried:
+ * it says nothing either way.
+ */
+export async function packetTo(
+  chainId: string,
+  txHash: string,
+  dstChainId: string,
+): Promise<{ ranIn: string | undefined; onItsWay: boolean }> {
+  const packets = await bounded({ label: "relay packets", timeoutMs: PACKET_READ_MS }, () =>
+    getRelayTransactionPackets({ chain_id: chainId, tx_hash: txHash }),
+  ).catch(() => {
+    throw new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX relay can't be read right now.");
+  });
+  const toDst = (packets.success && Array.isArray(packets.data) ? packets.data : []).filter(
+    packet => String(packet?.dst_chain_id) === dstChainId,
+  );
+  const ran = toDst.flatMap(packet =>
+    packet.status === "executed" && typeof packet.dst_tx_hash === "string" && TX_HASH.test(packet.dst_tx_hash)
+      ? [packet.dst_tx_hash]
+      : [],
+  );
+  // One deposit, one message: more than one is nothing a payout can be told by.
+  return {
+    ranIn: ran.length === 1 ? ran[0] : undefined,
+    onItsWay: toDst.some(packet => ON_ITS_WAY.has(packet.status)),
+  };
 }

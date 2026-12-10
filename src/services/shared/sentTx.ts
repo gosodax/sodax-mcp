@@ -18,6 +18,11 @@ export const MESSAGE_TOPIC = "0x0fcc8c448c97c08d0304a9eb321a5ffb209618d28a85dbc8
 export const INTENT_CREATED_TOPIC = "0x29fecd55cf4a8b6d0aaf6870fbab480f04c3caab050a1af7654278af363cd96f";
 /** keccak256("IntentCancelled(bytes32)"). */
 export const INTENT_CANCELLED_TOPIC = "0xc08eb64db16a39d2848960af04e3f16fb404d9d436a9f0e9d7d0d4854715c9dc";
+/**
+ * keccak256("HookFailed(address,string)"): the hub's asset manager ran a deposit but not the hub wallet's calls after
+ * it. The deployed contract's event, not the SDK ABI's `HookFailed(address,bytes)`, which Sonic never logs.
+ */
+export const HOOK_FAILED_TOPIC = "0xfc062a14be4303d562bf8415af1444dc4bba4de2470abec80b31a0e55255a6d8";
 
 export type SentTx =
   | "ok"
@@ -29,7 +34,12 @@ export type SentTx =
   /** Mined and succeeded, without the log its kind sends: another transaction's hash, an approve's for one. */
   | "no_log"
   /** A SODAX transaction of its kind, but not the one named: it doesn't carry what this one's must. */
-  | "other";
+  | "other"
+  /**
+   * This record's deposit, in a transaction that sends more than one of its kind (an ERC-4337 bundle, a multicall):
+   * the services follow one per transaction, maybe another's. None carrying this record's is `other`.
+   */
+  | "multiple";
 
 /**
  * Hex a record's own transaction must carry, whole: in its own log's data (a string), or in its calldata, where a
@@ -88,7 +98,10 @@ export async function checkSent(source: Source, txHash: string, kind: Product | 
         (emitter === undefined || same(log.address, emitter)),
     );
     if (logs.length === 0) return "no_log";
-    return !inLog || logs.some(log => carries(log.data, inLog)) ? "ok" : "other";
+    const own = !inLog || logs.some(log => carries(log.data, inLog));
+    // A cancel is relayed as a transaction, every message in it; a deposit is followed by its first packet only. Only
+    // a named event counts transfers: the lending pool logs several events for one action.
+    return !own ? "other" : logs.length > 1 && topic !== undefined && kind !== "cancel" ? "multiple" : "ok";
   };
   // A spoke sends everything to the hub through its connection: a deposit and a cancel alike. On the hub a swap or a
   // vault swap creates its intent and a cancel cancels it there; a bridge sends the tokens on through the hub's
@@ -102,6 +115,6 @@ export async function checkSent(source: Source, txHash: string, kind: Product | 
         : kind === "moneyMarket"
           ? logged(undefined, moneyMarketConfig.lendingPool)
           : logged(kind === "cancel" ? INTENT_CANCELLED_TOPIC : INTENT_CREATED_TOPIC, source.swapContract);
-  if (sent !== "ok" || input === undefined || inCalldata === undefined) return sent;
-  return carries(input, inCalldata) ? "ok" : "other";
+  if ((sent !== "ok" && sent !== "multiple") || input === undefined || inCalldata === undefined) return sent;
+  return carries(input, inCalldata) ? sent : "other";
 }

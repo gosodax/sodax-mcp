@@ -8,7 +8,7 @@ import { LsodaTokens, SodaTokens, leverageYieldVaults } from "@sodax/types";
 import { sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import { ActionError } from "../shared/errors.js";
-import { ask, pickOr } from "../shared/recovery.js";
+import { pickOr } from "../shared/recovery.js";
 import { formatUnits } from "../shared/units.js";
 import { usdValue } from "../shared/usd.js";
 import { TtlCache } from "../ttlCache.js";
@@ -128,22 +128,20 @@ export async function vaultFacts(vault: Vault): Promise<VaultFacts> {
 }
 
 /**
- * A quote refused for want of a route: in a vault this small that is the amount, not the token. Not retryable, and
- * the vault's size says how much smaller to go. Any other failure is the quote's own.
+ * A withdraw's no-route refusal, with what the vault holds: a large part of a small vault finds none. The solver
+ * refuses a token with no path the same way, so the refusal and its ask (another amount or token) stay the quote's.
  */
-export async function tooLargeFor(vault: Vault, error: unknown): Promise<unknown> {
-  if (!(error instanceof ActionError) || error.details?.reason !== "no_route") return error;
-  const usd = await vaultFacts(vault)
-    .then(facts => facts.totalAssets.usd)
-    .catch(() => null);
-  const size = usd
-    ? ` It holds about $${Number(usd).toLocaleString("en-US", { maximumFractionDigits: 0 })} in all.`
-    : "";
-  return new ActionError("AMOUNT_TOO_LARGE", `No route was found for this amount into or out of ${vault.name}.`, {
-    explain: `The vault is small, so a large amount finds no route.${size} A smaller amount may, or another token where one is received.`,
-    details: { field: "amount", vault: vault.name, ...(usd && { totalAssetsUsd: usd }) },
-    retryable: false,
-    // A withdraw's received token may be the cause too: the quote's own ask keeps it.
-    recovery: error.recovery ?? ask("amount"),
+export function withVaultSize(error: unknown, facts: VaultFacts | undefined): unknown {
+  const usd = facts?.totalAssets.usd;
+  if (!(error instanceof ActionError) || error.details?.reason !== "no_route" || !facts || !usd) return error;
+  const { code, message, explain, details, recovery, retryable } = error;
+  const size = Number(usd).toLocaleString("en-US", { maximumFractionDigits: 0 });
+  return new ActionError(code, message, {
+    explain: [explain, `${facts.name} holds about $${size} in all, which its shares redeem out of.`]
+      .filter(Boolean)
+      .join(" "),
+    details: { ...details, vault: facts.name, totalAssetsUsd: usd },
+    recovery,
+    retryable,
   });
 }

@@ -519,7 +519,7 @@ describe("whose a relay packet is", () => {
     expect(packetIsOf(recordOf(message), false, { ...packetOf(message), src_address: "someone" })).toBeUndefined();
   });
 
-  it("takes a packet that is the record's without reading the chain, and refuses another's as the wrong transaction", async () => {
+  it("takes a packet that is the record's over what its chain shows, and refuses another's as the wrong transaction", async () => {
     const [kase] = sent.cases;
     const record = { ...recordOf(kase), token: USDC };
     const { id } = await asKey("sodax_a", () => mmRecords.put(record, NOW + MM_KEEP_MS));
@@ -529,7 +529,8 @@ describe("whose a relay packet is", () => {
     relayHas({ success: true, data: [{ ...kase.packet, status: "executing" }] });
     vi.mocked(checkSent).mockResolvedValue("no_log");
     expect(await track(id)).toMatchObject({ status: "in_progress", stage: "relaying" });
-    expect(checkSent).not.toHaveBeenCalled();
+    // The chain is still read, for other transfers in the transaction; what it shows doesn't override the packet.
+    expect(checkSent).toHaveBeenCalled();
     await expect(track(othersId)).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { reason: "other" } });
     expect(submitRelayTx).not.toHaveBeenCalled();
   });

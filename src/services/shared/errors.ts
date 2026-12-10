@@ -105,6 +105,14 @@ export const SERVICE: Record<Product, "swap" | "bridge" | "relay"> = {
   moneyMarket: "relay",
 };
 
+/** The code a refusal of a product's transfer takes: that of the service that runs it. */
+export const REJECTED: Record<Product, ActionErrorCode> = {
+  swap: "SWAP_REJECTED",
+  bridge: "BRIDGE_REJECTED",
+  leverage: "SWAP_REJECTED",
+  moneyMarket: "MONEY_MARKET_REJECTED",
+};
+
 /** A value the user can pick to fix a failure: what it's called, and the arguments it sets. */
 export interface ErrorOption {
   label: string;

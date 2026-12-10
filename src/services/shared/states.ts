@@ -24,6 +24,10 @@ export type NeedsSupport =
   | "submit_refused"
   /** submit-tx already holds this tx with other data. */
   | "submitted_differently"
+  /** The tx sends more than one deposit: the services follow one per tx, maybe another's. */
+  | "multiple_messages"
+  /** The hub took the deposit, but its calls after it failed: the tokens wait in the user's hub wallet. */
+  | "held_on_hub"
   /** Still not finished long past the time it should take. */
   | "stalled"
   /** A cancel was sent and the backend hasn't shown it cancelled. */

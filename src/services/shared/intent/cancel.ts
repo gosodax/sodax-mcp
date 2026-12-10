@@ -8,8 +8,8 @@
 import { cancelPayload, intentHash } from "../../sodax.js";
 import type { ChainInfo } from "../../sodaxApi.js";
 import { sourceTxHash } from "../chain.js";
-import { ActionError, NOUN } from "../errors.js";
-import { afterSend, once } from "../follow.js";
+import { ActionError, NOUN, REJECTED } from "../errors.js";
+import { afterSend, once, stuck } from "../follow.js";
 import { ask, callAgain } from "../recovery.js";
 import { type SentTx, checkSent, readsSent } from "../sentTx.js";
 import type { CancelStep, Source } from "../sources/types.js";
@@ -18,7 +18,7 @@ import { relaySpokeTx } from "./api.js";
 import type { IntentFlow } from "./flow.js";
 import { type IntentRecord, relayIdOf, sourceOf } from "./records.js";
 import { type NotCancellable, cancelWaited, followedUntil, whyNotCancellable } from "./state.js";
-import { intentRow } from "./track.js";
+import { intentOnHub, intentRow } from "./track.js";
 import type { SubmitTxStatus } from "./types.js";
 
 export type CancelState =
@@ -231,6 +231,15 @@ async function cancelState(
   const over = why === "solved" || why === "cancelled" || why === "refunding";
   const reason = over ? why : now >= followedUntil(found) ? "too_late" : why;
   if (reason) return { status: "not_cancellable", reason };
+  // The intent is the quote's, so its cancel would undo whichever deposit created it: only this one's is cancelled.
+  if (!row || !(await intentOnHub(found, row))) {
+    await stuck(flow.product, { record: found, source, txHash }, "held_on_hub");
+    throw new ActionError(
+      REJECTED[flow.product],
+      `This transaction didn't open the ${NOUN[flow.product]}'s intent on the SODAX hub, so a cancel can't get its funds back.`,
+      { explain: "Its funds wait on the SODAX hub; SODAX's operators were alerted to recover them." },
+    );
+  }
   const step = await flow.cancelStep(source, found).catch(error => {
     throw afterSend(error, flow.product);
   });

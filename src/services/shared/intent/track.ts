@@ -9,7 +9,8 @@ import { intentChainId, intentHash } from "../../sodax.js";
 import type { ChainInfo } from "../../sodaxApi.js";
 import { sourceTxHash } from "../chain.js";
 import { ActionError } from "../errors.js";
-import { type Followed, type Sent, afterSend, follow, followWaiting, once, ownRow } from "../follow.js";
+import { type Followed, type Sent, afterSend, follow, followWaiting, once, ownRow, stuck } from "../follow.js";
+import { createdIntentIn } from "../hubTx.js";
 import { toChain } from "../resolver.js";
 import type { Source } from "../sources/types.js";
 import { type FollowState, RETRY_AFTER_SEC, executedOnSend } from "../states.js";
@@ -86,6 +87,16 @@ const logFields = (record: IntentRecord, source: Source) => ({
 export const intentMark = (record: IntentRecord, source: Source) =>
   source.kind === "spoke" ? record.relayData.payload : intentHash(record.intent);
 
+/**
+ * Whether the hub transaction the row names created this quote's intent. A row says only that the relay ran it: a
+ * second deposit under the quote (whose intent the first one created), or one the hub wallet couldn't run, leaves its
+ * funds in the user's hub wallet, where cancelling the intent would undo the other deposit's intent and recover nothing.
+ */
+export async function intentOnHub(record: IntentRecord, row: SubmitTxStatus): Promise<boolean> {
+  const hubTx = row.result?.dstIntentTxHash;
+  return hubTx !== undefined && createdIntentIn(hubTx, intentHash(record.intent));
+}
+
 const followed = (flow: IntentFlow): Followed<IntentRecord, SubmitTxStatus> => ({
   product: flow.product,
   records: flow.records,
@@ -104,7 +115,13 @@ const followed = (flow: IntentFlow): Followed<IntentRecord, SubmitTxStatus> => (
   refused: (sent, now) => refundExpired(flow, sent, now),
   mark: ({ record, source }) => intentMark(record, source),
   belongs: ({ record }, row) => rowIsOf(record, row),
-  toState: ({ record }, row, now) => arrival(flow, record, intentState(record, row, now), now),
+  async toState(sent, row, now) {
+    const state = intentState(sent.record, row, now);
+    if (state.status === "failed" && state.funds === "cancel_to_recover" && !(await intentOnHub(sent.record, row))) {
+      return stuck(flow.product, sent, "held_on_hub");
+    }
+    return arrival(flow, sent.record, state, now);
+  },
   waitUntil: followedUntil,
 });
 

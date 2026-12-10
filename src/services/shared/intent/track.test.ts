@@ -8,6 +8,7 @@ import { SWAP, swapRecords } from "../../swap/flow.js";
 import { clearAlerts } from "../alerts.js";
 import { ActionError } from "../errors.js";
 import { clearSubmitMemo } from "../follow.js";
+import { createdIntentIn } from "../hubTx.js";
 import { MemoryRecordBackend } from "../recordStore.js";
 import { checkSent } from "../sentTx.js";
 import { getSolvedPacket, getSubmitTxStatus, relaySpokeTx, submitTx } from "./api.js";
@@ -32,6 +33,12 @@ vi.mock("./api.js", async importOriginal => ({
 vi.mock("../sentTx.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../sentTx.js")>()),
   checkSent: vi.fn(),
+}));
+
+vi.mock("../hubTx.js", () => ({
+  hookFailedIn: vi.fn(),
+  createdIntentIn: vi.fn(),
+  clearHubReceipts: () => undefined,
 }));
 
 await initSodax();
@@ -80,6 +87,7 @@ beforeEach(() => {
   vi.mocked(relaySpokeTx).mockResolvedValue(true);
   vi.mocked(getSolvedPacket).mockRejectedValue(new ActionError("UPSTREAM_UNAVAILABLE", "504"));
   vi.mocked(checkSent).mockResolvedValue("ok");
+  vi.mocked(createdIntentIn).mockReset().mockResolvedValue(true);
 });
 afterEach(() => vi.useRealTimers());
 
@@ -337,6 +345,18 @@ describe("trackIntent", () => {
     expect(await track(id)).toMatchObject({ status: "in_progress", stage: "relayed" });
   });
 
+  it.each([
+    ["this quote's intent", intentHash(FROM_SPOKE.intent)],
+    ["another's intent", `0x${"e".repeat(64)}`],
+  ])("hands a batch of transfers to a person, though its row names %s", async (_, followed) => {
+    const { id } = await prepare();
+    const row = { status: "relayed", result: { dstIntentTxHash: HUB_TX, intent_hash: followed } };
+    vi.mocked(getSubmitTxStatus).mockResolvedValue(row);
+    vi.mocked(checkSent).mockResolvedValue("multiple");
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "multiple_messages", alerted: true });
+    expect(submitTx).not.toHaveBeenCalled();
+  });
+
   it("waits out a cancel sent late in the grace, rather than call the swap stalled", async () => {
     const kept = await prepare();
     vi.setSystemTime(DEADLINE + INTENT_GRACE_MS - 2 * 60_000);
@@ -346,6 +366,24 @@ describe("trackIntent", () => {
     expect(await track(kept.id)).toMatchObject({ status: "in_progress", stage: "cancelling" });
     vi.setSystemTime(DEADLINE + INTENT_GRACE_MS + 9 * 60_000);
     expect(await track(kept.id)).toMatchObject({ status: "needs_support", reason: "cancel_unconfirmed" });
+  });
+
+  it("offers a cancel only for an intent the deposit created on the hub, else hands it to a person", async () => {
+    const { id } = await prepare();
+    const failed = {
+      status: "failed",
+      result: { dstIntentTxHash: HUB_TX, intent_hash: intentHash(FROM_SPOKE.intent) },
+    };
+    vi.mocked(getSubmitTxStatus).mockResolvedValue(failed);
+    expect(await track(id)).toMatchObject({ status: "failed", funds: "cancel_to_recover" });
+    expect(createdIntentIn).toHaveBeenCalledWith(HUB_TX, intentHash(FROM_SPOKE.intent));
+    // The swap step signed twice: the hub ran the second deposit, but the quote's intent is the first's, still open.
+    vi.mocked(createdIntentIn).mockResolvedValue(false);
+    expect(await track(id, `0x${"b".repeat(64)}`)).toMatchObject({
+      status: "needs_support",
+      reason: "held_on_hub",
+      alerted: true,
+    });
   });
 
   it("answers two calls at once for one transaction with one check", async () => {
