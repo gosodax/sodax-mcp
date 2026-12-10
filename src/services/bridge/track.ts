@@ -84,39 +84,50 @@ async function arrival(record: BridgeRecord, state: FollowState, now: number): P
   const dstChainId = intentChainId(record.dstChainKey);
   if (!dstChainId || isHubChain(record.dstChainKey) || executedOnSend(record.dstChainKey)) return state;
   // A relay that can't be read leaves it on its way.
-  const dstTxHash = await executedIn(HUB_ID, state.hubTxHash, dstChainId).catch(() => undefined);
+  const dstTxHash = (await packetTo(HUB_ID, state.hubTxHash, dstChainId).catch(() => undefined))?.ranIn;
   if (dstTxHash) return { ...state, arrival: "confirmed", dstTxHash };
   const since = hubRanSince.get<number>(state.hubTxHash) ?? now;
   hubRanSince.set(state.hubTxHash, since);
   return now - since < LAST_HOP_WAIT_MS ? { ...state, retryAfterSec: RETRY_AFTER_SEC } : state;
 }
 
+// The relay's states of a packet still to run. Any other is no packet on its way.
+const ON_ITS_WAY = new Set(["pending", "validating", "executing"]);
+
 /**
- * Where the relay ran the packet `txHash` sent from chain `chainId` to chain `dstChainId`, once it executed there: the
- * transaction on that chain. A relay that can't be read throws, to be retried: it says nothing either way.
+ * The relay's packet `txHash` sent from chain `chainId` to chain `dstChainId`: `ranIn`, the transaction on that chain
+ * once it executed there, and `onItsWay` while one is still to run. A relay that can't be read throws, to be retried:
+ * it says nothing either way.
  */
-async function executedIn(chainId: string, txHash: string, dstChainId: string): Promise<string | undefined> {
+async function packetTo(
+  chainId: string,
+  txHash: string,
+  dstChainId: string,
+): Promise<{ ranIn: string | undefined; onItsWay: boolean }> {
   const packets = await bounded({ label: "relay packets", timeoutMs: PACKET_READ_MS }, () =>
     getRelayTransactionPackets({ chain_id: chainId, tx_hash: txHash }),
   ).catch(() => {
     throw new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX relay can't be read right now.");
   });
-  const ran = (packets.success && Array.isArray(packets.data) ? packets.data : []).flatMap(packet =>
-    String(packet?.dst_chain_id) === dstChainId &&
-    packet.status === "executed" &&
-    typeof packet.dst_tx_hash === "string" &&
-    TX_HASH.test(packet.dst_tx_hash)
+  const toDst = (packets.success && Array.isArray(packets.data) ? packets.data : []).filter(
+    packet => String(packet?.dst_chain_id) === dstChainId,
+  );
+  const ran = toDst.flatMap(packet =>
+    packet.status === "executed" && typeof packet.dst_tx_hash === "string" && TX_HASH.test(packet.dst_tx_hash)
       ? [packet.dst_tx_hash]
       : [],
   );
   // One deposit, one message: more than one is nothing this bridge can be told by.
-  return ran.length === 1 ? ran[0] : undefined;
+  return {
+    ranIn: ran.length === 1 ? ran[0] : undefined,
+    onItsWay: toDst.some(packet => ON_ITS_WAY.has(packet.status)),
+  };
 }
 
 /**
  * A stale row's bridge, as the relay has it: the packet the row waited for, executed after all (late, or relayed by
- * hand), goes on as an executed row's would. With none, a failed one is a person's, with the operator alerted; one the
- * service gave up on was paged already.
+ * hand), goes on as an executed row's would. One the service gave up on was paged already. A failed one whose packet is
+ * still on its way is waited for as any bridge on its way is; with none, it is a person's, with the operator alerted.
  */
 async function relayedAnyway(sent: Sent<BridgeRecord>, row: BridgeTxStatus): Promise<FollowState> {
   const { record, txHash } = sent;
@@ -124,9 +135,11 @@ async function relayedAnyway(sent: Sent<BridgeRecord>, row: BridgeTxStatus): Pro
   const fromHub = isHubChain(record.srcChainKey);
   const srcId = fromHub ? HUB_ID : intentChainId(record.srcChainKey);
   const dstId = fromHub ? intentChainId(record.dstChainKey) : HUB_ID;
-  const ranIn = srcId && dstId ? await executedIn(srcId, txHash, dstId) : undefined;
-  if (ranIn) return executed(record, ranIn);
-  return row.abandonedAt ? bridgeState(record, row) : stuck("bridge", sent, "failed");
+  const packet = srcId && dstId ? await packetTo(srcId, txHash, dstId) : undefined;
+  if (packet?.ranIn) return executed(record, packet.ranIn);
+  if (row.abandonedAt) return bridgeState(record, row);
+  if (packet?.onItsWay) return { status: "in_progress", stage: "relaying", retryAfterSec: RETRY_AFTER_SEC };
+  return stuck("bridge", sent, "failed");
 }
 
 /**

@@ -18,7 +18,7 @@ import { alertOperator } from "./alerts.js";
 import { ActionError, type Product } from "./errors.js";
 import { type Records, type StoredRecord, waitedUntil } from "./recordStore.js";
 import { ask } from "./recovery.js";
-import { type Mark, checkSent } from "./sentTx.js";
+import { type Mark, type SentTx, checkSent } from "./sentTx.js";
 import type { Source } from "./sources/types.js";
 import { type FollowState, RETRY_AFTER_SEC, isWaiting } from "./states.js";
 
@@ -178,7 +178,8 @@ const rowFor = <T extends StoredRecord, Row>(of: Followed<T, Row>, sent: Sent<T>
  * is `multiple_messages` whatever its row says, as the services follow one of them only. Else the row's word, where it
  * says whose it is, stands over what the chain shows; without it the transaction must show it. `not_mined` or `unseen`
  * while its chain can't show it yet. One that can't be this record's is refused, and a chain that can't be read throws,
- * to be retried: a row isn't this record's for lack of a read that says otherwise.
+ * to be retried: a row isn't this record's for lack of a read that says otherwise. Where the row says it is, its word
+ * stands while the chain can't be read, and the look for other transfers waits for a call that can read it.
  */
 async function shown<T extends StoredRecord, Row>(
   of: Followed<T, Row>,
@@ -187,11 +188,17 @@ async function shown<T extends StoredRecord, Row>(
   memo: string,
 ): Promise<"ok" | "not_mined" | "unseen" | "multiple_messages"> {
   const { source, txHash } = sent;
-  // Set only for a transaction shown to send this record's transfer alone.
-  const onChain = verified.get<true>(memo) ? "ok" : await checkSent(source, txHash, of.product, of.mark(sent));
+  const belongs = row === null ? undefined : of.belongs?.(sent, row);
+  let onChain: SentTx;
+  try {
+    // Set only for a transaction shown to send this record's transfer alone.
+    onChain = verified.get<true>(memo) ? "ok" : await checkSent(source, txHash, of.product, of.mark(sent));
+  } catch (error) {
+    if (belongs === true && error instanceof ActionError && error.retryable) return "ok";
+    throw error;
+  }
   // It carries this record's transfer (else `other`), so a row naming another intent followed another one in it.
   if (onChain === "multiple") return "multiple_messages";
-  const belongs = row === null ? undefined : of.belongs?.(sent, row);
   if (belongs === false) throw wrongTx(of.product, source.chain.name, "other");
   if (onChain === "ok") verified.set(memo, true);
   if (belongs === true || onChain === "ok") return "ok";

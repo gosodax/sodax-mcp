@@ -287,6 +287,53 @@ describe("trackBridge", () => {
       expect(await track(id)).toMatchObject({ status: "needs_support", reason: "failed", alerted: true });
     });
 
+    describe("whose deposit's packet is still on the relay", () => {
+      const toHubAs = (status: string) =>
+        ({ success: true, data: [{ dst_chain_id: 146, status, dst_tx_hash: "" }] }) as never;
+      const relayHas = (status: string) =>
+        vi
+          .mocked(getRelayTransactionPackets)
+          .mockImplementation(async ({ tx_hash }) =>
+            tx_hash === TX ? (status === "executed" ? toHub : toHubAs(status)) : packet(30),
+          );
+
+      it.each(["pending", "validating", "executing"])(
+        "waits for a failed one while its packet is %s, and reports it once it lands",
+        async status => {
+          const { id } = await prepare();
+          vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "failed" });
+          relayHas(status);
+          expect(await track(id)).toMatchObject({ status: "in_progress", stage: "relaying" });
+          vi.setSystemTime(NOW + 5 * MINUTE);
+          relayHas("executed");
+          expect(await track(id)).toMatchObject({ status: "delivered", arrival: "confirmed", dstTxHash: DST_TX });
+        },
+      );
+
+      it("hands a failed one to a person once the bridge's wait is over", async () => {
+        const { id } = await prepare();
+        vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "failed" });
+        relayHas("executing");
+        expect(await track(id)).toMatchObject({ status: "in_progress" });
+        vi.setSystemTime(NOW + BRIDGE_WAIT_MS);
+        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
+      });
+
+      it("takes a state the relay doesn't list as no packet on its way", async () => {
+        const { id } = await prepare();
+        vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "failed" });
+        relayHas("dropped");
+        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "failed", alerted: true });
+      });
+
+      it("leaves one given up on to the service, which paged its operators", async () => {
+        const { id } = await prepare();
+        vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "relaying", abandonedAt: "2026-12-01T12:30:00Z" });
+        relayHas("pending");
+        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "abandoned" });
+      });
+    });
+
     it("says one given up on and not carried was flagged by the service itself", async () => {
       const { id } = await prepare();
       vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "relaying", abandonedAt: "2026-12-01T12:30:00Z" });

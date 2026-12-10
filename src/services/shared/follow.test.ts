@@ -183,6 +183,26 @@ describe("follow", () => {
       });
     });
 
+    // Tracked again after a restart (the read memo is gone), past the wait, while the node is rate-limiting.
+    it("keeps the row's word where it says whose it is while the chain can't be read, and looks again later", async () => {
+      const of = { ...OF, belongs: () => true };
+      const record = (await asKey(() => records.get(kept.id))) as StoredRecord;
+      const sent = { record, source: SOURCE, txHash: TX };
+      expect(await tracked(of)).toEqual(relaying);
+      clearSubmitMemo();
+      vi.setSystemTime(NOW + WAIT_MS);
+      status.mockResolvedValue({ state: delivered });
+      vi.mocked(checkSent).mockRejectedValue(new ActionError("CHAIN_UNAVAILABLE", "rpc"));
+      expect(await tracked(of)).toEqual(delivered);
+      expect(await asKey(() => ownRow(of, sent))).toEqual({ state: delivered });
+      // Not taken as read: a call that can read the chain still finds a batch.
+      vi.mocked(checkSent).mockResolvedValue("multiple");
+      expect(await tracked(of)).toMatchObject({ status: "needs_support", reason: "multiple_messages" });
+      // A failure a retry won't mend isn't covered by the row's word.
+      vi.mocked(checkSent).mockRejectedValue(new ActionError("INTERNAL", "no mark", { retryable: false }));
+      await expect(tracked(of)).rejects.toMatchObject({ code: "INTERNAL" });
+    });
+
     // A smart wallet's batch: the service follows one transfer, whichever the row was stamped with.
     it.each([true, false, undefined])(
       "hands a transaction sending more than one transfer to a person, its row saying %s",
