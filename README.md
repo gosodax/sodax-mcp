@@ -197,7 +197,7 @@ every transaction; the server never signs.
    right hash, and one not mined yet is `pending`. Its own log must also carry what this quote's swap carries (the
    quote's relay payload in the spoke's message, the intent's hash on Sonic): another swap's transaction is refused
    the same way, as is a row the swap service followed for another intent. Nothing is decoded, and a transaction
-   from a non-EVM chain is submitted as it is: there only the swap service can tell whose it is. One that sends more than one SODAX transfer (a smart wallet's batch) is `needs_support`, an operator alerted, since the swap service follows only the first; so is a failed swap whose hub transaction didn't create this quote's intent (`held_on_hub`), where a cancel would get nothing back. The server bounds every wait by its own clock:
+   from a non-EVM chain is submitted as it is: there only the swap service can tell whose it is. One that sends more than one SODAX transfer (a smart wallet's batch) is `needs_support`, an operator alerted, since the swap service follows only the first (seen only while its chain can be read: when it can't, a row naming this quote's intent stands); so is a failed swap whose hub transaction didn't create this quote's intent (`held_on_hub`), where a cancel would get nothing back. The server bounds every wait by its own clock:
    a swap still waiting 30 minutes past its deadline is `needs_support`. A deposit the swap service refuses past its
    deadline is relayed to the hub once, where the expired intent it creates is refunded (`failed`, `returning`); from
    Sonic the intent is on the hub already and is refunded without a relay. To another chain than Sonic, a filled
