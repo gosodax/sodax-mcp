@@ -13,6 +13,7 @@ import { wordlist as italian } from "@scure/bip39/wordlists/italian";
 import { wordlist as portuguese } from "@scure/bip39/wordlists/portuguese";
 import { wordlist as spanish } from "@scure/bip39/wordlists/spanish";
 import { BASE58, BASE58_64_BYTES, HEX_64, SODAX_KEY_PATTERN, base58Bytes, isSodaxKey } from "../../constants.js";
+import { toolsetLabel } from "../toolsets.js";
 import { ActionError, type Product, TRACK_TOOL } from "./errors.js";
 import { ask } from "./recovery.js";
 import { AMOUNT_PATTERN } from "./units.js";
@@ -166,11 +167,13 @@ export function rejectHex64Account(value: string, field: string, chainName: stri
   if (!HEX_64.test(value)) return;
   throw new ActionError(
     "SECRET_REJECTED",
-    `That's a 64-hex value: no token SODAX ${product}s on ${chainName} has that address, and it may be a private key.`,
+    `That's a 64-hex value: no ${toolsetLabel(product)} token SODAX lists on ${chainName} has that address, and it may be a private key.`,
     {
       details: { field },
       ...askAgain(field),
-      explain: ifKeyElse(`a token's address, SODAX doesn't ${product} that token on ${chainName}`),
+      explain: ifKeyElse(
+        `a token's address, SODAX doesn't list it as a ${toolsetLabel(product)} token on ${chainName}`,
+      ),
     },
   );
 }

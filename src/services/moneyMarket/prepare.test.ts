@@ -794,6 +794,22 @@ describe("a borrow", () => {
     expect((await borrow()).partnerFee).toBeUndefined();
   });
 
+  it("offers, over the payout room, the largest borrow whose payout after the partner fee fits", async () => {
+    const fee = { address: `0x${"f".repeat(40)}`, bps: 100 };
+    vi.mocked(payoutRoom).mockResolvedValue({ held: usdc(50), rateLimit: null, available: usdc(50) });
+    const borrowWithFee = (amount: string) =>
+      asKey(() => prepareBorrow({ chain: "arbitrum", token: "USDC", amount, address: ADDRESS }, fee));
+    const refusal = await borrowWithFee("100").catch(error => error);
+    expect(refusal.message).toContain("Only 50 USDC can be paid out");
+    const { maxAmount } = refusal.details;
+    expect(Number(maxAmount)).toBeGreaterThan(50);
+    expect(refusal.recovery.choices[0].change.set.amount).toBe(maxAmount);
+    // The offer pays out at most what fits; a unit more doesn't.
+    await expect(borrowWithFee(maxAmount)).resolves.toMatchObject({ receive: { amount: "50" } });
+    const over = (Number(maxAmount) + 0.000001).toFixed(6);
+    await expect(borrowWithFee(over)).rejects.toMatchObject({ details: { reason: "payout_held" } });
+  });
+
   it("refuses by the borrow guards: borrowing off, liquidity, the collateral's reach, the health factor", async () => {
     await expect(borrow({ amount: "351" })).rejects.toMatchObject({
       details: { reason: "borrow_power", maxAmount: "350" },

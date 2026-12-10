@@ -209,6 +209,23 @@ describe("a payout", () => {
     expect(refusal.message).toContain("shared by every user");
   });
 
+  it("names the rate limit beside the vault when it is the tighter bound now", async () => {
+    vi.mocked(payoutRoom).mockResolvedValue(room(1000, 50));
+    const refusal = await refusalOf(() => checkPayout(SIDE, usdc(1500)));
+    expect(refusal.details).toMatchObject({ reason: "payout_held", maxAmount: "50" });
+    expect(refusal.message).toBe(
+      "Only 50 USDC can be paid out to Arbitrum now: Arbitrum's rate limit, shared by every user, lets no more out, and the SODAX vault holds 1000 USDC of it.",
+    );
+    vi.mocked(payoutRoom).mockResolvedValue(room(1000, 0));
+    const none = await refusalOf(() => checkPayout(SIDE, usdc(1500)));
+    expect(none.message).toContain("lets no more out, and the SODAX vault holds 1000 USDC of it");
+    // The vault alone bounds it: only the vault is named.
+    vi.mocked(payoutRoom).mockResolvedValue(room(600));
+    expect((await refusalOf(() => checkPayout(SIDE, usdc(700)))).message).toBe(
+      "Only 600 USDC can be paid out to Arbitrum now: the SODAX vault holds no more of it.",
+    );
+  });
+
   it("says an amount above the bucket's size never fits", async () => {
     vi.mocked(payoutRoom).mockResolvedValue(room(50_000, 100, 30_000));
     const refusal = await refusalOf(() => checkPayout(SIDE, usdc(40_000)));

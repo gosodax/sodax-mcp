@@ -310,21 +310,21 @@ export async function reserveFor(chainKey: string, tokenAddress: string): Promis
   return reserve;
 }
 
-/** What the vault still accepts of a chain's token. */
+/** What the vault still accepts of a chain's token, read afresh: a prepare decides on it, and every supply moves it. */
 export async function supplyRoom(chainKey: string, tokenAddress: string): Promise<SupplyRoom> {
   const { token, vault } = listedToken(chainKey, tokenAddress);
-  return supplyOf(await sharesOf(vault), token);
+  return supplyOf(await vaultShares(vault), token);
 }
 
 /**
  * What can be paid out to a chain in its token now: the vault's share of the chain, under the chain's rate limit.
- * The rate limit is read each time: a prepare decides on it, and every user's payout moves it. A failed read is
+ * Both are read each time: a prepare decides on them, and every user's payout moves them. A failed read is
  * `CHAIN_UNAVAILABLE` for the chain read: the hub for the vault, the payout chain for its rate limit.
  */
 export async function payoutRoom(chainKey: string, tokenAddress: string): Promise<PayoutRoom> {
   const { token, vault } = listedToken(chainKey, tokenAddress);
   const [shares, rateLimit] = await Promise.all([
-    chainRead(toChain(HUB_CHAIN_KEY), () => sharesOf(vault)),
+    chainRead(toChain(HUB_CHAIN_KEY), () => vaultShares(vault)),
     chainRead(toChain(chainKey), () => spokeRateLimit(chainKey, token.address)),
   ]);
   return payoutOf(shares, token, rateLimit);

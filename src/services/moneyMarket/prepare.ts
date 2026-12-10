@@ -243,7 +243,10 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
   const received = partnerFee ? bridgeAmounts(amount, dstToken, dstToken, partnerFee).delivered : amount;
 
   checkReserve(reserve, action, amount, side);
-  const room = await checkPayout(side, received, payout);
+  const amountFor = partnerFee
+    ? (paidOut: bigint) => beforeFee(paidOut, gross => bridgeAmounts(gross, dstToken, dstToken, partnerFee).delivered)
+    : undefined;
+  const room = await checkPayout(side, received, payout, amountFor);
   if (supplied !== undefined) checkWithin("withdraw", side, amount, supplied);
   else checkBorrowPower(summary, reserve, side, amount);
   const healthFactor = checkHealthFactor(summary, reserve, side, { action, amount });
@@ -427,6 +430,18 @@ function checkPayoutChain(action: MmOutAction, { chain, token }: ChainSide, fiel
     // A payout chain is always `toChain`: `chain` is where the position is, which a pick must not change.
     recovery: pickOr("toChain", chainOptions(payouts, "toChain")),
   });
+}
+
+/** The largest amount whose payout after the partner fee is at most `paidOut`: the payout only grows with the amount. */
+export function beforeFee(paidOut: bigint, payoutOf: (amount: bigint) => bigint): bigint {
+  let [lo, hi] = [paidOut, paidOut * 2n + 1n];
+  while (payoutOf(hi) <= paidOut) hi *= 2n;
+  while (hi - lo > 1n) {
+    const mid = (lo + hi) / 2n;
+    if (payoutOf(mid) <= paidOut) lo = mid;
+    else hi = mid;
+  }
+  return lo;
 }
 
 /** The reserve the chain's token maps to. */

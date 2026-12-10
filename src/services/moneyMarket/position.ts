@@ -243,13 +243,20 @@ export function largestSafe(
     const most = toBase((weighted - floor * debt) / threshold / price, reserve.decimals);
     amount = most === null || most >= supplied ? supplied : most;
   }
-  // Float maths can land a hair under the floor: step down, by the last digit worked out, until the answer passes
-  // its own check.
+  if (amount <= 0n) return 0n;
+  const passes = (value: bigint) => {
+    const factor = healthFactorAfter(summary, reserve, { action, amount: value });
+    return factor === null || factor >= floor;
+  };
+  if (passes(amount)) return amount;
+  // Float maths can land over the floor: the most that passes its own check, by halves, in steps of the last digit
+  // worked out. Above `amount` fails, as more only lowers the factor; 0 when nothing passes.
   const step = 10n ** BigInt(Math.max(reserve.decimals - AMOUNT_DIGITS, 0));
-  for (let tries = 0; tries < 8 && amount > 0n; tries++) {
-    const factor = healthFactorAfter(summary, reserve, { action, amount });
-    if (factor === null || factor >= floor) break;
-    amount -= step;
+  let [lo, hi] = [0n, amount / step + 1n];
+  while (hi - lo > 1n) {
+    const mid = (lo + hi) / 2n;
+    if (passes(mid * step)) lo = mid;
+    else hi = mid;
   }
-  return amount > 0n ? amount : 0n;
+  return lo * step;
 }

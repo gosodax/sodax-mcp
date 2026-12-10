@@ -312,11 +312,19 @@ describe("one token's reserve and rooms", () => {
     await expect(reserveFor(ARBITRUM, ARB_USDC.address)).rejects.toMatchObject({ code: "UNKNOWN_TOKEN" });
   });
 
-  it("reads the rate limit afresh for each payout room, and the vault's share from the cache", async () => {
+  it("reads the rate limit and the vault's share afresh for each room, after a listing kept them", async () => {
     vi.mocked(spokeRateLimit).mockResolvedValueOnce(limit(1000)).mockResolvedValueOnce(limit(400));
     expect((await payoutRoom(ARBITRUM, ARB_USDC.address)).available).toBe(units(1000, 6));
     expect((await payoutRoom(ARBITRUM, ARB_USDC.address)).available).toBe(units(400, 6));
-    expect(vaultShares).toHaveBeenCalledTimes(1);
+    expect(vaultShares).toHaveBeenCalledTimes(2);
+    // Another payout took most of the vault's share since the listing read it.
+    await listMarkets({ chain: "arbitrum", token: "USDC" });
+    vi.mocked(spokeRateLimit).mockResolvedValue(limit(30_000));
+    vi.mocked(vaultShares).mockImplementation(async vault =>
+      sharesOf(vault, { [ARBITRUM]: { room: units(5, 6), held: units(7, 6) } }),
+    );
+    expect((await payoutRoom(ARBITRUM, ARB_USDC.address)).held).toBe(units(7, 6));
+    expect(await supplyRoom(ARBITRUM, ARB_USDC.address)).toEqual({ supported: true, room: units(5, 6) });
   });
 
   it("reads a payout room's rate limit afresh, after a listing kept one", async () => {

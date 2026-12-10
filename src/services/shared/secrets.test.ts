@@ -6,7 +6,7 @@ import { wordlist as portuguese } from "@scure/bip39/wordlists/portuguese";
 import { wordlist as spanish } from "@scure/bip39/wordlists/spanish";
 import { describe, expect, it } from "vitest";
 import { type ActionError, type Product, TRACK_TOOL } from "./errors.js";
-import { findSecret, screenSecrets, secretRefusalText } from "./secrets.js";
+import { findSecret, rejectHex64Account, screenSecrets, secretRefusalText } from "./secrets.js";
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const toBase58 = (bytes: Uint8Array) => {
@@ -198,5 +198,23 @@ describe("secretRefusalText", () => {
       "it goes to sodax_bridge_submit_and_track",
     );
     expect(secretRefusalText("1,000", { notHex64: "an amount" })).toBeUndefined();
+  });
+});
+
+describe("rejectHex64Account", () => {
+  it.each([
+    ["swap", "swap"],
+    ["bridge", "bridge"],
+    ["moneyMarket", "money market"],
+  ] as const)("names a %s token in words", (product, words) => {
+    let refusal: ActionError | undefined;
+    try {
+      rejectHex64Account("ab".repeat(32), "token", "Sui", product);
+    } catch (error) {
+      refusal = error as ActionError;
+    }
+    expect(refusal?.message).toContain(`no ${words} token SODAX lists on Sui has that address`);
+    expect(refusal?.explain).toContain(`SODAX doesn't list it as a ${words} token on Sui`);
+    expect(`${refusal?.message} ${refusal?.explain}`).not.toMatch(/moneyMarket/);
   });
 });

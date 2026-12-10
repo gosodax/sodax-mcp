@@ -283,6 +283,24 @@ describe("the largest safe amount", () => {
     expect(largestSafe(summary(), dust, "withdraw", 1)).toBe(units(1000));
   });
 
+  it("never offers an amount its own check refuses, however far over float maths land", () => {
+    for (const collateralUsd of [1e3, 1e9, 1e12, 1e15, 3.3e17]) {
+      for (const floor of [1, 1.05, 1.5, 2.7]) {
+        const from = summary({ collateralUsd, debtUsd: collateralUsd * 0.31, rows: [row()] });
+        for (const [action, of] of [
+          ["borrow", ETH_RESERVE],
+          ["borrow", USDC_RESERVE],
+          ["withdraw", USDC_RESERVE],
+        ] as const) {
+          const amount = largestSafe(from, of, action, floor);
+          if (amount === null || amount === 0n) continue;
+          const factor = healthFactorAfter(from, of, { action, amount });
+          expect(factor === null || factor >= floor, `${action} ${of.symbol} ${collateralUsd} at ${floor}`).toBe(true);
+        }
+      }
+    }
+  });
+
   it("of a borrow leaves the factor at the floor: 800 ÷ 1 − 400", () => {
     expect(most("borrow", USDC_VAULT)).toBe(units(400));
     expect(healthFactorAfter(summary(), USDC_RESERVE, { action: "borrow", amount: units(400) })).toBe(1);

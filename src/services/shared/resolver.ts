@@ -198,7 +198,7 @@ export function resolveToken(
   if (tokens.length === 0) {
     throw new ActionError(
       "UPSTREAM_UNAVAILABLE",
-      `The ${catalog.product} token list for ${chain.name} is unavailable.`,
+      `The ${toolsetLabel(catalog.product)} token list for ${chain.name} is unavailable.`,
     );
   }
   const q = query.trim();

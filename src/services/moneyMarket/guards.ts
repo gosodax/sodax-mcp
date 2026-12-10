@@ -112,11 +112,14 @@ function tooLarge(
   most: bigint,
   words: { some: (most: string) => string; none: string; explain?: string },
   more: Record<string, unknown> = {},
+  /** The `amount` that gives `most`, where they differ: a borrow's partner fee comes out of what is paid out. */
+  offer = most,
 ): ActionError {
   const left = most > 0n ? most : 0n;
-  const maxAmount = formatUnits(left, side.token.decimals);
-  const smaller = shown(left, side);
-  return new ActionError("AMOUNT_TOO_LARGE", left > 0n ? words.some(smaller) : words.none, {
+  const offered = left > 0n ? offer : 0n;
+  const maxAmount = formatUnits(offered, side.token.decimals);
+  const smaller = shown(offered, side);
+  return new ActionError("AMOUNT_TOO_LARGE", left > 0n ? words.some(shown(left, side)) : words.none, {
     ...(words.explain && { explain: words.explain }),
     details: { reason, field: "amount", maxAmount, ...more },
     ...(left > 0n && {
@@ -214,12 +217,14 @@ const PAYOUT_ELSEWHERE =
 /**
  * A withdraw or a borrow paid out to `side`: the vault holds `amount` of its chain's token and the chain's rate limit
  * lets it out now, where it can be read (`rateLimitUnchecked` on the room returned says it wasn't). The bucket is every
- * user's: it can be used up between this check and the last hop, which then waits for the refill.
+ * user's: it can be used up between this check and the last hop, which then waits for the refill. `amountFor` gives
+ * the action's amount that pays a given amount out, where a partner fee comes out of it: what a refusal offers.
  */
 export async function checkPayout(
   side: ChainSide,
   amount: bigint,
   read = payoutRoom(side.chain.key, side.token.address),
+  amountFor = (paidOut: bigint) => paidOut,
 ): Promise<PayoutRoom> {
   const { chain, token } = side;
   const room = await read;
@@ -228,11 +233,18 @@ export async function checkPayout(
   const overHeld = amount > held;
   // A vault that holds too little doesn't refill: the wait is the rate limit's alone.
   const seconds = overHeld ? undefined : refillSec(amount, available, rateLimit);
+  // Over what the vault holds, the rate limit can still be the tighter bound now: then both are named.
+  const why =
+    available < held
+      ? `${chain.name}'s rate limit, shared by every user, lets no more out, and the SODAX vault holds ${shown(held, side)} of it`
+      : "the SODAX vault holds no more of it";
   const words = overHeld
     ? {
-        some: (left: string) =>
-          `Only ${left} can be paid out to ${chain.name} now: the SODAX vault holds no more of it.`,
-        none: `Nothing can be paid out in ${token.symbol} to ${chain.name} now: the SODAX vault holds none of it.`,
+        some: (left: string) => `Only ${left} can be paid out to ${chain.name} now: ${why}.`,
+        none:
+          available < held
+            ? `Nothing can be paid out in ${token.symbol} to ${chain.name} now: ${why}.`
+            : `Nothing can be paid out in ${token.symbol} to ${chain.name} now: the SODAX vault holds none of it.`,
         explain: PAYOUT_ELSEWHERE,
       }
     : {
@@ -241,7 +253,7 @@ export async function checkPayout(
         explain: [refill(amount, seconds, rateLimit), PAYOUT_ELSEWHERE].filter(Boolean).join(" "),
       };
   const more = seconds === undefined ? {} : { refillSec: seconds };
-  throw tooLarge(overHeld ? "payout_held" : "rate_limit", side, available, words, more);
+  throw tooLarge(overHeld ? "payout_held" : "rate_limit", side, available, words, more, amountFor(available));
 }
 
 /** How long until the bucket holds `amount`, where it ever can. */

@@ -22,6 +22,7 @@ import { arrival } from "../shared/lastHop.js";
 import { toChain } from "../shared/resolver.js";
 import { markOf } from "../shared/sentTx.js";
 import { HUB_RELAY_ID } from "../shared/sourceTx.js";
+import { carries } from "../shared/sources/bytes.js";
 import { type FollowState, RETRY_AFTER_SEC } from "../shared/states.js";
 import { findToken } from "../shared/tokens.js";
 import { formatUnits } from "../shared/units.js";
@@ -119,7 +120,7 @@ export function packetIsOf(record: MmRecord, commitsHash: boolean, packet: Relay
     const known = [encodeRecipient(record.srcChainKey, record.srcAddress) ?? "", record.srcAddress].map(bare);
     return sender !== undefined && known.includes(sender) ? true : undefined;
   }
-  return to === HUB_ASSET_MANAGER && payload.includes(hubWallet) && payload.includes(list);
+  return to === HUB_ASSET_MANAGER && carries(payload, hubWallet) && carries(payload, list);
 }
 
 const relaying = (hubTxHash?: string): FollowState => ({

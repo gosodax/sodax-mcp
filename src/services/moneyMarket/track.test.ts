@@ -519,6 +519,14 @@ describe("whose a relay packet is", () => {
     expect(packetIsOf(recordOf(message), false, { ...packetOf(message), src_address: "someone" })).toBeUndefined();
   });
 
+  it("finds a deposit's hub wallet and call list only where they start on a byte", () => {
+    const [deposit] = sent.cases;
+    const record = recordOf(deposit);
+    const bare = (hex: string) => hex.toLowerCase().replace(/^0x/, "");
+    const shifted = `0x0${bare(record.hubWallet)}${bare(record.relayData.payload)}`;
+    expect(packetIsOf(record, false, { ...packetOf(deposit), payload: shifted })).toBe(false);
+  });
+
   it("takes a packet that is the record's over what its chain shows, and refuses another's as the wrong transaction", async () => {
     const [kase] = sent.cases;
     const record = { ...recordOf(kase), token: USDC };
