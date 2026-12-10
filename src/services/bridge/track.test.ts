@@ -358,6 +358,15 @@ describe("trackBridge", () => {
       await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE", retryable: true });
     });
 
+    it("hands a failed one to a person once the bridge's wait is over, the relay still unreadable", async () => {
+      const { id } = await prepare();
+      vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "failed" });
+      vi.mocked(getRelayTransactionPackets).mockRejectedValue(new Error("down"));
+      await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE", retryable: true });
+      vi.setSystemTime(NOW + BRIDGE_WAIT_MS);
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "failed", alerted: true });
+    });
+
     it("asks the relay for a bridge from Sonic's packet to its destination", async () => {
       const { id } = await prepare("sonic");
       vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "failed" });

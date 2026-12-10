@@ -137,11 +137,18 @@ async function relayedAnyway(sent: Sent<BridgeRecord>, row: BridgeTxStatus, now:
   const fromHub = isHubChain(record.srcChainKey);
   const srcId = fromHub ? HUB_ID : intentChainId(record.srcChainKey);
   const dstId = fromHub ? intentChainId(record.dstChainKey) : HUB_ID;
-  const packet = srcId && dstId ? await packetTo(srcId, txHash, dstId) : undefined;
-  if (packet?.ranIn) return executed(record, packet.ranIn);
-  if (row.abandonedAt) return bridgeState(record, row);
   // A first call's wait starts now, as the clock it starts does.
   const waited = now >= waitedUntil((record.trackedSince ?? now) + BRIDGE_WAIT_MS, record);
+  const packet =
+    srcId && dstId
+      ? await packetTo(srcId, txHash, dstId).catch(error => {
+          // Past the wait a relay that can't be read counts as no packet on its way: the row goes to a person.
+          if (waited && error instanceof ActionError && error.retryable) return undefined;
+          throw error;
+        })
+      : undefined;
+  if (packet?.ranIn) return executed(record, packet.ranIn);
+  if (row.abandonedAt) return bridgeState(record, row);
   if (packet?.onItsWay && !waited) return { status: "in_progress", stage: "relaying", retryAfterSec: RETRY_AFTER_SEC };
   return stuck("bridge", sent, "failed");
 }
