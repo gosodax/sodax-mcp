@@ -32,6 +32,13 @@ const hasCredential = Boolean(
 const RUNS = Math.max(1, Number(process.env.EVAL_RUNS) || 1);
 const runs: Run[] = [];
 
+// The hub took every deposit it ran: its calls ran and created the intent.
+vi.mock("../../src/services/shared/hubTx.js", () => ({
+  hookFailedIn: async () => false,
+  createdIntentIn: async () => true,
+  clearHubReceipts: () => undefined,
+}));
+
 await initSodax();
 
 describe.skipIf(!hasCredential)("a model as the agent", () => {

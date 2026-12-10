@@ -4,6 +4,7 @@ import { SODAX_LEVERAGE_BASE_URL } from "../../constants.js";
 import { runWithRequestContext } from "../requestContext.js";
 import { ActionError } from "../shared/errors.js";
 import { clearSubmitMemo } from "../shared/follow.js";
+import { createdIntentIn } from "../shared/hubTx.js";
 import { getSubmitTxStatus, relaySpokeTx, submitTx } from "../shared/intent/api.js";
 import { cancelIntent } from "../shared/intent/cancel.js";
 import { sourceOf } from "../shared/intent/records.js";
@@ -14,7 +15,7 @@ import { MemoryRecordBackend } from "../shared/recordStore.js";
 import { checkSent } from "../shared/sentTx.js";
 import { decodeSendMessage } from "../shared/sourceTx.js";
 import type { EvmStep } from "../shared/sources/types.js";
-import { initSodax } from "../sodax.js";
+import { initSodax, intentHash } from "../sodax.js";
 import { LEVERAGE, leverageRecords } from "./flow.js";
 
 vi.mock("../shared/intent/api.js", async importOriginal => ({
@@ -26,6 +27,12 @@ vi.mock("../shared/intent/api.js", async importOriginal => ({
 vi.mock("../shared/sentTx.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../shared/sentTx.js")>()),
   checkSent: vi.fn(),
+}));
+
+vi.mock("../shared/hubTx.js", () => ({
+  hookFailedIn: vi.fn(),
+  createdIntentIn: vi.fn(),
+  clearHubReceipts: () => undefined,
 }));
 
 await initSodax();
@@ -64,6 +71,7 @@ beforeEach(() => {
   vi.mocked(relaySpokeTx).mockResolvedValue(true);
   clearSubmitMemo();
   vi.mocked(checkSent).mockResolvedValue("ok");
+  vi.mocked(createdIntentIn).mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -144,6 +152,48 @@ describe("the leverage flow", () => {
     await expect(LEVERAGE.cancelStep(sourceOf(record), record)).rejects.toMatchObject({
       code: "UNSUPPORTED_SOURCE",
       explain: expect.stringContaining("its shares go back to the user's SODAX account"),
+    });
+  });
+
+  // The deposit step signed twice: the hub ran the second deposit, but the quote's intent is the first's, still open.
+  describe("a second deposit under one quote", () => {
+    const HUB_TX = `0x${"1".repeat(64)}`;
+    const SECOND = `0x${"b".repeat(64)}`;
+    const failed = { status: "failed", result: { dstIntentTxHash: HUB_TX, intent_hash: intentHash(BUILT.intent) } };
+
+    it("offers a cancel only for the deposit that created the intent on the hub, else hands it to a person", async () => {
+      const { id } = await prepare("deposit");
+      vi.mocked(getSubmitTxStatus).mockResolvedValue(failed as never);
+      const tracked = (txHash: string) => asKey(() => trackIntent(LEVERAGE, { txHash, quoteId: id }));
+      expect(await tracked(TX)).toMatchObject({ status: "failed", funds: "cancel_to_recover" });
+      expect(createdIntentIn).toHaveBeenCalledWith(HUB_TX, intentHash(BUILT.intent));
+      vi.mocked(createdIntentIn).mockResolvedValue(false);
+      expect(await tracked(SECOND)).toMatchObject({ status: "needs_support", reason: "held_on_hub" });
+    });
+
+    it("builds no cancel for it: that cancel would undo the vault swap the first deposit made", async () => {
+      const { id } = await prepare("deposit");
+      vi.mocked(getSubmitTxStatus).mockResolvedValue({
+        status: "posted_execution",
+        result: { dstIntentTxHash: HUB_TX },
+      });
+      vi.mocked(createdIntentIn).mockResolvedValue(false);
+      const cancel = () => asKey(() => cancelIntent(LEVERAGE, { txHash: SECOND, quoteId: id }));
+      await expect(cancel()).rejects.toMatchObject({ code: "SWAP_REJECTED", retryable: false });
+      vi.mocked(createdIntentIn).mockResolvedValue(true);
+      expect(await cancel()).toMatchObject({ status: "ready" });
+    });
+
+    it("refuses a vault swap in a batch of transfers as the swap service's refusal", async () => {
+      const { id } = await prepare("deposit");
+      vi.mocked(getSubmitTxStatus).mockResolvedValue({
+        status: "posted_execution",
+        result: { dstIntentTxHash: HUB_TX },
+      });
+      vi.mocked(checkSent).mockResolvedValue("multiple");
+      await expect(asKey(() => cancelIntent(LEVERAGE, { txHash: TX, quoteId: id }))).rejects.toMatchObject({
+        code: "SWAP_REJECTED",
+      });
     });
   });
 });

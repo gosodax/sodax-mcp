@@ -26,7 +26,7 @@ export const MAX_RECORDS = 10_000;
 
 /** The facts a record gains after it was put: each set once. */
 export interface RecordFacts {
-  /** Epoch ms of the first track call for it: its waits are bounded from here. */
+  /** Epoch ms of the first track call that found its transaction real (not refused): its waits are bounded from here. */
   trackedSince?: number;
   /** The cancel its user's wallet sent, and when this server first heard of it: kept before it is mined. */
   cancelTxHash?: string;
@@ -207,7 +207,7 @@ export class Records<T extends StoredRecord> {
     return record.keyHash === callerKeyHash() ? record : "key_mismatch";
   }
 
-  /** When the record was first tracked: now, the first time. */
+  /** When the record was first tracked with its own transaction: now, the first time. */
   async trackedSince(record: T): Promise<number> {
     if (record.trackedSince !== undefined) return record.trackedSince;
     const now = Date.now();

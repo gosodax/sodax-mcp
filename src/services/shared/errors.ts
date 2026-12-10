@@ -67,6 +67,13 @@ export const NOUN: Record<Product, string> = { swap: "swap", bridge: "bridge", l
 /** The SODAX service that runs a product's transfers: a vault deposit or withdraw is a swap to it. */
 export const SERVICE: Record<Product, "swap" | "bridge"> = { swap: "swap", bridge: "bridge", leverage: "swap" };
 
+/** The code a refusal of a product's transfer takes: that of the service that runs it. */
+export const REJECTED: Record<Product, ActionErrorCode> = {
+  swap: "SWAP_REJECTED",
+  bridge: "BRIDGE_REJECTED",
+  leverage: "SWAP_REJECTED",
+};
+
 /** A value the user can pick to fix a failure: what it's called, and the arguments it sets. */
 export interface ErrorOption {
   label: string;
