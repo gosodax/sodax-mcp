@@ -324,6 +324,9 @@ const WITHDRAW_UNITS: Record<string, string> = { shares: "shares", asset: "the v
  */
 function fieldAsk(field: string, asked: string[], call?: Call): string {
   const args = call?.args ?? {};
+  // A money market action's amount is what it supplies, withdraws, borrows or repays: not always one the user sends.
+  const mm = field === "amount" && /^sodax_mm_(supply|withdraw|borrow|repay)_prepare$/.exec(call?.tool ?? "");
+  if (mm) return `the amount to ${mm[1]}, in token units`;
   const withdraw = call?.tool === "sodax_leverage_withdraw_prepare" || args.action === "withdraw";
   if (field !== "amount" || !withdraw) return FIELD_ASKS[field] ?? field;
   if (asked.includes("unit")) return "the amount to withdraw";

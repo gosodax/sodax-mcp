@@ -54,6 +54,7 @@ import {
   checkWithin,
   lowersHealthFactor,
   positionAmount,
+  withinAll,
 } from "./guards.js";
 import { addressChains, positionOf } from "./position.js";
 import { MM_KEEP_MS, mmRecords } from "./records.js";
@@ -133,14 +134,15 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
   const debt = position && positionAmount(position, reserve, side, "borrowed");
   const amount = asked ?? debt ?? (await whole) ?? 0n;
 
-  checkReserve(reserve, action, amount, side);
-  // Read beside the vault's room, and awaited in the guards' order: an earlier refusal stands, and leaves this one
-  // handled.
+  // Read beside the vault's room; `withinAll` awaits it, so a rejection is always handled.
   const balance = whole ?? checkBalance(side, address, amount);
   balance.catch(() => {});
-  if (debt !== undefined) checkWithin("repay", side, amount, debt);
-  await checkSupplyRoom(side, amount, action);
-  await balance;
+  await withinAll(side, [
+    () => checkReserve(reserve, action, amount, side),
+    () => debt !== undefined && checkWithin("repay", side, amount, debt),
+    () => checkSupplyRoom(side, amount, action),
+    () => balance,
+  ]);
   // A repay's health factor is only shown: where the pool gives no price to work it out, it is left out.
   const healthFactor =
     position && reserve.priceUsd !== null
@@ -226,7 +228,7 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
   const toAddress = recipientOf(input, { chain, source, address }, side.chain, toType);
   const asked = askedAmount(input.amount, token, action === "withdraw");
   await mmRecords.checkRoom();
-  // Read together, and awaited in the guards' order: an earlier refusal stands.
+  // Read together, awaited in turn: a read that fails is thrown, even after a refusal as too large (`withinAll`).
   const position = positionOf(chain.key, address);
   const payout = payoutRoom(side.chain.key, token.address);
   const notHub = input.toAddress ? notHubWallet(toAddress, address) : undefined;
@@ -242,14 +244,18 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
   // What the recipient gets: a borrow pays the partner fee out of the amount, as the SDK takes a bridge's.
   const received = partnerFee ? bridgeAmounts(amount, dstToken, dstToken, partnerFee).delivered : amount;
 
-  checkReserve(reserve, action, amount, side);
   const amountFor = partnerFee
     ? (paidOut: bigint) => beforeFee(paidOut, gross => bridgeAmounts(gross, dstToken, dstToken, partnerFee).delivered)
     : undefined;
-  const room = await checkPayout(side, received, payout, amountFor);
-  if (supplied !== undefined) checkWithin("withdraw", side, amount, supplied);
-  else checkBorrowPower(summary, reserve, side, amount);
-  const healthFactor = checkHealthFactor(summary, reserve, side, { action, amount });
+  const [, room, , healthFactor] = await withinAll(side, [
+    () => checkReserve(reserve, action, amount, side),
+    () => checkPayout(side, received, payout, amountFor),
+    () =>
+      supplied !== undefined
+        ? checkWithin("withdraw", side, amount, supplied)
+        : checkBorrowPower(summary, reserve, side, amount),
+    () => checkHealthFactor(summary, reserve, side, { action, amount }),
+  ]);
   const register = await registerStep(
     {
       product: "moneyMarket",
@@ -372,8 +378,15 @@ function nativeMax({ chain, token }: ChainSide): ActionError {
 }
 
 /** The amount as given, in the token's base units, before any read. `undefined`: "max", where the action has one. */
-const askedAmount = (amount: string, token: { decimals: number }, hasMax: boolean) =>
-  hasMax && amount.trim().toLowerCase() === "max" ? undefined : parseUnits(amount, token.decimals);
+function askedAmount(amount: string, token: { decimals: number }, hasMax: boolean): bigint | undefined {
+  if (amount.trim().toLowerCase() !== "max") return parseUnits(amount, token.decimals);
+  if (hasMax) return undefined;
+  throw new ActionError(
+    "INVALID_AMOUNT",
+    'A borrow takes an amount, not "max": sodax_mm_position gives the most each reserve can be borrowed (maxBorrow).',
+    { details: { field: "amount" }, recovery: ask("amount") },
+  );
+}
 
 /** The source `action` starts from on the chain, and the wallet's address there, as the chain spells one. */
 function senderOf(action: MmAction, chain: ChainInfo, given: string): { source: Source; address: string } {

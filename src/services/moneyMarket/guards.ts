@@ -13,7 +13,7 @@ import { chainRead } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
 import { ask, pickOr } from "../shared/recovery.js";
 import { toChain } from "../shared/resolver.js";
-import { formatUnits, rescale } from "../shared/units.js";
+import { formatUnits, parseUnits, rescale } from "../shared/units.js";
 import { walletBalance } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { eModeBarring, healthFactorAfter, largestSafe, toBase } from "./position.js";
@@ -126,6 +126,32 @@ function tooLarge(
       recovery: pickOr("amount", [{ label: smaller, args: { amount: maxAmount } }], `Do you want ${smaller} instead?`),
     }),
   });
+}
+
+/**
+ * Runs the amount's `checks` on `side` in order and gives what each returns. A refusal as too large that names an
+ * amount lets the rest run, and the one naming the least is thrown: each names its own bound's most, so only the
+ * least passes them all. Any other refusal, one naming none or zero included, is thrown at once: nothing passes.
+ */
+export async function withinAll<const T extends readonly (() => unknown)[]>(
+  side: ChainSide,
+  checks: T,
+): Promise<{ -readonly [K in keyof T]: Awaited<ReturnType<T[K]>> }> {
+  const results: unknown[] = [];
+  let tightest: { error: ActionError; most: bigint } | undefined;
+  for (const check of checks) {
+    try {
+      results.push(await check());
+    } catch (error) {
+      const named = error instanceof ActionError && error.code === "AMOUNT_TOO_LARGE" && error.details?.maxAmount;
+      if (typeof named !== "string" || !(Number(named) > 0)) throw error;
+      const most = parseUnits(named, side.token.decimals);
+      if (!tightest || most < tightest.most) tightest = { error: error as ActionError, most };
+      results.push(undefined);
+    }
+  }
+  if (tightest) throw tightest.error;
+  return results as { -readonly [K in keyof T]: Awaited<ReturnType<T[K]>> };
 }
 
 /** Too large, at a price that gives no amount worth naming (near zero): refused with none offered. */

@@ -23,9 +23,10 @@ import {
   checkSupplyRoom,
   checkWithin,
 } from "../../services/moneyMarket/guards.js";
-import { prepareSupply, prepareWithdraw } from "../../services/moneyMarket/prepare.js";
+import { prepareBorrow, prepareSupply, prepareWithdraw } from "../../services/moneyMarket/prepare.js";
 import { payoutRoom, reserveFor, supplyRoom } from "../../services/moneyMarket/reserves.js";
 import { ActionError } from "../../services/shared/errors.js";
+import { ask as askFor } from "../../services/shared/recovery.js";
 import { toChain } from "../../services/shared/resolver.js";
 import { initSodax, walletBalance } from "../../services/sodax.js";
 import { TOOL_ARGS, contractBreaks } from "../__fixtures__/nextActionChecks.js";
@@ -224,6 +225,29 @@ describe("a reserve that is closed", () => {
     expect(decision.nextStep).toContain("takes no USDC from Arbitrum now");
     expect(decision.nextStep).toContain("sodax_mm_markets with this token and no chain");
     expect(ask(decision).answer?.fields.map(({ name }) => name)).toEqual(["chain", "token"]);
+  });
+});
+
+describe("an amount to ask for", () => {
+  it("is named by what the action does with it, not as one the user sends", async () => {
+    const { error, decision } = await refused(BORROW, () =>
+      prepareBorrow({ chain: "arbitrum", token: "USDC", amount: "max", address: ADDRESS }),
+    );
+    expect(error.code).toBe("INVALID_AMOUNT");
+    expect(ask(decision).question).toBe("What is the amount to borrow, in token units?");
+    for (const [tool, verb] of [
+      [SUPPLY, "supply"],
+      [WITHDRAW, "withdraw"],
+      [REPAY, "repay"],
+    ] as const) {
+      const invalid = new ActionError("INVALID_AMOUNT", "That isn't an amount.", {
+        details: { field: "amount" },
+        recovery: askFor("amount"),
+      });
+      const asked = decideError(invalid, { tool, args: TOOL_ARGS[tool] });
+      expect(contractBreaks(asked)).toEqual([]);
+      expect(ask(asked).question).toBe(`What is the amount to ${verb}, in token units?`);
+    }
   });
 });
 

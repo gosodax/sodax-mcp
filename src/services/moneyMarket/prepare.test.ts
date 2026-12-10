@@ -286,11 +286,16 @@ describe("a supply", () => {
     expect(userHubWallet).not.toHaveBeenCalled();
   });
 
-  it("refuses by the guards in their order: the reserve, the chain's room, then the balance", async () => {
+  it("refuses with the bound that offers least, so the amount offered passes every guard", async () => {
+    const ten = { amount: "10" };
+    vi.mocked(walletBalance).mockResolvedValue(usdc(3));
+    vi.mocked(supplyRoom).mockResolvedValue({ supported: true, room: usdc(5) });
+    await expect(supply(ten)).rejects.toMatchObject({ details: { reason: "balance", maxAmount: "3" } });
+    vi.mocked(walletBalance).mockResolvedValue(usdc(7));
+    await expect(supply(ten)).rejects.toMatchObject({ details: { reason: "vault_room", maxAmount: "5" } });
+    // Nothing held passes no bound: that refusal stands, whatever the vault takes.
     vi.mocked(walletBalance).mockResolvedValue(0n);
-    await expect(supply()).rejects.toMatchObject({ details: { reason: "balance", maxAmount: "0" } });
-    vi.mocked(supplyRoom).mockResolvedValue({ supported: true, room: usdc(0.5 * 2) / 2n });
-    await expect(supply()).rejects.toMatchObject({ details: { reason: "vault_room", maxAmount: "0.5" } });
+    await expect(supply(ten)).rejects.toMatchObject({ details: { reason: "balance", maxAmount: "0" } });
     vi.mocked(reserveFor).mockResolvedValue(reserve({ frozen: true }));
     await expect(supply()).rejects.toMatchObject({ code: "RESTRICTED_TOKEN", details: { reason: "frozen" } });
     expect(simulateMmDeposit).not.toHaveBeenCalled();
@@ -703,6 +708,17 @@ describe("a withdraw", () => {
     expect(simulateMmMessage).not.toHaveBeenCalled();
   });
 
+  it("offers what passes both the payout chain and the health factor, whichever is smaller", async () => {
+    vi.mocked(payoutRoom).mockResolvedValue({ held: usdc(550), rateLimit: null, available: usdc(550) });
+    await expect(withdraw({ amount: "600" })).rejects.toMatchObject({
+      details: { reason: "health_factor", maxAmount: "500" },
+    });
+    vi.mocked(payoutRoom).mockResolvedValue({ held: usdc(450), rateLimit: null, available: usdc(450) });
+    await expect(withdraw({ amount: "600" })).rejects.toMatchObject({
+      details: { reason: "payout_held", maxAmount: "450" },
+    });
+  });
+
   it("refuses a payout the chain can't make, a recipient that burns it, and a chain it can't pay out to", async () => {
     vi.mocked(payoutRoom).mockResolvedValue({ held: usdc(50), rateLimit: null, available: usdc(50) });
     await expect(withdraw()).rejects.toMatchObject({ details: { reason: "payout_held", maxAmount: "50" } });
@@ -735,6 +751,14 @@ describe("a withdraw", () => {
 });
 
 describe("a borrow", () => {
+  it('refuses "max", naming where the most it can be is read', async () => {
+    await expect(borrow({ amount: " Max " })).rejects.toMatchObject({
+      code: "INVALID_AMOUNT",
+      message: expect.stringContaining("maxBorrow"),
+      details: { field: "amount" },
+    });
+  });
+
   it("is one borrow message, with the health factor before and after", async () => {
     const quote = await borrow();
     const payload = mmOutPayload("borrow", {
