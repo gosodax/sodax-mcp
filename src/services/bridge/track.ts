@@ -10,6 +10,7 @@ import { sourceChainFor, sourceTxHash } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
 import { type Followed, type Sent, follow, followWaiting, once, stuck } from "../shared/follow.js";
 import { hookFailedIn } from "../shared/hubTx.js";
+import { waitedUntil } from "../shared/recordStore.js";
 import { toChain } from "../shared/resolver.js";
 import { HUB_RELAY_ID } from "../shared/sourceTx.js";
 import type { Source } from "../shared/sources/types.js";
@@ -54,7 +55,7 @@ const BRIDGE: Followed<BridgeRecord, BridgeTxStatus> = {
   mark: ({ record, source }) =>
     source.kind === "spoke" ? record.relayData.payload : { calldata: record.depositCalldata ?? "" },
   async toState(sent, row, now) {
-    const state = isStale(row) ? await relayedAnyway(sent, row) : bridgeState(sent.record, row);
+    const state = isStale(row) ? await relayedAnyway(sent, row, now) : bridgeState(sent.record, row);
     return arrival(sent.record, await heldOnHub(sent, state), now);
   },
   waitUntil: (_record, trackedSince) => trackedSince + BRIDGE_WAIT_MS,
@@ -127,9 +128,10 @@ async function packetTo(
 /**
  * A stale row's bridge, as the relay has it: the packet the row waited for, executed after all (late, or relayed by
  * hand), goes on as an executed row's would. One the service gave up on was paged already. A failed one whose packet is
- * still on its way is waited for as any bridge on its way is; with none, it is a person's, with the operator alerted.
+ * still on its way is waited for as any bridge on its way is; with none, or once that wait is over, it is a person's,
+ * with the operator alerted: the relay has no failed state, so a packet it can't run stays on its way for good.
  */
-async function relayedAnyway(sent: Sent<BridgeRecord>, row: BridgeTxStatus): Promise<FollowState> {
+async function relayedAnyway(sent: Sent<BridgeRecord>, row: BridgeTxStatus, now: number): Promise<FollowState> {
   const { record, txHash } = sent;
   // From a spoke the row waits for the deposit's packet to the hub; from Sonic, for the hub's to the destination.
   const fromHub = isHubChain(record.srcChainKey);
@@ -138,7 +140,9 @@ async function relayedAnyway(sent: Sent<BridgeRecord>, row: BridgeTxStatus): Pro
   const packet = srcId && dstId ? await packetTo(srcId, txHash, dstId) : undefined;
   if (packet?.ranIn) return executed(record, packet.ranIn);
   if (row.abandonedAt) return bridgeState(record, row);
-  if (packet?.onItsWay) return { status: "in_progress", stage: "relaying", retryAfterSec: RETRY_AFTER_SEC };
+  // A first call's wait starts now, as the clock it starts does.
+  const waited = now >= waitedUntil((record.trackedSince ?? now) + BRIDGE_WAIT_MS, record);
+  if (packet?.onItsWay && !waited) return { status: "in_progress", stage: "relaying", retryAfterSec: RETRY_AFTER_SEC };
   return stuck("bridge", sent, "failed");
 }
 
