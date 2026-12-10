@@ -375,6 +375,10 @@ describe("what follows a tracked money market action", () => {
     const unseen = tracked(action, { status: "delivered", arrival: "final_hop", hubTxHash: HUB_TX }, BASE);
     expect(unseen).toMatchObject({ terminal: true, outcome: "sent" });
     expect(unseen.nextStep).toContain("this server can't see them arrive");
+    // A payout held by Base's used-up rate limit waits for days: that is said as a wait, not a support case.
+    expect(unseen.nextStep).toContain("waiting for Base's rate limit");
+    expect(unseen.nextStep).toContain("the tokens aren't lost and arrive on their own");
+    expect(unseen.nextStep).not.toContain("if they aren't there in 15 minutes");
     const arrived = tracked(action, { status: "delivered", arrival: "confirmed", dstTxHash: "0xdd" }, BASE);
     expect(arrived).toMatchObject({ terminal: true, outcome: "succeeded" });
     expect(arrived.nextStep).toBe(
