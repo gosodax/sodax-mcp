@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   
   <!-- Primary Meta Tags -->
-  <title>SODAX MCP Server | Cross-Network (Cross-Chain) DeFi API Data & SDK Docs</title>
-  <meta name="title" content="SODAX MCP Server | Cross-Network (Cross-Chain) DeFi API Data & SDK Docs">
-  <meta name="description" content="SODAX MCP server: live cross-network DeFi API data and auto-updating SDK docs for {{NETWORK_COUNT}} networks. Query swaps, lending, solver volume, and intent history from your AI coding assistant.">
+  <title>SODAX MCP Server | Cross-network DeFi data, swaps and SDK docs for AI agents</title>
+  <meta name="title" content="SODAX MCP Server | Cross-network DeFi data, swaps and SDK docs for AI agents">
+  <meta name="description" content="Connect your AI agent to SODAX: live DeFi data across {{NETWORK_COUNT}} networks, the SDK docs and, with an API key, swaps it prepares for the user's own wallet to sign.">
   <meta name="keywords" content="MCP server, Model Context Protocol, SODAX, cross-chain swap, cross-network swap, multi chain swap, cross-chain SDK, cross-chain liquidity, cross-chain bridge aggregator, swap across chains, DeFi API, cross-chain developer tools, intent based swap, solver network, cross-chain execution, money market, blockchain SDK, AI coding assistant">
   <meta name="author" content="ICON Foundation">
   <meta name="robots" content="index, follow">
@@ -16,16 +16,16 @@
   <!-- Open Graph / Facebook -->
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://mcp.sodax.com/">
-  <meta property="og:title" content="SODAX MCP Server | Cross-Network DeFi API & SDK Docs">
-  <meta property="og:description" content="SODAX MCP server: live cross-network DeFi API data and auto-updating SDK docs for {{NETWORK_COUNT}} networks. Query swaps, lending, solver volume, and intent history from your AI coding assistant.">
+  <meta property="og:title" content="SODAX MCP Server | Cross-network DeFi for AI agents">
+  <meta property="og:description" content="Connect your AI agent to SODAX: live DeFi data across {{NETWORK_COUNT}} networks, the SDK docs and, with an API key, swaps it prepares for the user's own wallet to sign.">
   <meta property="og:image" content="https://mcp.sodax.com/images/link-preview.png">
   <meta property="og:site_name" content="SODAX">
 
   <!-- Twitter -->
   <meta property="twitter:card" content="summary_large_image">
   <meta property="twitter:url" content="https://mcp.sodax.com/">
-  <meta property="twitter:title" content="SODAX MCP Server | Cross-Network DeFi API & SDK Docs">
-  <meta property="twitter:description" content="SODAX MCP server: live cross-network DeFi API data and auto-updating SDK docs for {{NETWORK_COUNT}} networks. Query swaps, lending, solver volume, and intent history from your AI coding assistant.">
+  <meta property="twitter:title" content="SODAX MCP Server | Cross-network DeFi for AI agents">
+  <meta property="twitter:description" content="Connect your AI agent to SODAX: live DeFi data across {{NETWORK_COUNT}} networks, the SDK docs and, with an API key, swaps it prepares for the user's own wallet to sign.">
   <meta property="twitter:image" content="https://mcp.sodax.com/images/link-preview.png">
   
   <!-- Favicon -->
@@ -56,7 +56,7 @@
     "name": "SODAX MCP Server",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Cross-platform",
-    "description": "SODAX MCP server for AI coding assistants. Access live cross-network (cross-chain) API data: swap tokens across {{NETWORK_COUNT}} networks, query money market rates, look up solver volume, and search intent history. Includes full cross-chain SDK documentation that auto-syncs from SODAX developer docs.",
+    "description": "An MCP server that connects AI agents to SODAX: live data from {{NETWORK_COUNT}} networks, the SODAX SDK docs and, with an API key, swaps and other actions prepared for the user's own wallet to sign.",
     "url": "https://mcp.sodax.com/",
     "author": {
       "@type": "Organization",
@@ -69,18 +69,18 @@
       "priceCurrency": "USD"
     },
     "featureList": [
-      "Cross-network (cross-chain) swap token queries across {{NETWORK_COUNT}} networks",
-      "Full protocol configuration and relay chain ID mapping",
-      "Solver volume and intent history lookup",
-      "Money market lending and borrowing rates with borrower/supplier analytics",
-      "AMM liquidity positions and OHLCV candlestick data",
-      "Orderbook and limit order data",
+      "Swap tokens on {{NETWORK_COUNT}} networks",
+      "Chain and protocol config, and the relay's chain ID map",
+      "Solver quotes, volume and intent history",
+      "Money market rates, positions, borrowers and suppliers",
+      "AMM positions and pool candles",
+      "Orderbook",
       "Intent lookup by transaction hash or intent hash",
-      "Partner volume summaries and integration directory",
-      "SODA token supply info (total, circulating, detailed)",
-      "Hub (Sonic) asset mapping for spoke tokens",
-      "Auto-syncing SDK documentation from docs.sodax.com",
-      "Cross-chain developer tools and integration support"
+      "Partner list and volume",
+      "SODA token supply",
+      "Hub (Sonic) assets for spoke tokens",
+      "SDK docs from docs.sodax.com",
+      "With a SODAX API key, swaps and other actions prepared for the user's own wallet to sign"
     ]
   }
   </script>
@@ -94,7 +94,15 @@
         "name": "What is the SODAX MCP server?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "The SODAX MCP server gives AI coding assistants live access to cross-network DeFi API data across {{NETWORK_COUNT}} blockchain networks. Query swap tokens, money market rates, solver volume, intent history, and auto-updating SDK documentation directly from tools like Claude, Cursor, VS Code, and ChatGPT."
+          "text": "An MCP server that connects AI agents such as Claude, Cursor, VS Code and ChatGPT to SODAX. It serves live data from {{NETWORK_COUNT}} networks (swap tokens, money market rates, solver volume, intent history) and the SODAX SDK docs. With a SODAX API key, it also prepares swaps and other actions for a user's own wallet to sign."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Can my agent swap for a user?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes, with a SODAX API key. The server builds the transactions and checks them, and the user's own wallet signs and sends them, so SODAX never holds anyone's keys. The agent then gives the sent transaction back to the server, which submits it and reports how it's going. The tools list above shows which actions this server offers."
         }
       },
       {
@@ -102,23 +110,31 @@
         "name": "What is a cross-chain swap and how does SODAX handle it?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "A cross-chain swap lets you exchange tokens between different blockchain networks without traditional bridging. SODAX uses an intent-based execution model with a decentralized solver network to fill swaps across {{NETWORK_COUNT}} networks with unified cross-chain liquidity."
+          "text": "A cross-chain swap trades a token on one network for a token on another in one step, with no bridging first. On SODAX the user signs an intent saying what they give and what they want back, and a solver fills it. Through this server an agent can list swap tokens, look up intents and check solver volume, and, with an API key, price and prepare a swap for the user to sign."
         }
       },
       {
         "@type": "Question",
-        "name": "Which blockchain networks does the SODAX cross-chain SDK support?",
+        "name": "Which networks does SODAX support?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "SODAX supports {{NETWORK_COUNT}} blockchain networks for cross-network swaps and DeFi operations. Use the sodax_get_supported_chains tool to get the live list of supported networks, or search the auto-syncing SDK documentation for integration guides."
+          "text": "{{NETWORK_COUNT}} networks today. For the live list, ask your agent or call sodax_get_supported_chains, and search the SDK docs for how to integrate each one."
         }
       },
       {
         "@type": "Question",
-        "name": "How do I connect the SODAX MCP server to my AI coding assistant?",
+        "name": "How do I connect this server to my AI agent?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Add the SODAX MCP server URL (https://mcp.sodax.com/mcp) to your AI coding assistant's MCP configuration. It works with Claude, Cursor, VS Code, Windsurf, ChatGPT, and other MCP-compatible agents. One connection gives you access to all cross-network API tools and SDK documentation."
+          "text": "Add https://mcp.sodax.com/mcp to your agent's MCP config. It works with Claude, Cursor, VS Code, Windsurf, ChatGPT and other MCP clients. If yours doesn't support streamable HTTP, use https://mcp.sodax.com/sse instead. For the tools that act for a user, also send your SODAX API key in an x-api-key header."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "What tools does it have?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Tools that read SODAX data: chains and tokens, solver quotes and volume, the orderbook, intents and relay packets, AMM pools, money market rates and positions, partners and SODA supply. Tools that search and read the SDK docs. And, with an API key, tools that act for a user. The full list is above."
         }
       }
     ]
@@ -1104,8 +1120,8 @@
   <header class="hero" role="banner">
     <div class="hero-content">
       <p class="hero-eyebrow">SODAX MCP Server</p>
-      <h1>Cross-network DeFi data. <span class="accent"><span class="js-network-count">{{NETWORK_COUNT}}</span> networks.</span></h1>
-      <p class="hero-subtitle">Access live cross-network API data from your AI coding assistant: swap tokens across chains, query money market rates, look up solver volume, and search intent history. Includes auto-syncing SDK docs.</p>
+      <h1>Cross-network DeFi for AI&nbsp;agents. <span class="accent"><span class="js-network-count">{{NETWORK_COUNT}}</span> networks.</span></h1>
+      <p class="hero-subtitle">Give your agent live SODAX data and the SDK docs. With a SODAX API key, it can also prepare swaps and other actions for a user, and the user's own wallet signs them.</p>
       
       <div class="hero-url-box">
         <div class="hero-url-label">
@@ -1122,8 +1138,8 @@
       </div>
       
       <nav class="hero-badges" aria-label="Quick actions">
-        <a href="#tools" class="btn btn-primary btn-arrow">Explore Tools</a>
-        <a href="#connect" class="btn btn-secondary">Get Started</a>
+        <a href="#tools" class="btn btn-primary btn-arrow">See the tools</a>
+        <a href="#connect" class="btn btn-secondary">Connect</a>
       </nav>
 
       <div class="hero-directories">
@@ -1153,7 +1169,7 @@
       <div class="section-title">
         <h2 id="use-cases-heading">What can you ask?</h2>
       </div>
-      <p class="section-subtitle">Common prompts for AI agents connected to this cross-network DeFi MCP server.</p>
+      <p class="section-subtitle">A few things to ask an agent connected to this server.</p>
       
       <div class="cases-grid">
         <div class="case-card">
@@ -1180,15 +1196,48 @@
           </div>
         </div>
 
-        <div class="case-card">
+        <div class="case-card" {{SWAP_CARD_HIDDEN}}>
           <div class="case-card-title">
-            <span class="icon" aria-hidden="true"><i data-lucide="coins"></i></span>
-            <h3>Cross-Network Swaps</h3>
+            <span class="icon" aria-hidden="true"><i data-lucide="arrow-left-right"></i></span>
+            <h3>Swap for a User</h3>
           </div>
-          <p>"Get available swap tokens across chains on Base"</p>
+          <p>"Swap 10 USDC on Arbitrum for ETH on Base from 0x…"</p>
           <div class="badge-row">
-            <span class="badge">Swap Tokens</span>
-            <span class="badge">Cross-chain</span>
+            <span class="badge">API key</span>
+            <span class="badge">Your wallet signs</span>
+          </div>
+        </div>
+        <div class="case-card" {{BRIDGE_CARD_HIDDEN}}>
+          <div class="case-card-title">
+            <span class="icon" aria-hidden="true"><i data-lucide="route"></i></span>
+            <h3>Bridge Tokens</h3>
+          </div>
+          <p>"Move 50 USDC from Arbitrum to my Solana wallet"</p>
+          <div class="badge-row">
+            <span class="badge">API key</span>
+            <span class="badge">Your wallet signs</span>
+          </div>
+        </div>
+        <div class="case-card" {{LEVERAGE_CARD_HIDDEN}}>
+          <div class="case-card-title">
+            <span class="icon" aria-hidden="true"><i data-lucide="layers"></i></span>
+            <h3>Leverage Vaults</h3>
+          </div>
+          <p>"Which vault pays the best yield right now? Put 100 USDC from Base in it"</p>
+          <div class="badge-row">
+            <span class="badge">API key</span>
+            <span class="badge">Your wallet signs</span>
+          </div>
+        </div>
+        <div class="case-card" {{MONEY_MARKET_CARD_HIDDEN}}>
+          <div class="case-card-title">
+            <span class="icon" aria-hidden="true"><i data-lucide="hand-coins"></i></span>
+            <h3>Lend and Borrow</h3>
+          </div>
+          <p>"Lend 100 USDC on Arbitrum and borrow some ETH against it"</p>
+          <div class="badge-row">
+            <span class="badge">API key</span>
+            <span class="badge">Your wallet signs</span>
           </div>
         </div>
 
@@ -1209,7 +1258,7 @@
             <span class="icon" aria-hidden="true"><i data-lucide="landmark"></i></span>
             <h3>Money Market Rates</h3>
           </div>
-          <p>"What are the lending rates on SODAX money market?"</p>
+          <p>"What are the lending rates on the SODAX money market?"</p>
           <div class="badge-row">
             <span class="badge">Lending</span>
             <span class="badge">Borrowing</span>
@@ -1237,7 +1286,7 @@
       <div class="section-title">
         <h2 id="tools-heading">Available Tools</h2>
       </div>
-      <p class="section-subtitle">{{TOTAL_TOOLS}} tools: cross-network API data, AMM analytics, money market insights, and SDK documentation — all in one connection.</p>
+      <p class="section-subtitle">{{TOTAL_TOOLS}} tools on one connection. The data and docs tools need no key. The tools that act for a user need a SODAX API key, and the user's own wallet signs what they prepare.</p>
       
       <div class="tools-grid">
         <details class="tool-module">
@@ -1407,7 +1456,7 @@
               <div class="tool-icon"><i data-lucide="arrow-left-right"></i></div>
               <div class="tool-summary-text">
                 <h3>Swaps</h3>
-                <p>Quote cross-chain swaps by token name; your wallet signs</p>
+                <p>Price, prepare and track cross-chain swaps. Your wallet signs.</p>
               </div>
             </div>
             <div class="tool-summary-right">
@@ -1418,13 +1467,13 @@
           </summary>
           <div class="tool-detail">
             <div class="tool-list">
-              <div class="tool-item"><code>sodax_resolve_token</code><span>A token on a chain, by symbol, address or "native"</span></div>
-              <div class="tool-item"><code>sodax_get_balance</code><span>A wallet's native balance, and one token's, on a chain</span></div>
-              <div class="tool-item"><code>sodax_swap_price</code><span>A price, building and holding nothing</span></div>
-              <div class="tool-item"><code>sodax_swap_prepare</code><span>The transactions for your wallet to sign</span></div>
-              <div class="tool-item"><code>sodax_swap_submit_and_track</code><span>Submits a sent swap once, then reports it to solved</span></div>
-              <div class="tool-item"><code>sodax_swap_cancel</code><span>A cancel for your wallet to sign, relayed once sent</span></div>
-              <div class="tool-item"><code>/mcp?profile=swap</code><span>Connect with an <code>x-api-key</code> header</span></div>
+              <div class="tool-item"><code>sodax_resolve_token</code><span>Look up a token on a chain by symbol, address or "native"</span></div>
+              <div class="tool-item"><code>sodax_get_balance</code><span>Read a wallet's native balance on a chain, and one token's</span></div>
+              <div class="tool-item"><code>sodax_swap_price</code><span>Price a swap without building anything</span></div>
+              <div class="tool-item"><code>sodax_swap_prepare</code><span>Build the transactions for your wallet to sign</span></div>
+              <div class="tool-item"><code>sodax_swap_submit_and_track</code><span>Submit a sent swap and report its status; safe to call again</span></div>
+              <div class="tool-item"><code>sodax_swap_cancel</code><span>Cancel a swap that hasn't been filled; your wallet signs the cancel</span></div>
+              <div class="tool-item"><code>/mcp?profile=swap</code><span>Just these tools; send your key in an <code>x-api-key</code> header</span></div>
               <div class="tool-item"><code>x-api-key</code><span><a href="https://docs.sodax.com/developers/how-to/api-keys">Get a SODAX API key</a></span></div>
             </div>
           </div>
@@ -1435,7 +1484,7 @@
               <div class="tool-icon"><i data-lucide="route"></i></div>
               <div class="tool-summary-text">
                 <h3>Bridges</h3>
-                <p>Move a token to the same asset on another chain, 1:1; your wallet signs</p>
+                <p>Move a token to the same asset on another chain, 1:1 less any partner fee. Your wallet signs.</p>
               </div>
             </div>
             <div class="tool-summary-right">
@@ -1446,11 +1495,11 @@
           </summary>
           <div class="tool-detail">
             <div class="tool-list">
-              <div class="tool-item"><code>sodax_bridge_tokens</code><span>What bridges from one chain to another</span></div>
-              <div class="tool-item"><code>sodax_bridge_preview</code><span>What a bridge delivers, and the most it takes now; builds nothing</span></div>
-              <div class="tool-item"><code>sodax_bridge_prepare</code><span>The transactions for your wallet to sign, checked against the SDK's own build</span></div>
-              <div class="tool-item"><code>sodax_bridge_submit_and_track</code><span>Submits a sent bridge once, then follows it to the hub and on</span></div>
-              <div class="tool-item"><code>/mcp?profile=bridge</code><span>Connect with an <code>x-api-key</code> header</span></div>
+              <div class="tool-item"><code>sodax_bridge_tokens</code><span>List the tokens that bridge from one chain to another</span></div>
+              <div class="tool-item"><code>sodax_bridge_preview</code><span>Show what a bridge delivers and the most its route takes right now, without building anything</span></div>
+              <div class="tool-item"><code>sodax_bridge_prepare</code><span>Build the transactions for your wallet to sign, checked against what the SDK builds</span></div>
+              <div class="tool-item"><code>sodax_bridge_submit_and_track</code><span>Submit a sent bridge and follow it to the other chain; safe to call again</span></div>
+              <div class="tool-item"><code>/mcp?profile=bridge</code><span>Just these tools; send your key in an <code>x-api-key</code> header</span></div>
             </div>
           </div>
         </details>
@@ -1460,7 +1509,7 @@
               <div class="tool-icon"><i data-lucide="trending-up"></i></div>
               <div class="tool-summary-text">
                 <h3>Leverage Yield</h3>
-                <p>Deposit into a leverage-yield vault and withdraw to a token on any chain; deposits and withdraws start from EVM chains and Sonic for now, and your wallet signs</p>
+                <p>Deposit into a vault and withdraw to a token on any chain. Deposits and withdraws start from EVM chains and Sonic for now. Your wallet signs.</p>
               </div>
             </div>
             <div class="tool-summary-right">
@@ -1471,14 +1520,42 @@
           </summary>
           <div class="tool-detail">
             <div class="tool-list">
-              <div class="tool-item"><code>sodax_leverage_vaults</code><span>Each vault's net yield, its parts, its leverage and what it holds</span></div>
-              <div class="tool-item"><code>sodax_leverage_position</code><span>The shares an address holds in each vault, and what they are worth now</span></div>
-              <div class="tool-item"><code>sodax_leverage_quote</code><span>What a deposit or a withdraw would deliver; builds nothing</span></div>
-              <div class="tool-item"><code>sodax_leverage_deposit_prepare</code><span>The transactions for your wallet to sign, the intent checked field by field</span></div>
-              <div class="tool-item"><code>sodax_leverage_withdraw_prepare</code><span>One message for your wallet to sign: no token leaves it</span></div>
-              <div class="tool-item"><code>sodax_leverage_submit_and_track</code><span>Submits a sent deposit or withdraw once, then follows it until it is filled</span></div>
-              <div class="tool-item"><code>sodax_leverage_cancel</code><span>Cancels a submitted deposit that hasn't been filled</span></div>
-              <div class="tool-item"><code>/mcp?profile=leverage</code><span>Connect with an <code>x-api-key</code> header</span></div>
+              <div class="tool-item"><code>sodax_leverage_vaults</code><span>Each vault's net yield (it can be negative), its leverage and what it holds</span></div>
+              <div class="tool-item"><code>sodax_leverage_position</code><span>The shares an address holds in each vault, and what they're worth now</span></div>
+              <div class="tool-item"><code>sodax_leverage_quote</code><span>Quote a deposit or a withdraw without building anything</span></div>
+              <div class="tool-item"><code>sodax_leverage_deposit_prepare</code><span>Build the deposit for your wallet to sign, checked against its quote</span></div>
+              <div class="tool-item"><code>sodax_leverage_withdraw_prepare</code><span>Build a withdraw: one message to sign, and no token leaves your wallet</span></div>
+              <div class="tool-item"><code>sodax_leverage_submit_and_track</code><span>Submit a sent deposit or withdraw and report its status; safe to call again</span></div>
+              <div class="tool-item"><code>sodax_leverage_cancel</code><span>Cancel a deposit that hasn't been filled yet</span></div>
+              <div class="tool-item"><code>/mcp?profile=leverage</code><span>Just these tools; send your key in an <code>x-api-key</code> header</span></div>
+            </div>
+          </div>
+        </details>
+        <details class="tool-module" {{MONEY_MARKET_CARD_HIDDEN}}>
+          <summary>
+            <div class="tool-summary-left">
+              <div class="tool-icon"><i data-lucide="landmark"></i></div>
+              <div class="tool-summary-text">
+                <h3>Money Market</h3>
+                <p>Supply, borrow, repay and withdraw from the chain you're on. Your wallet signs.</p>
+              </div>
+            </div>
+            <div class="tool-summary-right">
+              <span class="badge">{{MONEY_MARKET_ACTION_TOOLS}} tools</span>
+              <span class="tool-source-tag">SODAX hub</span>
+              <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+          </summary>
+          <div class="tool-detail">
+            <div class="tool-list">
+              <div class="tool-item"><code>sodax_mm_markets</code><span>Each reserve's rates and limits and, for a chain or a token, how much can go in or come out right now</span></div>
+              <div class="tool-item"><code>sodax_mm_position</code><span>What an address supplied and borrowed, its health factor, and how far prices can fall before liquidation</span></div>
+              <div class="tool-item"><code>sodax_mm_supply_prepare</code><span>Build a supply for your wallet to sign, with an approve first if one is needed</span></div>
+              <div class="tool-item"><code>sodax_mm_withdraw_prepare</code><span>Build a withdraw paid out on the chain you pick: one message to sign, and no token leaves your wallet</span></div>
+              <div class="tool-item"><code>sodax_mm_borrow_prepare</code><span>Build a borrow against the position, with the health factor before and after</span></div>
+              <div class="tool-item"><code>sodax_mm_repay_prepare</code><span>Build a repay of part or all of a debt</span></div>
+              <div class="tool-item"><code>sodax_mm_submit_and_track</code><span>Hand a sent supply, withdraw, borrow or repay to the relay and report where it is; safe to call again</span></div>
+              <div class="tool-item"><code>/mcp?profile=moneyMarket</code><span>Just these tools; send your key in an <code>x-api-key</code> header</span></div>
             </div>
           </div>
         </details>
@@ -1489,7 +1566,7 @@
               <div class="tool-icon"><i data-lucide="book-open"></i></div>
               <div class="tool-summary-text">
                 <h3>Cross-Chain SDK Documentation</h3>
-                <p>Auto-synced from docs.sodax.com — integration guides, code examples</p>
+                <p>Search and read docs.sodax.com: guides and code examples</p>
               </div>
             </div>
             <div class="tool-summary-right">
@@ -1536,9 +1613,9 @@
           </div>
           <div class="sdk-column">
             <div class="sdk-number">4</div>
-            <h4>Smart Cache</h4>
-            <p>2-min API, 10-min docs</p>
-            <span class="badge">Optimized</span>
+            <h4>Cache</h4>
+            <p>API data for 2 minutes, the docs tool list for 10</p>
+            <span class="badge">Short-lived</span>
           </div>
         </div>
       </div>
@@ -1596,7 +1673,7 @@
   <section class="connection" id="connect" aria-labelledby="connect-heading">
     <div class="connection-content">
       <h2 id="connect-heading">Get started. <span class="accent">One connection.</span></h2>
-      <p class="connection-subtitle">Connect your AI coding assistant to live cross-network DeFi data and cross-chain SDK documentation with one simple configuration.</p>
+      <p class="connection-subtitle">Add this to your agent's MCP config. The data and docs tools need nothing else.</p>
       
       <div class="code-block">
         <pre>{
@@ -1609,10 +1686,10 @@
       </div>
       
       <p class="contact-info" style="margin-bottom: 0.5rem;">
-        SDK docs from <a href="https://docs.sodax.com">docs.sodax.com</a> are included automatically via the docs MCP proxy
+        For the tools that act for a user, also send your SODAX API key in an <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">x-api-key</code> header. <a href="https://docs.sodax.com/developers/how-to/api-keys">Get a key</a> or <a href="https://docs.sodax.com/sodax-mcp">read how it works</a>.
       </p>
       <p class="contact-info" style="font-size: 0.8125rem; opacity: 0.7;">
-        Using a client that doesn't support streamable HTTP? Use the SSE endpoint instead: <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">https://mcp.sodax.com/sse</code>
+        If your client doesn't support streamable HTTP, use the SSE endpoint instead: <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">https://mcp.sodax.com/sse</code>
       </p>
       <p class="contact-info" style="font-size: 0.8125rem; opacity: 0.7;">
         Cline and Roo Code need a type in the block above: <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">"type": "streamableHttp"</code> for Cline, <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem;">"type": "streamable-http"</code> for Roo Code.
@@ -1625,7 +1702,7 @@
       <div class="section-title">
         <h2 id="faq-heading">Frequently Asked Questions</h2>
       </div>
-      <p class="section-subtitle">Common questions about the SODAX MCP server and cross-chain developer tools.</p>
+      <p class="section-subtitle">About the SODAX MCP server.</p>
 
       <div style="max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 0.75rem;">
         <details class="tool-module">
@@ -1638,7 +1715,21 @@
             <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
           </summary>
           <div class="tool-detail">
-            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">The SODAX MCP server gives AI coding assistants live access to cross-network DeFi API data across {{NETWORK_COUNT}} blockchain networks. Query swap tokens, money market rates, solver volume, intent history, and auto-updating SDK documentation directly from tools like Claude, Cursor, VS Code, and ChatGPT.</p>
+            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">An MCP server that connects AI agents such as Claude, Cursor, VS Code and ChatGPT to SODAX. It serves live data from {{NETWORK_COUNT}} networks (swap tokens, money market rates, solver volume, intent history) and the SODAX SDK docs. With a SODAX API key, it also prepares swaps and other actions for a user's own wallet to sign.</p>
+          </div>
+        </details>
+
+        <details class="tool-module">
+          <summary>
+            <div class="tool-summary-left">
+              <div class="tool-summary-text">
+                <h3>Can my agent swap for a user?</h3>
+              </div>
+            </div>
+            <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+          </summary>
+          <div class="tool-detail">
+            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">Yes, with a SODAX API key. The server builds the transactions and checks them, and the user's own wallet signs and sends them, so SODAX never holds anyone's keys. The agent then gives the sent transaction back to the server, which submits it and reports how it's going. The tools list above shows which actions this server offers.</p>
           </div>
         </details>
 
@@ -1652,7 +1743,7 @@
             <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
           </summary>
           <div class="tool-detail">
-            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">A cross-chain swap lets you exchange tokens between different blockchain networks without traditional bridging. SODAX uses an intent-based execution model with a decentralized solver network to fill swaps across {{NETWORK_COUNT}} networks with unified cross-chain liquidity. The MCP server lets you query available swap tokens, look up intent transactions, and check solver volume programmatically.</p>
+            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">A cross-chain swap trades a token on one network for a token on another in one step, with no bridging first. On SODAX the user signs an intent saying what they give and what they want back, and a solver fills it. Through this server an agent can list swap tokens, look up intents and check solver volume, and, with an API key, price and prepare a swap for the user to sign.</p>
           </div>
         </details>
 
@@ -1660,13 +1751,13 @@
           <summary>
             <div class="tool-summary-left">
               <div class="tool-summary-text">
-                <h3>Which networks does the cross-chain SDK support?</h3>
+                <h3>Which networks does SODAX support?</h3>
               </div>
             </div>
             <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
           </summary>
           <div class="tool-detail">
-            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">SODAX supports {{NETWORK_COUNT}} blockchain networks for cross-network swaps and DeFi operations. Use the <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">sodax_get_supported_chains</code> tool to get the live list, or search the auto-syncing SDK documentation for integration guides per network.</p>
+            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">{{NETWORK_COUNT}} networks today. For the live list, ask your agent or call <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">sodax_get_supported_chains</code>, and search the SDK docs for how to integrate each one.</p>
           </div>
         </details>
 
@@ -1674,13 +1765,13 @@
           <summary>
             <div class="tool-summary-left">
               <div class="tool-summary-text">
-                <h3>How do I connect this MCP server to my AI coding assistant?</h3>
+                <h3>How do I connect this server to my AI agent?</h3>
               </div>
             </div>
             <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
           </summary>
           <div class="tool-detail">
-            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">Add the SODAX MCP server URL (<code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">https://mcp.sodax.com/mcp</code>) to your AI coding assistant's MCP configuration. It works with Claude, Cursor, VS Code, Windsurf, ChatGPT, and other MCP-compatible agents. One connection gives you access to all cross-network API tools and SDK documentation. If your client doesn't support streamable HTTP, use the legacy SSE endpoint instead: <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">https://mcp.sodax.com/sse</code></p>
+            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">Add <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">https://mcp.sodax.com/mcp</code> to your agent's MCP config. It works with Claude, Cursor, VS Code, Windsurf, ChatGPT and other MCP clients. If yours doesn't support streamable HTTP, use <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">https://mcp.sodax.com/sse</code> instead. For the tools that act for a user, also send your SODAX API key in an <code style="background: var(--espresso); color: var(--yellow-accent); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.8125rem;">x-api-key</code> header.</p>
           </div>
         </details>
 
@@ -1688,13 +1779,13 @@
           <summary>
             <div class="tool-summary-left">
               <div class="tool-summary-text">
-                <h3>What cross-chain developer tools does this MCP server provide?</h3>
+                <h3>What tools does it have?</h3>
               </div>
             </div>
             <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
           </summary>
           <div class="tool-detail">
-            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">The server provides cross-network API tools for querying swap tokens, solver volume, orderbook data, money market lending and borrowing rates, intent transaction history, and SODA token supply. It also includes auto-syncing cross-chain SDK documentation with integration guides, code examples, and API reference — everything you need to build cross-network DeFi integrations.</p>
+            <p style="padding-top: 1rem; font-size: 0.875rem; color: var(--clay-dark); line-height: 1.6;">Tools that read SODAX data: chains and tokens, solver quotes and volume, the orderbook, intents and relay packets, AMM pools, money market rates and positions, partners and SODA supply. Tools that search and read the SDK docs. And, with an API key, tools that act for a user. The full list is above.</p>
           </div>
         </details>
       </div>

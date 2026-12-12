@@ -20,11 +20,11 @@ export interface Tracked {
 
 interface Words {
   product: Product;
-  /** What the user calls it, when not the product's name: a vault's deposit or withdrawal. */
+  /** What the user calls it, when not the product's name: a vault's deposit or withdrawal, a money market borrow. */
   what?: string;
   /** The tool the result came from, which a wait or a corrected id calls again. */
   tool: ActionToolName;
-  /** The quoteId or bridgeId this result is about. */
+  /** The quoteId, bridgeId or actionId this result is about. */
   id: string;
   /** Where its funds go back, when not the user's address on the source chain: a withdrawal's shares, say. */
   returnsTo?: string;
@@ -35,8 +35,8 @@ interface Words {
 }
 
 /**
- * How long the last hop from the hub usually takes at most, in minutes: past it the user asks SODAX. A hint in words
- * only, as nothing here can see that hop.
+ * How long the last hop from the hub usually takes at most, in minutes: past it a swap's user asks SODAX, and a hub
+ * payout is likely waiting for its rate limit. A hint in words only, as nothing here can see that hop.
  */
 const LAST_HOP_MINUTES = 15;
 
@@ -59,6 +59,8 @@ const SUPPORT: Record<NeedsSupport, (what: string, service: string) => string> =
   stalled: what => `This ${what} is taking far longer than it should`,
   cancel_unconfirmed: (what, service) =>
     `A cancel was sent for this ${what}, but the SODAX ${service} service doesn't show it cancelled`,
+  hub_refused: what =>
+    `The SODAX hub ran this ${what}'s transaction, but the lending pool did not carry it out, and nothing moves back by itself`,
 };
 
 export function stateDecision(words: Words, result: Tracked & FollowState): Decision {
@@ -80,7 +82,8 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
     case "not_found":
       return ongoing(
         `This server has no ${field} like that: it expired, or the server restarted since. Ask the user for the ${field} ${prepare} returned for this transaction, and call again with it. Without it this server can't follow the ${what}: tell the user not to send it again, and to ${helpDesk(txHash)}.`,
-        askAnswer(`What is the ${field} ${prepare} returned for this transaction?`, [field], {
+        // Asked of a person, who never saw a tool's name.
+        askAnswer(`What is the ${field} this ${what} was given when it was prepared?`, [field], {
           tool,
           args: { txHash, ...words.keep },
         }),
@@ -115,20 +118,27 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
           got && result.dstTxHash ? ` That is the ${what}'s minimum; the amount delivered is in that transaction.` : "";
         return done(`The ${what} is complete: the recipient received ${amount} on ${to}${tx}.${exact}`, "succeeded");
       }
+      // Only an intent is filled; a bridge or a money market payout is run by the hub, which sends it on.
       const onItsWay =
-        product !== "bridge"
+        service === "swap"
           ? `The ${what} is filled, and ${amount} is on its way to the recipient on ${to}`
           : result.dstTxHash
-            ? `The bridge was sent on to ${to} (transaction ${result.dstTxHash} there), where the tokens are on their way to the recipient`
-            : `The SODAX hub ran the bridge${result.hubTxHash ? ` (hub transaction ${result.hubTxHash})` : ""}, and the tokens are on their way to the recipient on ${to}`;
+            ? `The ${what} was sent on to ${to} (transaction ${result.dstTxHash} there), where the tokens are on their way to the recipient`
+            : `The SODAX hub ran the ${what}${result.hubTxHash ? ` (hub transaction ${result.hubTxHash})` : ""}, and the tokens are on their way to the recipient on ${to}`;
       if (result.retryAfterSec !== undefined) {
         return ongoing(
           `${onItsWay}; ${again(result.retryAfterSec)} to confirm they arrived. ${noResend}`,
           callTool(tool, args, result.retryAfterSec),
         );
       }
+      // A hub payout leaves through the destination's rate limit, shared by every user, and a used-up one stops it. The
+      // relay retries a delivery that fails only a few times, so nothing here says it arrives on its own.
+      const late =
+        service === "swap"
+          ? `; if they aren't there in ${LAST_HOP_MINUTES} minutes, to ${helpDesk(txHash)}.`
+          : `. Most arrive within ${LAST_HOP_MINUTES} minutes. A later one is most likely stopped by ${to}'s rate limit, which every user's payouts share and which can take hours or days to refill: the hub already sent the tokens, so they aren't lost, but the user should ${helpDesk(txHash)} to have the delivery checked and completed.`;
       return done(
-        `${onItsWay}; this server can't see them arrive. Tell the user sodax_get_balance on the recipient or ${to}'s explorer shows it; if they aren't there in ${LAST_HOP_MINUTES} minutes, to ${helpDesk(txHash)}. ${noResend}`,
+        `${onItsWay}; this server can't see them arrive. Tell the user sodax_get_balance on the recipient or ${to}'s explorer shows it${late} ${noResend}`,
         "sent",
       );
     }

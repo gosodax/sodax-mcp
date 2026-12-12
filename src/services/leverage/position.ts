@@ -49,6 +49,14 @@ async function depositChains(address: string): Promise<ChainInfo[]> {
   return catalogChains(catalog, true).filter(chain => startsDeposits(chain) && encodeRecipient(chain.key, address));
 }
 
+/**
+ * The signer's hub wallets, one per chain a vault deposit starts from that takes its address: a deposit's result names
+ * the one it went through, and none of them is a wallet a payout can reach.
+ */
+export async function depositHubWallets(address: string): Promise<string[]> {
+  return Promise.all((await depositChains(address)).map(chain => hubWalletOf(chain.key, address)));
+}
+
 /** Each hub wallet's shares of each vault, `[i][j]` for `hubWallets[i]` and `vaults[j]`. */
 const shareBalances = (hubWallets: string[], vaults: readonly Vault[]) =>
   hubBalances(

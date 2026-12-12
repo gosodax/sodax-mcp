@@ -5,7 +5,7 @@
 
 import { logger } from "../logger.js";
 import { type ChainInfo } from "../sodaxApi.js";
-import { ActionError, NOUN, type Product } from "./errors.js";
+import { ActionError, NOUN, type Product, SOURCE_WORDS } from "./errors.js";
 import { ask, pickOr } from "./recovery.js";
 import { catalogChains, chainOptions, isSource, toChain } from "./resolver.js";
 import { pinnedSourceOf, sourceChainKeys } from "./sources/index.js";
@@ -45,6 +45,12 @@ export function sourceChainFor(catalog: TokenCatalog, chain: ChainInfo, sent = f
   return source;
 }
 
+/** The source a kept record was sent from, by the catalog it was prepared from (`sourceChainFor`, sent). */
+export function keptSourceOf(catalog: TokenCatalog, chainKey: string): Source {
+  const chain = toChain(chainKey);
+  return { ...sourceChainFor(catalog, chain, true), chain };
+}
+
 /**
  * Names the chains a swap can start from, so the agent needn't try each: a quote asks the user to pick
  * one, a swap already sent was sent from one of them. Without the live catalog, the SDK config's.
@@ -57,10 +63,10 @@ function unsupportedSource(
 ): ActionError {
   const names = sources.map(({ name }) => name).join(", ");
   const field = sent ? "chain" : "fromChain";
-  const plural = product === "bridge" ? "Bridges" : "Swaps";
-  return new ActionError("UNSUPPORTED_SOURCE", `${plural} from ${chain.name} aren't supported here.`, {
+  const { many, one } = SOURCE_WORDS[product];
+  return new ActionError("UNSUPPORTED_SOURCE", `${many} from ${chain.name} aren't supported here.`, {
     ...(names && {
-      explain: sent ? `A ${product} here was sent from one of ${names}.` : `A ${product} can start only from ${names}.`,
+      explain: sent ? `A ${one} here was sent from one of ${names}.` : `A ${one} can start only from ${names}.`,
     }),
     details: { field, ...(sources.length > 0 && { sourceChains: sources }) },
     // Before a send, another chain to start from; after one, the track tools take no chain to change.
@@ -102,23 +108,29 @@ function sameConfigAddress(a: string, b: string): boolean {
   return spelling(a) === spelling(b);
 }
 
-/** A failed read is `CHAIN_UNAVAILABLE`, carrying no RPC text. Its record is the read's own ("Chain read", sodax.ts). */
+/**
+ * A failed read is `CHAIN_UNAVAILABLE`, carrying no RPC text; a refusal the read itself made stands. Its record is the
+ * read's own ("Chain read", sodax.ts).
+ */
 export async function chainRead<T>(chain: ChainInfo, read: () => Promise<T>): Promise<T> {
   try {
     return await read();
-  } catch {
-    throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't read ${chain.name} right now.`);
+  } catch (error) {
+    if (error instanceof ActionError) throw error;
+    throw new ActionError("CHAIN_UNAVAILABLE", `Couldn't read ${chain.name} right now.`, {
+      details: { chainKey: chain.key },
+    });
   }
 }
 
 /**
  * A chain that commits only its relay data's hash (Solana) leaves that data in the record alone, which a restart in
- * memory or a new record layout loses: logged at prepare, a deposit sent from it can still be relayed by hand
+ * memory or a new record layout loses: logged at prepare, a transaction sent from it can still be relayed by hand
  * (`sodax_relay_submit_tx` takes it as `data`).
  */
 export function logRelayData(
   source: SourceChain,
-  fields: { "chain.key": string } & ({ "quote.id": string } | { "bridge.id": string }),
+  fields: { "chain.key": string } & ({ "quote.id": string } | { "bridge.id": string } | { "action.id": string }),
   relayData: { address: string; payload: string },
 ): void {
   if (!source.adapter.commitsHash) return;

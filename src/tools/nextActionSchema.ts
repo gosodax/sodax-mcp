@@ -9,8 +9,16 @@
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { z } from "zod";
 import { BRIDGE_WARNINGS } from "../services/bridge/prepare.js";
+import { MM_ACTIONS } from "../services/moneyMarket/types.js";
 import { INTENT_OPERATIONS } from "../services/shared/intent/records.js";
-import { ACTION_TOOL_NAMES, type ConfirmSummary, type NextAction, OUTCOMES, QUOTE_WARNINGS } from "./nextAction.js";
+import {
+  ACTION_TOOL_NAMES,
+  type ConfirmSummary,
+  MONEY_MARKET_WARNINGS,
+  type NextAction,
+  OUTCOMES,
+  QUOTE_WARNINGS,
+} from "./nextAction.js";
 
 /** Where the server serves the contract, and this schema. */
 export const NEXT_ACTION_URI = "sodax://next-action";
@@ -56,6 +64,44 @@ const summaryUnion = z.discriminatedUnion("kind", [
       partnerFee: fee.describe("In the token sent: 0 when the connection charges none."),
       approve: approve.optional(),
       warnings: z.array(z.enum([...BRIDGE_WARNINGS, "own_address_other_chain"])),
+    })
+    .passthrough(),
+  z
+    .object({
+      kind: z.literal("moneyMarket"),
+      action: z.enum(MM_ACTIONS),
+      actionId: z.string(),
+      expiresAt: z.string(),
+      send: amount.optional().describe("A supply or a repay: what leaves the wallet."),
+      receive: amount
+        .optional()
+        .describe("A withdraw or a borrow: what the recipient gets; nothing leaves the wallet."),
+      debt: amount
+        .optional()
+        .describe("A borrow: the debt taken on, the amount borrowed before any partner fee; chain is the position's."),
+      storageDeposit: amount
+        .optional()
+        .describe("A first step that registers the recipient's storage on NEAR: the NEAR it pays."),
+      recipient: z.string().optional(),
+      position: z
+        .object({ chain: z.string(), address: z.string() })
+        .passthrough()
+        .optional()
+        .describe(
+          "A supply or a repay for another position than the signer's own: only that address can withdraw it, signing on that chain.",
+        ),
+      healthFactor: z
+        .object({ before: z.number().nullable(), after: z.number().nullable() })
+        .passthrough()
+        .optional()
+        .describe("The position's health factor before and after: under 1 it can be liquidated; null with no debt."),
+      partnerFee: fee
+        .optional()
+        .describe(
+          "A borrow's, when the connection charges one: in the token paid out, taken from the amount borrowed.",
+        ),
+      approve: approve.optional(),
+      warnings: z.array(z.enum(MONEY_MARKET_WARNINGS)),
     })
     .passthrough(),
   z.object({ kind: z.literal("cancel"), chain: z.string(), txHash: z.string() }).passthrough(),

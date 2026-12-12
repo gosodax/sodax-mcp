@@ -5,7 +5,7 @@
 
 import { intentChainId } from "../../sodax.js";
 import { ActionError } from "../errors.js";
-import type { Records, StoredRecord } from "../recordStore.js";
+import type { StoredRecord } from "../recordStore.js";
 import { toChain } from "../resolver.js";
 import { pinnedSourceOf } from "../sources/index.js";
 import type { Source } from "../sources/types.js";
@@ -30,18 +30,6 @@ export interface IntentRecord extends StoredRecord {
   vault?: string;
 }
 
-/** The caller's record while it's kept; another key's is refused. */
-export async function intentRecord<T extends IntentRecord>(
-  records: Records<T>,
-  quoteId: string,
-): Promise<T | undefined> {
-  const record = await records.get(quoteId);
-  if (record === "key_mismatch") {
-    throw new ActionError("QUOTE_KEY_MISMATCH", "That quote was made with another SODAX API key.");
-  }
-  return record;
-}
-
 /** A record's source chain, from the SDK's config: its transaction may be on chain whatever the live catalog says now. */
 export function sourceOf(record: Pick<IntentRecord, "srcChainKey">): Source {
   const chain = toChain(record.srcChainKey);
@@ -58,7 +46,7 @@ export function sourceOf(record: Pick<IntentRecord, "srcChainKey">): Source {
 export function relayIdOf(record: Pick<IntentRecord, "srcChainKey">): string {
   const id = intentChainId(record.srcChainKey);
   if (id === undefined) {
-    throw new ActionError("INTERNAL", "A kept quote names a chain the relay doesn't know.", { retryable: false });
+    throw new ActionError("INTERNAL", "A kept record names a chain the relay doesn't know.", { retryable: false });
   }
   return id;
 }

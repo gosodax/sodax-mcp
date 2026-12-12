@@ -11,12 +11,12 @@ import { sourceTxHash } from "../chain.js";
 import { ActionError, NOUN, REJECTED } from "../errors.js";
 import { afterSend, once, stuck } from "../follow.js";
 import { ask, callAgain } from "../recovery.js";
-import { type SentTx, checkSent } from "../sentTx.js";
+import { type SentTx, checkSent, readsSent } from "../sentTx.js";
 import type { CancelStep, Source } from "../sources/types.js";
 import { RETRY_AFTER_SEC } from "../states.js";
 import { relaySpokeTx } from "./api.js";
 import type { IntentFlow } from "./flow.js";
-import { type IntentRecord, intentRecord, relayIdOf, sourceOf } from "./records.js";
+import { type IntentRecord, relayIdOf, sourceOf } from "./records.js";
 import { type NotCancellable, cancelWaited, followedUntil, whyNotCancellable } from "./state.js";
 import { intentOnHub, intentRow } from "./track.js";
 import type { SubmitTxStatus } from "./types.js";
@@ -108,7 +108,7 @@ async function takeCancel(
   let hash = record.cancelTxHash as string;
   let sent = await check(hash);
   const other = named !== undefined && named !== hash ? named : undefined;
-  if (other && source.adapter.family !== "EVM") {
+  if (other && !readsSent(source)) {
     // Nothing is read of a cancel there, so none shows the other wrong: until one is handed on, the last named stands.
     kept = await records.cancelReplaced(kept, hash, other);
     if (kept.cancelTxHash !== other) return kept;
@@ -166,7 +166,7 @@ export const cancelIntent = (flow: IntentFlow, input: CancelInput): Promise<Canc
 
 async function cancelOnce(flow: IntentFlow, input: CancelInput): Promise<CancelResult> {
   const { quoteId } = input;
-  const found = await intentRecord(flow.records, quoteId);
+  const found = await flow.records.own(quoteId);
   if (!found) {
     const cancelTxHash = input.cancelTxHash?.trim();
     return { txHash: input.txHash.trim(), quoteId, status: "not_found", ...(cancelTxHash && { cancelTxHash }) };

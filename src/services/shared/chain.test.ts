@@ -3,10 +3,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.js";
 import { initSodax } from "../sodax.js";
 import { fixtureCatalog } from "./__fixtures__/catalog.js";
-import { logRelayData, sourceChainFor } from "./chain.js";
-import type { ActionError } from "./errors.js";
+import { chainRead, logRelayData, sourceChainFor } from "./chain.js";
+import { ActionError } from "./errors.js";
 import { toChain } from "./resolver.js";
-import { EVM_SPOKE, HUB } from "./sources/evm.js";
+import { HUB } from "./sources/evm.js";
 import { pinnedSourceOf } from "./sources/index.js";
 import { SUI } from "./sources/sui.js";
 import { NON_EVM_SOURCE_TYPES } from "./sources/types.js";
@@ -91,6 +91,27 @@ describe("sourceChainFor", () => {
 });
 
 // The chain support tool says from this whether a swap can start on a chain.
+describe("a chain the money market can't start from", () => {
+  const catalog = { ...fixtureCatalog(), product: "moneyMarket" as const };
+  // Its track call alone asks: a prepare refuses in the action's own words (`mmSourceFor`).
+  const refused = () => {
+    try {
+      sourceChainFor(catalog, toChain("0x1.icon"), true);
+    } catch (error) {
+      return error as ActionError;
+    }
+    throw new Error("not refused");
+  };
+
+  it("is refused in the money market's words, and ends the calls: the action was sent", () => {
+    const error = refused();
+    expect(error.message).toBe("Money market actions from ICON aren't supported here.");
+    expect(error.explain).toMatch(/^A money market action here was sent from one of .*Arbitrum/);
+    expect(error.details).toMatchObject({ field: "chain" });
+    expect(error.recovery).toEqual({ kind: "end" });
+  });
+});
+
 describe("pinnedSourceOf", () => {
   // Each non-EVM family's adapter uses the SDK's one service for it: a second chain of a family would be built on
   // the first one's, so it isn't a source until its adapter learns to pick (and this test says so).
@@ -117,6 +138,17 @@ describe("pinnedSourceOf", () => {
     ["atlantis", false],
   ])("%s → %s", (key, startsSwap) => {
     expect(pinnedSourceOf(key) !== undefined).toBe(startsSwap);
+  });
+});
+
+describe("a chain read", () => {
+  it("keeps a refusal the read made, and turns a bare failure into the chain's, naming it", async () => {
+    const own = new ActionError("UNKNOWN_TOKEN", "no");
+    await expect(chainRead(ARBITRUM, async () => Promise.reject(own))).rejects.toBe(own);
+    const bare = Object.assign(new Error("https://rpc.example/key"), { code: "UNKNOWN_TOKEN" });
+    const failed = await chainRead(ARBITRUM, async () => Promise.reject(bare)).catch((error: unknown) => error);
+    expect(failed).toMatchObject({ code: "CHAIN_UNAVAILABLE", details: { chainKey: ARBITRUM.key } });
+    expect(JSON.stringify(failed)).not.toContain("rpc.example");
   });
 });
 

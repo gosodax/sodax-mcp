@@ -25,7 +25,7 @@ function resolve(req: Request, swapToolsEnabled = true, keyChecker?: KeyChecker)
     connection: resolveConnection(
       req,
       res as unknown as Response,
-      { swap: swapToolsEnabled, bridge: false, leverage: false },
+      { swap: swapToolsEnabled, bridge: false, leverage: false, moneyMarket: false },
       keyChecker,
     ),
     res,
@@ -44,8 +44,8 @@ afterEach(() => {
 
 describe("resolveConnection", () => {
   it.each([
-    [{ profile: "swap" }, { builder: false, swap: true, bridge: false, leverage: false }],
-    [{}, { builder: true, swap: true, bridge: false, leverage: false }],
+    [{ profile: "swap" }, { builder: false, swap: true, bridge: false, leverage: false, moneyMarket: false }],
+    [{}, { builder: true, swap: true, bridge: false, leverage: false, moneyMarket: false }],
   ])("forwards a SODAX key and serves its profile (%j)", (query, toolsets) => {
     const { connection, res } = resolve(fakeReq(query, { "x-api-key": KEY }));
     expect(connection).toEqual({ context: { apiKey: KEY }, toolsets });
@@ -140,7 +140,7 @@ describe("resolveConnection", () => {
       const { connection, res } = resolve(fakeReq({}, { "x-api-key": KEY }), false);
       expect(connection).toEqual({
         context: { apiKey: KEY },
-        toolsets: { builder: true, swap: false, bridge: false, leverage: false },
+        toolsets: { builder: true, swap: false, bridge: false, leverage: false, moneyMarket: false },
       });
       expect(res.status).not.toHaveBeenCalled();
     });
@@ -223,7 +223,7 @@ describe("with a key check", () => {
         connection: resolveConnection(
           req,
           res as unknown as Response,
-          { swap: true, bridge: true, leverage: false },
+          { swap: true, bridge: true, leverage: false, moneyMarket: false },
           keyChecker,
         ),
         res,
@@ -240,14 +240,26 @@ describe("with a key check", () => {
 
     it("gives such a key on the default profile the tools it passes for, and says why the bridge ones are missing", () => {
       const { connection } = connect({}, checker("enforce"));
-      expect(connection?.toolsets).toMatchObject({ builder: true, swap: true, bridge: false, leverage: false });
+      expect(connection?.toolsets).toMatchObject({
+        builder: true,
+        swap: true,
+        bridge: false,
+        leverage: false,
+        moneyMarket: false,
+      });
       expect(connection?.toolsets.keyHint).toContain(BRIDGE_ONLY);
     });
 
     it("serves the bridge tools to a key with the bridge scopes", () => {
       const scopes = ["swaps:read", "swaps:write", "bridge:read", "bridge:write"];
       const { connection, res } = connect({ profile: "bridge" }, checker("enforce", { scopes }));
-      expect(connection?.toolsets).toEqual({ builder: false, swap: false, bridge: true, leverage: false });
+      expect(connection?.toolsets).toEqual({
+        builder: false,
+        swap: false,
+        bridge: true,
+        leverage: false,
+        moneyMarket: false,
+      });
       expect(res.locals.keyCheck).toEqual(OK);
     });
 
@@ -258,10 +270,10 @@ describe("with a key check", () => {
       const connection = resolveConnection(
         req,
         res as unknown as Response,
-        { swap: false, bridge: true, leverage: false },
+        { swap: false, bridge: true, leverage: false, moneyMarket: false },
         keyChecker,
       );
-      expect(connection?.toolsets).toMatchObject({ swap: false, bridge: true, leverage: false });
+      expect(connection?.toolsets).toMatchObject({ swap: false, bridge: true, leverage: false, moneyMarket: false });
       expect(res.locals.keyCheck).toEqual(OK);
     });
 
@@ -279,7 +291,7 @@ describe("with a key check", () => {
       const { connection, res } = resolve(fakeReq({ profile: "swap" }, { "x-api-key": KEY }), true, checker("enforce"));
       expect(connection).toEqual({
         context: { apiKey: KEY, keyCheck: OK },
-        toolsets: { builder: false, swap: true, bridge: false, leverage: false },
+        toolsets: { builder: false, swap: true, bridge: false, leverage: false, moneyMarket: false },
       });
       expect(res.locals.keyCheck).toEqual(OK);
     });
@@ -337,7 +349,13 @@ describe("with a key check", () => {
     ])("only records a %s key in monitor", (outcome, entry, held) => {
       const keyChecker = checker("monitor", entry, held);
       const { connection, res } = resolve(fakeReq({ profile: "swap" }, { "x-api-key": KEY }), true, keyChecker);
-      expect(connection?.toolsets).toEqual({ builder: false, swap: true, bridge: false, leverage: false });
+      expect(connection?.toolsets).toEqual({
+        builder: false,
+        swap: true,
+        bridge: false,
+        leverage: false,
+        moneyMarket: false,
+      });
       expect(connection?.context.keyCheck?.outcome).toBe(outcome);
       expect(res.status).not.toHaveBeenCalled();
     });

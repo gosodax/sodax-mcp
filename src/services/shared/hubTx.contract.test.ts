@@ -5,9 +5,9 @@
 
 import { IntentsAbi } from "@sodax/sdk";
 import { solverConfig, spokeChainConfig } from "@sodax/types";
-import { http, type Hex, createPublicClient } from "viem";
+import { http, type Hex, createPublicClient, encodeFunctionData, erc20Abi } from "viem";
 import { describe, expect, it } from "vitest";
-import { initSodax } from "../sodax.js";
+import { initSodax, simulateHubTxs } from "../sodax.js";
 import { createdIntentIn, hookFailedIn } from "./hubTx.js";
 
 await initSodax();
@@ -37,5 +37,22 @@ describe("hub transactions on Sonic", () => {
     expect(await createdIntentIn(log.transactionHash, log.args.intentHash)).toBe(true);
     expect(await createdIntentIn(log.transactionHash, `0x${"ab".repeat(32)}`)).toBe(false);
     expect(await hookFailedIn(log.transactionHash)).toBe(false);
+  });
+});
+
+// A Sonic supply or repay whose approve isn't mined yet is simulated with it, in one eth_simulateV1: the route's pull
+// must see the approve before it.
+describe("simulating transactions in order on Sonic", () => {
+  // 0x…dEaD holds USDC on Sonic (216 USDC on 2026-12-12): its own pull of 1 base unit needs its own allowance.
+  const DEAD = "0x000000000000000000000000000000000000dEaD";
+  const usdc = spokeChainConfig.sonic.supportedTokens.USDC.address;
+  const call = (data: Hex) => ({ to: usdc, value: 0n, data });
+  const approve = (amount: bigint) =>
+    call(encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [DEAD, amount] }));
+  const pull = call(encodeFunctionData({ abi: erc20Abi, functionName: "transferFrom", args: [DEAD, DEAD, 1n] }));
+
+  it("runs a pull on the allowance an earlier call in the list set, and refuses it without one", async () => {
+    expect(await simulateHubTxs(DEAD, [approve(1n), pull])).toBe(true);
+    expect(await simulateHubTxs(DEAD, [approve(0n), pull])).toBe(false);
   });
 });

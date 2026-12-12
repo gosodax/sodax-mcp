@@ -4,7 +4,7 @@
  * cancel only while it is still the one kept.
  */
 
-import { type RedisClient, RedisStore, connectRedisStore } from "../redisStore.js";
+import { RedisStore, connectRedisStore } from "../redisStore.js";
 import { FACT_NAMES, type FactFields, type RecordBackend, type RecordFacts } from "./recordStore.js";
 
 // A hash outlives its record by this much, so a Redis clock behind this server's never drops one early; `get` weighs

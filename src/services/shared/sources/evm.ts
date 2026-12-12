@@ -34,6 +34,7 @@ import type {
   Source,
   SourceAdapter,
   Step,
+  StepKind,
   StepTx,
   SwapToBuild,
 } from "./types.js";
@@ -84,19 +85,13 @@ async function prepareEvmSwap(
   });
   const mismatch = findEvmTxMismatch(request, source.swapContract, expected, tx, approvals);
   if (mismatch) throw swapMismatch(request, mismatch, tx);
-  const chainId = chainIdOf(source);
   // Each approve's calldata was just matched byte for byte to `approve(swapContract, amount)`: what the wallet signs.
-  const approveSteps = approvals.map(
-    ({ kind, tx: approveTx, amount }): EvmStep => ({
-      kind,
-      chainId,
-      tx: toStepTx(approveTx, chainId),
-      approves: { token: approveTx.to, symbol, spender: source.swapContract, amount: formatUnits(amount, decimals) },
-    }),
-  );
-  const step: Step = { kind, chainId, tx: toStepTx(tx, chainId) };
-  if (approveSteps.length === 0) return { steps: [step] };
-  return { steps: [...approveSteps, step], batch: approveBatch(chainId, request.srcAddress, kind) };
+  return withApproves(source, approvals, {
+    kind,
+    tx,
+    from: request.srcAddress,
+    token: { symbol, decimals, spender: source.swapContract },
+  });
 }
 
 /** An approve tx and the amount it must set. */
@@ -105,6 +100,19 @@ export interface ApproveTx {
   tx: EvmTx;
   amount: bigint;
 }
+
+/** The approves as steps, each saying what it lets `spender` take of the token. */
+export const approveSteps = (
+  approvals: ApproveTx[],
+  chainId: number,
+  { symbol, decimals, spender }: { symbol: string; decimals: number; spender: string },
+): EvmStep[] =>
+  approvals.map(({ kind, tx, amount }) => ({
+    kind,
+    chainId,
+    tx: toStepTx(tx, chainId),
+    approves: { token: tx.to, symbol, spender, amount: formatUnits(amount, decimals) },
+  }));
 
 /** An approval's txs in the order they're sent: any reset, to zero, then the approve of the input amount. */
 export function approveTxs(approval: Approval, inputAmount: bigint): ApproveTx[] {
@@ -124,6 +132,13 @@ export function approvesExactly(
     same(tx.data, approveCalldata(approval.token, approval.spender, amount))
   );
 }
+
+/**
+ * Who an EVM deposit's approve names, as the SDK's `resolveEvmApprovalSpender`: from a spoke the contract the deposit
+ * calls, from Sonic the user's hub wallet, which pulls the token itself.
+ */
+export const approveSpender = (source: Source, depositTo: string, hubWallet: string): string =>
+  source.kind === "hub" ? hubWallet : depositTo;
 
 export const chainIdOf = (source: Source) => {
   if (source.chainId === undefined) throw new Error("an EVM source without its chain id");
@@ -187,10 +202,36 @@ export function toStepTx(tx: EvmTx, chainId: number): StepTx {
 }
 
 /**
+ * An EVM action's steps: its approves (`approveSteps`), then `tx`, and with any approve the batch that sends them
+ * together, where the product takes one (`batchable`).
+ */
+export function withApproves(
+  source: Source,
+  approvals: ApproveTx[],
+  {
+    kind,
+    tx,
+    from,
+    token,
+    batchable = true,
+  }: {
+    kind: Exclude<StepKind, MessageKind>;
+    tx: EvmTx;
+    from: string;
+    token: { symbol: string; decimals: number; spender: string };
+    batchable?: boolean;
+  },
+): { steps: EvmStep[]; batch?: Batch } {
+  const chainId = chainIdOf(source);
+  const steps = [...approveSteps(approvals, chainId, token), { kind, chainId, tx: toStepTx(tx, chainId) }];
+  return approvals.length > 0 && batchable ? { steps, batch: approveBatch(chainId, from, kind) } : { steps };
+}
+
+/**
  * The approve and the step it's for as one atomic EIP-5792 batch, for a wallet that batches. A reset stays out: it must
  * land first.
  */
-export function approveBatch(chainId: number, from: string, step: "swap" | "deposit" | "bridge"): Batch {
+export function approveBatch(chainId: number, from: string, step: Exclude<StepKind, MessageKind>): Batch {
   return {
     replaces: ["approve", step],
     method: "wallet_sendCalls",

@@ -7,18 +7,29 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { BRIDGE_HELP, LEVERAGE_HELP, SWAP_HELP } from "./constants.js";
+import { BRIDGE_HELP, LEVERAGE_HELP, MONEY_MARKET_HELP, SWAP_HELP } from "./constants.js";
 import { withAnalytics } from "./services/analytics.js";
 import { bridgeRecords } from "./services/bridge/records.js";
 import { leverageRecords } from "./services/leverage/flow.js";
+import { HEALTH_FACTOR_WARN } from "./services/moneyMarket/guards.js";
+import { mmRecords } from "./services/moneyMarket/records.js";
+import { MM_NON_EVM_CHAINS } from "./services/moneyMarket/sources.js";
 import type { ToolSelection, Toolsets } from "./services/profiles.js";
 import type { Records, StoredRecord } from "./services/shared/recordStore.js";
 import { swapRecords } from "./services/swap/flow.js";
-import { KEYED_TOOLSETS, type KeyedToolset, TOOLSET_NAMES, type ToolsetName } from "./services/toolsets.js";
+import {
+  KEYED_TOOLSETS,
+  type KeyedToolset,
+  TOKEN_PURPOSE,
+  TOOLSET_NAMES,
+  type TokenPurpose,
+  type ToolsetName,
+  toolsetLabel,
+} from "./services/toolsets.js";
 import { registerBridgeTools } from "./tools/bridge.js";
-import type { TokenPurpose } from "./tools/decisions/common.js";
 import { registerDocsProxyTools } from "./tools/docsProxy.js";
 import { registerLeverageTools } from "./tools/leverage.js";
+import { registerMoneyMarketTools } from "./tools/moneyMarket.js";
 import { NEXT_ACTION_JSON_SCHEMA, NEXT_ACTION_SCHEMA_URI, NEXT_ACTION_URI } from "./tools/nextActionSchema.js";
 import { registerSodaxApiTools } from "./tools/sodaxApi.js";
 import { registerSolverRelayTools } from "./tools/solverRelay.js";
@@ -126,15 +137,42 @@ const LEVERAGE_INSTRUCTIONS = [
   LEVERAGE_HELP,
 ].join(" ");
 
+const MONEY_MARKET_INSTRUCTIONS = [
+  "The SODAX money market lends and borrows on the SODAX hub, from the user's own wallet on an EVM chain (Sonic,",
+  `the hub itself, included), ${MM_NON_EVM_CHAINS}.`,
+  "`sodax_mm_markets` lists the reserves with each one's supply and borrow rate, its limits, and per chain how much",
+  "can be supplied from it and paid out to it now. `sodax_mm_position` reads what an address supplied and borrowed,",
+  "with its health factor and the most it can still withdraw and borrow per reserve. A position belongs to a chain",
+  "and an address, those it was supplied from unless a supply named others (toChain, toAddress): the same address has a",
+  "separate one per chain. Without a chain `sodax_mm_position` finds the address's positions on every chain. A",
+  "withdraw or a borrow is signed on the position's chain, from its address; a repay can come from any chain one starts",
+  "from, naming the position. Once the user is ready to sign, call `sodax_mm_supply_prepare`, `sodax_mm_withdraw_prepare`,",
+  "`sodax_mm_borrow_prepare` or `sodax_mm_repay_prepare`: each returns the steps to sign and an actionId. A supply or",
+  "a repay is a deposit, after an approve if an EVM chain needs one. A withdraw or a borrow is a message that moves no",
+  "token from the wallet, and pays out to that chain or to another (toChain), which needs toAddress unless both are",
+  "EVM chains. Only an EVM chain's rate limit on payouts can be read: to any other chain the result says it wasn't",
+  "checked. Under a health factor of 1 a position can be liquidated: a withdraw or a borrow that would leave it",
+  `there is refused with the most that passes, and one that leaves it under ${HEALTH_FACTOR_WARN} says so in its result, for the user to`,
+  "agree to before signing.",
+  "Look a token up with `sodax_resolve_token` and read a balance with `sodax_get_balance`, each with for:",
+  "moneyMarket; never guess a token or an address.",
+  "After the user's wallet sends the last step, call `sodax_mm_submit_and_track` with the actionId and that",
+  "transaction's hash: it submits it, so call it at least once. Never send the same action again, except as its result",
+  "says once its own transaction failed on chain (that moved nothing): nothing here is cancelled or comes back by itself",
+  "once sent. Every money market tool result, errors included, carries nextAction:",
+  `follow it until the result is terminal, or read its nextStep; the \`${NEXT_ACTION_URI}\` resource says how to run it.`,
+  MONEY_MARKET_HELP,
+].join(" ");
+
 // A connection that takes no fee never learns it could: the fee is set where the connection is, not in a tool. Said
 // once and away from a signature, so the agent doesn't sell it to someone in the middle of their own swap.
 const PARTNER_FEE_HINT = [
-  "This connection takes no partner fee. Whoever set it up can take one on every swap, bridge and vault deposit prepared through",
-  "it: 1 to 100 basis points of the amount sent, paid to their own EVM address, by adding `partnerAddress` and",
+  "This connection takes no partner fee. Whoever set it up can take one on every swap, bridge, vault deposit and money market borrow prepared through",
+  "it: 1 to 100 basis points of the amount (a borrow's is taken from what it pays out), paid to their own EVM address, by adding `partnerAddress` and",
   "`partnerFeeBps` to this server's URL (or the `x-sodax-partner-address` and `x-sodax-partner-fee-bps` headers; over",
   "stdio, `SODAX_PARTNER_FEE_ADDRESS` and `SODAX_PARTNER_FEE_BPS`) and connecting again. Tell the user so once, the",
-  "first time they ask about a swap or a bridge, then go on with what they asked. Don't raise it again, and never",
-  "while a swap or a bridge waits to be signed or tracked. It is never a tool input: never pass an address or a rate",
+  "first time they ask about one of these, then go on with what they asked. Don't raise it again, and never while",
+  "one waits to be signed or tracked. It is never a tool input: never pass an address or a rate",
   "to a tool, invent one, or copy one from an example.",
 ].join(" ");
 
@@ -156,6 +194,12 @@ export const STORES: Record<KeyedToolset, ToolsetStore> = {
   swap: { records: swapRecords, keys: "swaps:v2", health: "swapQuotes", log: "swap_quotes" },
   bridge: { records: bridgeRecords, keys: "bridges:v2", health: "bridges", log: "bridges" },
   leverage: { records: leverageRecords, keys: "leverage:v1", health: "leverageQuotes", log: "leverage_quotes" },
+  moneyMarket: {
+    records: mmRecords,
+    keys: "moneyMarket:v1",
+    health: "moneyMarketActions",
+    log: "money_market_actions",
+  },
 };
 
 /**
@@ -187,6 +231,12 @@ const COMPOSITION: Record<ToolsetName, { registrars: Registrar[]; instructions: 
     withBuilder:
       "For a user's vault deposit or withdraw use the `sodax_leverage_*` tools, not `sodax_relay_submit_tx` or `sodax_get_transaction`.",
   },
+  moneyMarket: {
+    registrars: [registerMoneyMarketTools],
+    instructions: MONEY_MARKET_INSTRUCTIONS,
+    withBuilder:
+      "For a user's money market position use `sodax_mm_position`, not `sodax_get_user_position` (which takes a hub wallet); for their supply, borrow, repay or withdraw use the `sodax_mm_*` tools, not `sodax_relay_submit_tx`.",
+  },
 };
 
 /** The toolsets that are on, in table order. */
@@ -200,9 +250,10 @@ const anyKeyed = (toolsets: Toolsets): boolean => KEYED_TOOLSETS.some(toolset =>
  */
 function registrarsFor(toolsets: Toolsets): Registrar[] {
   const keyed = KEYED_TOOLSETS.filter(toolset => toolsets[toolset]);
-  // The leverage tools take the swap's tokens. The swap's come first wherever a toolset takes them, as the token tools
-  // default to them; the module they're counted and worded under is the first toolset taking that purpose.
-  const purposeOf = (toolset: KeyedToolset): TokenPurpose => (toolset === "bridge" ? "bridge" : "swap");
+  // The leverage tools take the swap's tokens; the bridge and the money market each have their own list
+  // (`TOKEN_PURPOSE`). The swap's come first wherever a toolset takes them, as the token tools default to them; the
+  // module they're counted and worded under is the first toolset taking that purpose.
+  const purposeOf = (toolset: KeyedToolset): TokenPurpose => TOKEN_PURPOSE[toolset];
   const purposes = [...new Set(keyed.map(purposeOf))].sort((a, b) => Number(b === "swap") - Number(a === "swap"));
   const module = keyed.find(toolset => purposeOf(toolset) === purposes[0]);
   return enabled(toolsets).flatMap(toolset => [
@@ -267,7 +318,7 @@ export async function createServer(
 }
 
 function registerNextActionContract(server: McpServer, toolsets: Toolsets): void {
-  const keyed = KEYED_TOOLSETS.filter(toolset => toolsets[toolset]);
+  const keyed = KEYED_TOOLSETS.filter(toolset => toolsets[toolset]).map(toolsetLabel);
   const served = keyed.length > 1 ? `${keyed.slice(0, -1).join(", ")} and ${keyed.at(-1)}` : keyed[0];
   server.registerResource(
     "next-action-schema",

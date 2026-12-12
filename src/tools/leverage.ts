@@ -1,5 +1,5 @@
 /**
- * Leverage tools: the `leverage` profile, off unless `SODAX_LEVERAGE_TOOLS_ENABLED` is set, and only for a connection
+ * Leverage tools: the `leverage` profile, on unless `SODAX_LEVERAGE_TOOLS_ENABLED` is false, and only for a connection
  * with an API key. A vault deposit or withdraw is a swap to or from the vault's shares: tracked and cancelled with the
  * swap's lifecycle (`shared/intent/`), on the leverage flow. The token lookup and balance tools serve it too.
  */
@@ -18,7 +18,7 @@ import { INTENT_OPERATIONS } from "../services/shared/intent/records.js";
 import { ask } from "../services/shared/recovery.js";
 import { amountText } from "../services/shared/units.js";
 import { TRACK_WAIT_SEC } from "../services/trackWait.js";
-import { registerActionTool } from "./actionTool.js";
+import { HINTS, registerActionTool } from "./actionTool.js";
 import { withFeeTip } from "./decisions/common.js";
 import {
   cancelDecision,
@@ -27,13 +27,13 @@ import {
   trackDecision,
   vaultsDecision,
 } from "./decisions/leverage.js";
-import { PRODUCT_TOOLS } from "./decisions/products.js";
 import {
+  BATCH_TX_HASH,
   addressArg,
   amountArg,
   chainArg,
   deadlineArg,
-  quoteIdArg,
+  idArg,
   slippageArg,
   textArg,
   tokenArg,
@@ -41,9 +41,6 @@ import {
 } from "./swap.js";
 
 const LEVERAGE_MODULE = { module: "leverage" } as const;
-const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
-const FOLLOW = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true };
-const PREPARE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 
 const vaultArg = () =>
   textArg(64, 1).describe(
@@ -65,9 +62,9 @@ const withdrawFromArg = () =>
 // What track and cancel take to find a deposit or a withdraw: its transaction and its quote.
 const followArgs = {
   txHash: txHashArg().describe(
-    "Hash of the deposit's or withdraw's transaction on the chain it was signed on, as the wallet shows it (EVM: 0x and 64 hex characters), not the approve's.",
+    `Hash of the deposit's or withdraw's transaction on the chain it was signed on, as the wallet shows it (EVM: 0x and 64 hex characters), not the approve's. ${BATCH_TX_HASH}`,
   ),
-  quoteId: quoteIdArg(PRODUCT_TOOLS.leverage.track).describe(
+  quoteId: idArg("leverage").describe(
     "The quoteId from sodax_leverage_deposit_prepare or sodax_leverage_withdraw_prepare: it is followed with what that call kept.",
   ),
 };
@@ -108,7 +105,7 @@ export function registerLeverageTools(server: McpServer): void {
     "sodax_leverage_vaults",
     "List the SODAX leverage-yield vaults: each one's asset, net yield a year (what it earns less what it pays to borrow, which can be negative) and its parts, its leverage, and what it holds in all, in its asset and USD. A deposit swaps a token into a vault's shares; a withdraw swaps them back out to a token on any chain.",
     {},
-    READ,
+    HINTS.read,
     async () => {
       // One vault's failed read leaves the others listed, and is named; none read is the failure itself.
       const reads = await Promise.allSettled(VAULTS.map(vaultFacts));
@@ -131,7 +128,7 @@ export function registerLeverageTools(server: McpServer): void {
         .optional()
         .describe("The chain it deposited from. Omit to read every chain that address could have deposited from."),
     },
-    READ,
+    HINTS.read,
     async args => {
       const result = await positions(args.address, args.chain);
       return { status: "ok", ...result, ...positionDecision(result) };
@@ -160,7 +157,7 @@ export function registerLeverageTools(server: McpServer): void {
       fromAddress: addressArg().describe('The wallet that deposited: a withdraw of "max" reads what it holds.'),
       toAddress: addressArg().describe("A withdraw's recipient, if already known."),
     },
-    READ,
+    HINTS.read,
     async args => {
       const { partnerFee } = getRequestContext();
       const amount = amountText(args.amount);
@@ -203,7 +200,7 @@ export function registerLeverageTools(server: McpServer): void {
       slippageBps: slippageArg("it"),
       deadlineMinutes: deadlineArg("Minutes the user has to send it before the quote expires (expiresAt)."),
     },
-    PREPARE,
+    HINTS.prepare,
     async args => {
       const { partnerFee } = getRequestContext();
       const quote = await quoteDeposit({ ...args, amount: amountText(args.amount), mode: "prepare" }, partnerFee);
@@ -224,12 +221,12 @@ export function registerLeverageTools(server: McpServer): void {
       toChain: chainArg().describe("Destination chain name, ticker, key or EVM chain id."),
       toToken: tokenArg().describe('Token the user receives: symbol, contract address, or "native".'),
       toAddress: addressArg().describe(
-        "Recipient on the destination chain. Needed unless both chains are EVM; then it defaults to fromAddress.",
+        "Recipient on the destination chain: a wallet, never the SODAX account (hub wallet) a deposit's result names. Needed unless both chains are EVM; then it defaults to fromAddress.",
       ),
       slippageBps: slippageArg("it"),
       deadlineMinutes: deadlineArg("Minutes the user has to send it before the quote expires (expiresAt)."),
     },
-    PREPARE,
+    HINTS.prepare,
     async args => {
       const quote = await quoteWithdraw({ ...args, amount: amountText(args.amount), unit: "shares", mode: "prepare" });
       return { ...quote, ...quoteDecision(quote) };
@@ -242,7 +239,7 @@ export function registerLeverageTools(server: McpServer): void {
     "sodax_leverage_submit_and_track",
     `Submit and track a vault deposit or withdraw once the user's wallet has sent its transaction. Call it right after sending, since its first call is what hands it to the SODAX swap service; then follow each result's nextAction until terminal is true (a call to make again waits up to ${TRACK_WAIT_SEC} seconds for it to move on). A repeat does no harm. This server never signs or moves funds.`,
     followArgs,
-    FOLLOW,
+    HINTS.follow,
     async args => {
       const result = await trackLeverage(args);
       return { ...result, ...trackDecision(result) };
@@ -260,7 +257,7 @@ export function registerLeverageTools(server: McpServer): void {
         .optional()
         .describe("Hash of the cancel transaction as the wallet shows it, once the user's wallet has sent it."),
     },
-    FOLLOW,
+    HINTS.follow,
     async args => {
       const result = await cancelIntent(LEVERAGE, args);
       return { ...result, ...cancelDecision(result) };

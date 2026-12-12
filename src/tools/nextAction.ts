@@ -8,6 +8,7 @@
  */
 
 import type { BridgeWarning, PartnerFeeAmount } from "../services/bridge/prepare.js";
+import type { HealthFactors, MmAction } from "../services/moneyMarket/types.js";
 import type { IntentOperation } from "../services/shared/intent/records.js";
 
 export const ACTION_TOOL_NAMES = [
@@ -28,14 +29,22 @@ export const ACTION_TOOL_NAMES = [
   "sodax_leverage_withdraw_prepare",
   "sodax_leverage_submit_and_track",
   "sodax_leverage_cancel",
+  "sodax_mm_markets",
+  "sodax_mm_position",
+  "sodax_mm_supply_prepare",
+  "sodax_mm_withdraw_prepare",
+  "sodax_mm_borrow_prepare",
+  "sodax_mm_repay_prepare",
+  "sodax_mm_submit_and_track",
 ] as const;
 export type ActionToolName = (typeof ACTION_TOOL_NAMES)[number];
 
 /**
  * Where a sent swap's funds ended up, once nothing more can change it. `sent`: the relay sent a bridge on to a chain
- * this server can't follow to its end, whose explorer shows the arrival.
+ * this server can't follow to its end, whose explorer shows the arrival. `failed`: a money market borrow or withdraw
+ * the pool didn't carry out, which moved nothing.
  */
-export const OUTCOMES = ["succeeded", "sent", "cancelled", "refunding", "held", "unknown"] as const;
+export const OUTCOMES = ["succeeded", "sent", "cancelled", "refunding", "failed", "held", "unknown"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
 /** What a swap's confirm summary warns of. */
@@ -45,6 +54,12 @@ export const QUOTE_WARNINGS = [
   "rate_unchecked",
   "own_address_other_chain",
 ] as const;
+
+/**
+ * What a money market action's confirm summary warns of. `max_as_read`: the amount is the debt or the supply read at
+ * prepare, which interest moves on.
+ */
+export const MONEY_MARKET_WARNINGS = ["low_health_factor", "own_address_other_chain", "max_as_read"] as const;
 
 interface Amount {
   amount: string;
@@ -83,6 +98,29 @@ export type ConfirmSummary =
       partnerFee: PartnerFeeAmount;
       approve?: { spender: string; amount: string; symbol: string };
       warnings: (BridgeWarning | "own_address_other_chain")[];
+    }
+  | {
+      kind: "moneyMarket";
+      action: MmAction;
+      actionId: string;
+      expiresAt: string;
+      /** A supply or a repay: what leaves the wallet. */
+      send?: Amount;
+      /** A withdraw or a borrow: what the recipient gets. Nothing leaves the wallet. */
+      receive?: Amount;
+      /** A borrow: the debt taken on, the amount borrowed before any partner fee; `chain` is the position's. */
+      debt?: Amount;
+      /** A first step that registers the recipient's storage on NEAR: the deposit it pays. */
+      storageDeposit?: Amount;
+      recipient?: string;
+      /** A supply or a repay for another position than the signer's own: whose, and on which chain. */
+      position?: { chain: string; address: string };
+      /** The position's health factor around the action: `null` where it has no debt. */
+      healthFactor?: HealthFactors;
+      /** A borrow's, taken from what is paid out. */
+      partnerFee?: PartnerFeeAmount;
+      approve?: { spender: string; amount: string; symbol: string };
+      warnings: (typeof MONEY_MARKET_WARNINGS)[number][];
     }
   | { kind: "cancel"; chain: string; txHash: string }
   | { kind: "amount"; amount: string; symbol: string };

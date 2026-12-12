@@ -18,7 +18,7 @@ import { errorName, logger } from "./logger.js";
 import { callerKeyTag, getRequestContext, runWithRequestContext } from "./requestContext.js";
 import { SERVER_SIDE_CODES, type ToolFailure, classifyFailure, failureOf } from "./toolFailure.js";
 import { getToolModule, toolGroup } from "./toolRegistry.js";
-import { KEYED_TOOLSETS, type KeyedToolset } from "./toolsets.js";
+import { KEYED_TOOLSETS, type KeyedToolset, TOOLSETS } from "./toolsets.js";
 
 // ── Configuration ────────────────────────────────────────────────────
 const POSTHOG_API_KEY = process.env.POSTHOG_API_KEY || "";
@@ -101,11 +101,18 @@ interface SwapOutput {
   status?: unknown;
   quoteId?: unknown;
   bridgeId?: unknown;
+  actionId?: unknown;
   usdValue?: unknown;
   chain?: { key?: unknown };
   /** A side, with its chain; or, in a bridge pairs result, the chain itself. */
   from?: { chain?: { key?: unknown }; key?: unknown };
   to?: { chain?: { key?: unknown }; key?: unknown };
+  /** A money market withdraw's or borrow's payout, with its chain. */
+  receive?: { chain?: { key?: unknown } };
+  /** A tracked money market withdraw's or borrow's payout chain. */
+  toChain?: { key?: unknown };
+  /** A money market supply's or repay's position, when not the sender's own. */
+  position?: { chain?: { key?: unknown } };
   error?: { code?: unknown };
 }
 
@@ -122,13 +129,17 @@ function resultOutcome(toolName: string, result: unknown): Outcome {
     success: isError !== true,
     error_code: matching(out.error?.code ?? failureOf(result)?.code, ERROR_CODE_PATTERN),
     // A field the result lacks is left out: a bridge has no quote id, and moving one asset 1:1, no USD value.
-    ...(isActionGroup(resolveToolGroup(toolName)) &&
+    ...(actionToolset(resolveToolGroup(toolName)) &&
       definedOnly({
         status: matching(out.status, STATUS),
         quote_id: matching(out.quoteId, UUID),
         bridge_id: matching(out.bridgeId, UUID),
+        action_id: matching(out.actionId, UUID),
         src_chain: matching(out.from?.chain?.key ?? out.from?.key ?? out.chain?.key, CHAIN_KEY_PATTERN),
-        dst_chain: matching(out.to?.chain?.key ?? out.to?.key, CHAIN_KEY_PATTERN),
+        dst_chain: matching(
+          out.to?.chain?.key ?? out.to?.key ?? out.receive?.chain?.key ?? out.toChain?.key ?? out.position?.chain?.key,
+          CHAIN_KEY_PATTERN,
+        ),
         usd_bucket: usdBucket(out.usdValue),
       })),
   };
@@ -137,9 +148,9 @@ function resultOutcome(toolName: string, result: unknown): Outcome {
 const definedOnly = (fields: Record<string, string | undefined>) =>
   Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
 
-/** The groups whose results carry an action's status, ids and chains. */
-const isActionGroup = (group: string | undefined): group is KeyedToolset =>
-  (KEYED_TOOLSETS as readonly string[]).includes(group ?? "");
+/** The keyed toolset whose tools a group holds: their results carry an action's status, ids and chains. */
+const actionToolset = (group: string | undefined): KeyedToolset | undefined =>
+  KEYED_TOOLSETS.find(toolset => TOOLSETS[toolset].module === group);
 
 function usdBucket(value: unknown): string | undefined {
   if (value === undefined) return undefined;
@@ -169,7 +180,7 @@ function logToolCall(
   const bug = failure !== undefined && "thrown" in failure;
   const code = str(outcome.error_code);
   const level = bug ? "error" : code && SERVER_SIDE_CODES.has(code) ? "warn" : "info";
-  const group = resolveToolGroup(toolName);
+  const toolset = actionToolset(resolveToolGroup(toolName));
   logger[level](
     {
       err: bug ? whereThrown(failure.thrown) : undefined,
@@ -181,10 +192,11 @@ function logToolCall(
       "caller.key_hash": callerKeyTag(),
       "caller.key_check": getRequestContext().keyCheck?.outcome,
       "caller.org_id": getRequestContext().keyCheck?.orgId,
-      ...(isActionGroup(group) && {
-        [`${group}.status`]: str(out.status),
+      ...(toolset && {
+        [`${toolset}.status`]: str(out.status),
         "quote.id": str(out.quoteId),
         "bridge.id": str(out.bridgeId),
+        "action.id": str(out.actionId),
         "tx.hash": str(out.txHash),
         "hub_tx.hash": str(out.hubTxHash),
         "intent.hash": str(out.intentHash),

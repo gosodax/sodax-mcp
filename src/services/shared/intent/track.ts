@@ -16,7 +16,7 @@ import type { Source } from "../sources/types.js";
 import { type FollowState, RETRY_AFTER_SEC, executedOnSend } from "../states.js";
 import { getSolvedPacket, getSubmitTxStatus, relaySpokeTx, submitTx } from "./api.js";
 import type { IntentFlow } from "./flow.js";
-import { type IntentRecord, intentRecord, relayIdOf, sourceOf } from "./records.js";
+import { type IntentRecord, relayIdOf, sourceOf } from "./records.js";
 import { deadlineMs, followedUntil, intentState, rowIsOf } from "./state.js";
 import type { SubmitTxStatus } from "./types.js";
 
@@ -81,8 +81,8 @@ const logFields = (record: IntentRecord, source: Source) => ({
 });
 
 /**
- * What a record's own transaction carries on an EVM chain: its relay payload from a spoke, its intent's hash on the
- * hub, where the transaction creates the intent itself.
+ * What a record's own transaction carries, on a chain it is read on: its relay payload from a spoke (on Solana its
+ * keccak), its intent's hash on the hub, where the transaction creates the intent itself.
  */
 export const intentMark = (record: IntentRecord, source: Source) =>
   source.kind === "spoke" ? record.relayData.payload : intentHash(record.intent);
@@ -152,7 +152,7 @@ export const trackIntentWaiting = (flow: IntentFlow, input: TrackInput): Promise
   followWaiting(() => trackIntent(flow, input));
 
 export async function trackIntent(flow: IntentFlow, { txHash: named, quoteId }: TrackInput): Promise<TrackResult> {
-  const record = await intentRecord(flow.records, quoteId);
+  const record = await flow.records.own(quoteId);
   if (!record) return { txHash: named.trim(), quoteId, status: "not_found" };
   const source = sourceOf(record);
   const txHash = sourceTxHash(source, named, flow.product);

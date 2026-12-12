@@ -31,7 +31,9 @@ export type NeedsSupport =
   /** Still not finished long past the time it should take. */
   | "stalled"
   /** A cancel was sent and the backend hasn't shown it cancelled. */
-  | "cancel_unconfirmed";
+  | "cancel_unconfirmed"
+  /** The hub ran the transaction's packet but the lending pool did not do the action: nothing moved back by itself. */
+  | "hub_refused";
 
 export type FollowState =
   /** No record for that id here: it expired, or this server restarted. */

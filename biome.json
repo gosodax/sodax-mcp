@@ -73,7 +73,8 @@
         "noAccumulatingSpread": "off"
       },
       "correctness": {
-        "noUnsafeFinally": "off"
+        "noUnsafeFinally": "off",
+        "noUnusedImports": "error"
       },
       "a11y": {
         "useAltText": "off",

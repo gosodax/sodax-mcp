@@ -21,6 +21,14 @@ export const LAST_ANSWER_MS = 2 * 60 * 1000;
 export const waitedUntil = (wait: number, record: { expiresAt: number }) =>
   Math.min(wait, record.expiresAt - LAST_ANSWER_MS);
 
+/** How long a build with no on-chain deadline (a bridge, a money market action) is offered for signing: its `expiresAt`. */
+export const SIGN_WINDOW_MS = 5 * 60 * 1000;
+export const SIGN_WINDOW_TEXT = `${SIGN_WINDOW_MS / 60_000} minutes`;
+/** Such a build is still submitted this long past its `expiresAt`. */
+export const SEND_GRACE_MS = 30 * 60 * 1000;
+/** How long such a build is kept: one sent at the very end of its grace is still followed for its whole `waitMs`. */
+export const keepMs = (waitMs: number) => SIGN_WINDOW_MS + SEND_GRACE_MS + waitMs + LAST_ANSWER_MS;
+
 /** The most records a store keeps: past it a prepare is refused until one expires. Nothing is evicted. */
 export const MAX_RECORDS = 10_000;
 
@@ -146,6 +154,15 @@ const FULL: Record<Product, string> = {
   swap: "This server holds too many prepared swaps right now.",
   bridge: "This server holds too many prepared bridges right now.",
   leverage: "This server holds too many prepared vault deposits and withdrawals right now.",
+  moneyMarket: "This server holds too many prepared money market actions right now.",
+};
+
+/** Why a record another key prepared is refused, in its product's words. */
+const OTHER_KEY: Record<Product, string> = {
+  swap: "That quote was made with another SODAX API key.",
+  bridge: "That bridge was prepared with another SODAX API key.",
+  leverage: "That quote was made with another SODAX API key.",
+  moneyMarket: "That money market action was prepared with another SODAX API key.",
 };
 
 /** Every fact, with how its stored text reads back: the one list both backends go by. */
@@ -199,12 +216,30 @@ export class Records<T extends StoredRecord> {
     return record;
   }
 
+  /** Keeps a build offered for `SIGN_WINDOW_MS`, for `keptMs` in all: its id, and when it must be sent by. */
+  async putForSigning(
+    entry: Omit<T, keyof StoredRecord>,
+    keptMs: number,
+  ): Promise<{ id: string; expiresAt: string; expiresInSec: number }> {
+    const prepared = Date.now();
+    const sendBy = prepared + SIGN_WINDOW_MS;
+    const { id } = await this.put(entry, prepared + keptMs);
+    return { id, expiresAt: new Date(sendBy).toISOString(), expiresInSec: Math.round((sendBy - Date.now()) / 1000) };
+  }
+
   /** The caller's record while it lasts, `key_mismatch` for one another key prepared. */
   async get(id: string): Promise<T | "key_mismatch" | undefined> {
     const stored = await this.backend.get(id, Date.now());
     if (!stored) return undefined;
     const record = { ...(JSON.parse(stored.data) as T), ...toFacts(stored.facts) };
     return record.keyHash === callerKeyHash() ? record : "key_mismatch";
+  }
+
+  /** The caller's record while it lasts; one another key prepared is refused. */
+  async own(id: string): Promise<T | undefined> {
+    const record = await this.get(id);
+    if (record === "key_mismatch") throw new ActionError("QUOTE_KEY_MISMATCH", OTHER_KEY[this.product]);
+    return record;
   }
 
   /** When the record was first tracked with its own transaction: now, the first time. */

@@ -20,11 +20,11 @@ describe("the swap kill switch", () => {
 
 describe("the bridge kill switch", () => {
   it.each([
-    [undefined, false],
-    ["", false],
+    [undefined, true],
+    ["", true],
     ["true", true],
-    [" TRUE ", true],
     ["false", false],
+    [" FALSE ", false],
   ])("reads %j as %s", (value, expected) => {
     expect(readSwitch("bridge", { SODAX_BRIDGE_TOOLS_ENABLED: value })).toBe(expected);
   });
@@ -37,14 +37,16 @@ describe("the bridge kill switch", () => {
 });
 
 describe("readSwitches", () => {
-  it("reads every kill switch, each with its own default", () => {
-    expect(readSwitches({})).toEqual({ swap: true, bridge: false, leverage: false });
+  it("reads every kill switch, each on by default and turned off on its own", () => {
+    const allOn = { swap: true, bridge: true, leverage: true, moneyMarket: true };
+    expect(readSwitches({})).toEqual(allOn);
     expect(readSwitches({ SODAX_SWAP_TOOLS_ENABLED: " False ", SODAX_BRIDGE_TOOLS_ENABLED: "TRUE" })).toEqual({
+      ...allOn,
       swap: false,
-      bridge: true,
-      leverage: false,
     });
-    expect(readSwitches({ SODAX_LEVERAGE_TOOLS_ENABLED: "true" })).toMatchObject({ leverage: true });
+    expect(readSwitches({ SODAX_BRIDGE_TOOLS_ENABLED: "false" })).toEqual({ ...allOn, bridge: false });
+    expect(readSwitches({ SODAX_LEVERAGE_TOOLS_ENABLED: "false" })).toEqual({ ...allOn, leverage: false });
+    expect(readSwitches({ SODAX_MONEY_MARKET_TOOLS_ENABLED: "false" })).toEqual({ ...allOn, moneyMarket: false });
   });
 
   it("stops on a value that is neither, naming the variable", () => {
@@ -59,11 +61,12 @@ describe("readSwitches", () => {
 
 describe("the keyed toolsets", () => {
   it("are the table's keyed entries, in its order, each with its scopes", () => {
-    expect(KEYED_TOOLSETS).toEqual(["swap", "bridge", "leverage"]);
+    expect(KEYED_TOOLSETS).toEqual(["swap", "bridge", "leverage", "moneyMarket"]);
     expect(TOOLSET_SCOPES).toEqual({
       swap: ["swaps:read", "swaps:write"],
       bridge: ["bridge:read", "bridge:write"],
       leverage: ["swaps:read", "swaps:write"],
+      moneyMarket: ["swaps:read", "swaps:write"],
     });
   });
 });

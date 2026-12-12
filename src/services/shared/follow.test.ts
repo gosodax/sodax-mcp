@@ -154,6 +154,17 @@ describe("follow", () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it("names a money market action's id as its tools do", async () => {
+    vi.mocked(checkSent).mockResolvedValue("other");
+    const record = (await asKey(() => records.get(kept.id))) as StoredRecord;
+    const error = await refusal(
+      asKey(() => follow({ ...OF, product: "moneyMarket" }, { record, source: SOURCE, txHash: TX })),
+    );
+    expect(error.message).toBe("That transaction on Arbitrum is another money market action's, not this actionId's.");
+    expect(error.explain).toContain("Either the hash or the actionId is of another money market action.");
+    expect(error.recovery).toEqual({ kind: "ask", fields: [{ name: "txHash" }, { name: "actionId" }] });
+  });
+
   describe("with a row the service keys on the transaction alone", () => {
     const relaying: FollowState = { status: "in_progress", stage: "relaying", retryAfterSec: 15 };
     const delivered: FollowState = { status: "delivered", arrival: "confirmed" };

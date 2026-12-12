@@ -11,7 +11,8 @@ import { TtlCache } from "../ttlCache.js";
 import { chainRead } from "./chain.js";
 import { ActionError } from "./errors.js";
 import { toChain } from "./resolver.js";
-import { HOOK_FAILED_TOPIC, INTENT_CREATED_TOPIC, carries } from "./sentTx.js";
+import { HOOK_FAILED_TOPIC, INTENT_CREATED_TOPIC } from "./sentTx.js";
+import { carries } from "./sources/bytes.js";
 
 // A mined receipt never changes.
 const receipts = new TtlCache(60 * 60 * 1000, 1_000);

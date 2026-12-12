@@ -10,14 +10,16 @@ import type { BridgeTrack } from "../../services/bridge/track.js";
 import { addressAsk } from "../../services/shared/sides.js";
 import { type ConfirmSummary, type Decision, askAnswer, askOptions, done, ongoing } from "../nextAction.js";
 import {
-  SEND_BATCH,
-  SIGN_NON_EVM_TX,
+  approveField,
   approveOf,
   approveText,
+  legOf,
   pairArgsOf,
   readyQuestion,
+  sendStepsText,
   sendsToOwnAddressElsewhere,
   walletFirst,
+  walletSend,
 } from "./common.js";
 import { stateDecision } from "./track.js";
 
@@ -128,11 +130,7 @@ function prepareNextStep(quote: BridgeQuote): string {
   const [first] = quote.steps;
   const allowance = approveOf(quote);
   const approve = allowance ? approveText(allowance) : "";
-  const steps = quote.steps.length > 1 ? "the steps in order, each mined before the next" : "the bridge step";
-  const send =
-    "chainType" in first
-      ? `Once they confirm, have their ${from.chain.name} wallet send the bridge step: ${SIGN_NON_EVM_TX[first.chainType]}.`
-      : `Once they confirm, have their wallet on ${from.chain.name} (chain id ${first.chainId}) send ${steps}${quote.batch ? SEND_BATCH : ""}.`;
+  const send = sendStepsText(from.chain, quote.steps, { one: "bridge", batch: Boolean(quote.batch) });
   // The rest is in the result itself: `nextAction.confirm`, `steps`, `batch`, `networkFee` and `partnerFee`.
   return [
     `Show the user they send ${from.amount} ${from.symbol} on ${from.chain.name}${feeText(quote.partnerFee)} and receive ${to.amount} ${to.symbol} on ${to.chain.name}${tokenChange(quote)} at ${quote.toAddress}${sameAddress}.${"chainType" in first ? "" : approve}`,
@@ -153,22 +151,14 @@ export function prepareDecision(quote: BridgeQuote): Decision {
     kind: "bridge",
     bridgeId: quote.bridgeId,
     expiresAt: quote.expiresAt,
-    send: { amount: from.amount, symbol: from.symbol, chain: from.chain.key },
-    receive: { amount: to.amount, symbol: to.symbol, chain: to.chain.key },
+    send: legOf(from),
+    receive: legOf(to),
     recipient: quote.toAddress,
     partnerFee: quote.partnerFee,
-    ...(allowance && { approve: { spender: allowance.spender, amount: allowance.amount, symbol: allowance.symbol } }),
+    ...approveField(allowance),
     warnings: [...quote.warnings, ...(sendsToOwnAddressElsewhere(quote) ? (["own_address_other_chain"] as const) : [])],
   };
-  return ongoing(prepareNextStep(quote), {
-    type: "wallet_send",
-    chain: from.chain.key,
-    stepsAt: "steps",
-    ...(quote.batch && { batchAt: "batch" as const }),
-    confirm: summary,
-    expiresAt: quote.expiresAt,
-    afterSend: { tool: TRACK, args: { bridgeId: quote.bridgeId }, needs: "txHash" },
-  });
+  return walletSend(prepareNextStep(quote), { ...quote, chain: from.chain.key }, summary, "bridge", quote.bridgeId);
 }
 
 /** What follows a tracked bridge: the states and decisions a swap has (`track.ts`), in a bridge's words. */

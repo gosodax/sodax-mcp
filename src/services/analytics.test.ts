@@ -18,7 +18,7 @@ vi.mock("posthog-node", () => ({
 async function wrapTool(
   key: string | undefined,
   handler: () => Promise<unknown>,
-  module: "swap" | "bridge" | "api" = "swap",
+  module: "swap" | "bridge" | "moneyMarketActions" | "api" = "swap",
   outputSchema?: unknown,
 ) {
   vi.resetModules();
@@ -386,6 +386,61 @@ describe("tool call records", () => {
       "swap.usd_bucket": "100-1k",
     });
     expect(JSON.stringify(record)).not.toContain("amount");
+  });
+
+  it("logs a money market action's status, action id and chain under its toolset", async () => {
+    const actionId = "6f9619ff-8b86-4011-b42d-00c04fc964ff";
+    const { call, info } = await wrapTool(
+      undefined,
+      async () => ({
+        content: [],
+        structuredContent: { status: "delivered", actionId, txHash: "0xtx", chain: { key: "0xa4b1.arbitrum" } },
+      }),
+      "moneyMarketActions",
+    );
+    await call();
+    const [record] = info.mock.calls.at(-1) as [Record<string, unknown>];
+    expect(record).toMatchObject({
+      "moneyMarket.status": "delivered",
+      "action.id": actionId,
+      "tx.hash": "0xtx",
+      "chain.key": "0xa4b1.arbitrum",
+    });
+  });
+
+  it("logs a money market payout's chain as the destination", async () => {
+    const { call, info } = await wrapTool(
+      undefined,
+      async () => ({
+        content: [],
+        structuredContent: {
+          status: "ready",
+          chain: { key: "0xa4b1.arbitrum" },
+          receive: { chain: { key: "0x2105.base" }, amount: "5", symbol: "USDC" },
+        },
+      }),
+      "moneyMarketActions",
+    );
+    await call();
+    const [record] = info.mock.calls.at(-1) as [Record<string, unknown>];
+    expect(record).toMatchObject({ "chain.key": "0xa4b1.arbitrum", "dst_chain.key": "0x2105.base" });
+  });
+
+  it.each([
+    ["a tracked payout's chain", { toChain: { key: "0x2105.base" } }],
+    ["a supply's position chain", { position: { chain: { key: "0x2105.base" }, address: "0xabc" } }],
+  ])("logs %s as a money market action's destination", async (_, side) => {
+    const { call, info } = await wrapTool(
+      undefined,
+      async () => ({
+        content: [],
+        structuredContent: { status: "delivered", chain: { key: "0xa4b1.arbitrum" }, ...side },
+      }),
+      "moneyMarketActions",
+    );
+    await call();
+    const [record] = info.mock.calls.at(-1) as [Record<string, unknown>];
+    expect(record).toMatchObject({ "chain.key": "0xa4b1.arbitrum", "dst_chain.key": "0x2105.base" });
   });
 
   it.each([

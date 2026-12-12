@@ -89,15 +89,19 @@ describe("sodax_swap_price and sodax_swap_prepare against the live Swaps API", (
     });
   });
 
+  it("refuses a NEAR name nobody holds: whoever registers it would get the payout", async () => {
+    const { out } = await callQuote({
+      ...ARB_USDC,
+      toChain: "near",
+      toToken: "17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1",
+      toAddress: "sodax-mcp-contract-test-nobody.near",
+      amount: "5",
+      fromAddress: USER,
+    });
+    expect(out.error).toMatchObject({ code: "INVALID_ADDRESS", field: "toAddress" });
+  });
+
   it.each([
-    [
-      "NEAR",
-      {
-        toChain: "near",
-        toToken: "17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1",
-        toAddress: "sodax-mcp-contract-test-nobody.near",
-      },
-    ],
     [
       "Stellar",
       {

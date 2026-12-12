@@ -8,12 +8,14 @@ import { initSodax } from "../../services/sodax.js";
 import type { SwapQuote } from "../../services/swap/quote.js";
 import type { Decision } from "../nextAction.js";
 
-export const swapClient = () => mcpClient({ builder: false, swap: true, bridge: false, leverage: false });
-export const bridgeClient = () => mcpClient({ builder: false, swap: false, bridge: true, leverage: false });
+export const swapClient = () =>
+  mcpClient({ builder: false, swap: true, bridge: false, leverage: false, moneyMarket: false });
+export const bridgeClient = () =>
+  mcpClient({ builder: false, swap: false, bridge: true, leverage: false, moneyMarket: false });
 
 export async function mcpClient(toolsets: ToolSelection): Promise<Client> {
   // The keyed tools need the SDK, which the server loads at boot.
-  if (toolsets.swap || toolsets.bridge || toolsets.leverage) await initSodax();
+  if (toolsets.swap || toolsets.bridge || toolsets.leverage || toolsets.moneyMarket) await initSodax();
   const server = await createServer(toolsets);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);

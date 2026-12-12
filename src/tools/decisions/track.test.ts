@@ -64,7 +64,9 @@ describe("what follows a tracked swap", () => {
     const onItsWay = swap({ status: "delivered", arrival: "final_hop" });
     expect(onItsWay).toMatchObject({ terminal: true, outcome: "sent" });
     expect(onItsWay.nextStep).not.toMatch(/\b(received|arrived|complete)\b/);
-    expect(onItsWay.nextStep).toContain("15 minutes");
+    expect(onItsWay.nextStep).toContain("if they aren't there in 15 minutes, to give the transaction hash");
+    // Only a hub payout (bridge, money market) is worded as a rate-limit wait.
+    expect(onItsWay.nextStep).not.toContain("rate limit");
     expect(swap({ status: "delivered", arrival: "final_hop", retryAfterSec: 15 })).toMatchObject({
       terminal: false,
       nextAction: { type: "call_tool", tool: "sodax_swap_submit_and_track" },
@@ -93,11 +95,19 @@ describe("what follows a tracked swap", () => {
     expect(swap({ status: "needs_support", reason: "stalled", alerted: false })).toMatchObject({ outcome: "unknown" });
   });
 
+  it("says the hub ran it and the pool didn't, with nothing coming back by itself", () => {
+    const refused = swap({ status: "needs_support", reason: "hub_refused", alerted: true });
+    expect(refused).toMatchObject({ terminal: true, outcome: "held" });
+    expect(refused.nextStep).toContain("the lending pool did not carry it out, and nothing moves back by itself");
+    expect(refused.nextStep).toContain(`give the transaction hash ${TX}`);
+  });
+
   it("asks for the quoteId when the record is gone, keeping the hash", () => {
     expect(swap({ status: "not_found" })).toMatchObject({
       terminal: false,
       nextAction: {
         type: "ask_user",
+        question: "What is the quoteId this swap was given when it was prepared?",
         answer: { fields: [{ name: "quoteId" }], call: { tool: "sodax_swap_submit_and_track", args: { txHash: TX } } },
       },
     });
@@ -116,6 +126,10 @@ describe("what follows a tracked bridge", () => {
     expect(sent.nextStep).toContain(`hub transaction ${HUB_TX}`);
     expect(sent.nextStep).toContain("Base");
     expect(sent.nextStep).not.toMatch(/\bswap\b/);
+    // The hub pays it out through Base's rate limit, and the relay doesn't wait for a used-up one to refill.
+    expect(sent.nextStep).toContain("stopped by Base's rate limit");
+    expect(sent.nextStep).toContain("have the delivery checked and completed");
+    expect(sent.nextStep).not.toContain("on their own");
   });
 });
 

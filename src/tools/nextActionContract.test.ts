@@ -1,5 +1,5 @@
 /**
- * The contract's proof: every decision the swap, bridge and leverage tools can return keeps it. Each is one flat action whose
+ * The contract's proof: every decision the swap, bridge, leverage and money market tools can return keeps it. Each is one flat action whose
  * calls the named tool accepts as written (checked against its real input schema, with only the values the action
  * says to add filled in), terminal exactly when it's done, and never a second send after the first.
  */
@@ -21,8 +21,10 @@ import {
   trackedDeposit,
   trackedWithdraw,
 } from "./__fixtures__/leverageResults.js";
+import { MM_LOW, MM_NON_EVM, MM_READY } from "./__fixtures__/moneyMarketResults.js";
 import {
   AFTER_SEND_TOOLS,
+  SERVED_TOOLS,
   TOOL_ARGS,
   TOOL_FIELD,
   asksToResend,
@@ -31,10 +33,20 @@ import {
 } from "./__fixtures__/nextActionChecks.js";
 import { ARBITRUM, PRICE, READY, SUI } from "./__fixtures__/swapResults.js";
 import { decideError } from "./__fixtures__/toolInputs.js";
-import { BASE, CANCEL_RESULTS, STATES, trackedBridge, trackedSwap } from "./__fixtures__/trackResults.js";
+import {
+  BASE,
+  CANCEL_RESULTS,
+  MM_ACTIONS,
+  MM_STATES,
+  STATES,
+  trackedBridge,
+  trackedMoneyMarket,
+  trackedSwap,
+} from "./__fixtures__/trackResults.js";
 import { destinationsDecision, pairsDecision, prepareDecision, previewDecision } from "./decisions/bridge.js";
 import { balanceDecision, resolveDecision } from "./decisions/common.js";
 import * as leverage from "./decisions/leverage.js";
+import * as moneyMarket from "./decisions/moneyMarket.js";
 import { cancelDecision, quoteDecision } from "./decisions/swap.js";
 import { ACTION_TOOL_NAMES, type ActionToolName, type Decision } from "./nextAction.js";
 import { nextActionSchema } from "./nextActionSchema.js";
@@ -114,6 +126,16 @@ const RESULTS: Case[] = [
     decision: leverage.quoteDecision(quote),
     sends: true,
   })),
+  ...Object.entries({ ...MM_READY, ...MM_NON_EVM }).map(([name, quote]) => ({
+    name: `money market ${name} prepare`,
+    decision: moneyMarket.prepareDecision(quote),
+    sends: true,
+  })),
+  ...Object.entries(MM_LOW).map(([name, quote]) => ({
+    name: `money market ${name} prepare, low health factor`,
+    decision: moneyMarket.prepareDecision(quote),
+    sends: true,
+  })),
 ];
 
 const TRACKED: Case[] = [
@@ -145,6 +167,13 @@ const TRACKED: Case[] = [
       from: "sodax_leverage_submit_and_track" as const,
     },
   ]),
+  ...MM_ACTIONS.flatMap(action =>
+    MM_STATES.map(state => ({
+      name: `money market ${action} track ${JSON.stringify(state)}`,
+      decision: trackedMoneyMarket(action, state, action === "borrow" ? BASE : undefined),
+      from: "sodax_mm_submit_and_track" as const,
+    })),
+  ),
   {
     name: "leverage deposit delivered, shares read",
     decision: deliveredDeposit(),
@@ -347,7 +376,7 @@ const SPECIAL: [name: string, on: ActionToolName[], error: () => ActionError][] 
   ],
 ];
 
-const ERRORS: Case[] = ACTION_TOOL_NAMES.flatMap(tool => {
+const ERRORS: Case[] = SERVED_TOOLS.flatMap(tool => {
   const args = TOOL_ARGS[tool];
   const from = AFTER_SEND_TOOLS.includes(tool) ? tool : undefined;
   const failed = (name: string, error: ActionError, callArgs = args): Case => ({
@@ -386,8 +415,8 @@ describe("every decision the tools can return", () => {
     const types = new Set(ALL.map(({ decision }) => decision.nextAction.type));
     expect([...types].sort()).toEqual(["ask_user", "call_tool", "done", "wallet_send"]);
     const called = new Set(ALL.flatMap(({ decision }) => callsOf(decision.nextAction).map(({ call }) => call.tool)));
-    expect([...called].sort()).toEqual([...ACTION_TOOL_NAMES].sort());
-    expect(ERRORS.length).toBeGreaterThanOrEqual(ACTION_TOOL_NAMES.length * ACTION_ERROR_CODES.length * 3);
+    expect([...called].sort()).toEqual([...SERVED_TOOLS].sort());
+    expect(ERRORS.length).toBeGreaterThanOrEqual(SERVED_TOOLS.length * ACTION_ERROR_CODES.length * 3);
   });
 
   // Invariants 2 to 4, and the schema: one flat action, terminal exactly when done, a wallet_send only where the

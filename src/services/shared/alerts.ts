@@ -1,8 +1,8 @@
 /**
- * Operator alerts: a sent transaction only an operator can move on (submit-tx refused it, or its funds are stuck), and
- * tool errors that point at a bug or a broken upstream. Logged, and posted to Discord when configured, at most once a
- * day per kind and fields. They carry enums, chain keys, hashes, ids and a short hash of the caller's key: never an
- * address, the key or error text.
+ * Operator alerts: a sent transaction only an operator can move on (submit-tx refused it, its funds are stuck, or the
+ * hub ran it without the lending pool doing its action), and tool errors that point at a bug or a broken upstream.
+ * Logged, and posted to Discord when configured, at most once a day per kind and fields. They carry enums, chain keys,
+ * hashes, ids and a short hash of the caller's key: never an address, the key or error text.
  */
 
 import { SODAX_ENV } from "../../constants.js";
@@ -11,17 +11,20 @@ import { logger, redact } from "../logger.js";
 import { callerKeyHash, callerKeyTag } from "../requestContext.js";
 import type { Product } from "./errors.js";
 
-export type AlertKind = "submit_refused" | "funds_stuck" | `${Product}_error`;
+export type AlertKind = "submit_refused" | "funds_stuck" | "hub_refused" | `${Product}_error`;
 
-/** A tool's own failure, alerted per tool, code, reason and chain from the tools' budget. */
+/** A tool's own failure, alerted per tool, code, reason and chain from the tools' budget. The rest is of one sent transaction. */
 const isToolError = (kind: AlertKind) => kind.endsWith("_error");
 
 const TITLES: Record<AlertKind, string> = {
   submit_refused: "Sent transaction refused by submit-tx: check it and relay it by hand",
   funds_stuck: "Sent transaction stuck (see reason): check it, then relay it or recover its funds by hand",
+  hub_refused:
+    "Money market action ran on the hub but the lending pool did not do it: what a supply or repay sent sits in the user's hub wallet, check it and recover it by hand",
   swap_error: "Swap tool error: a bug, or the swap service built or priced something other than asked",
   bridge_error: "Bridge tool error: a bug, or the bridge service built something other than asked",
   leverage_error: "Leverage tool error: a bug, or the swap service built or priced a vault swap other than asked",
+  moneyMarket_error: "Money market tool error: a bug, or a money market step built other than asked",
 };
 
 const DEDUPE_MS = 24 * 60 * 60 * 1000;
@@ -29,7 +32,7 @@ const MAX_ENTRIES = 1_000;
 // Discord allows 1024; a hash or a fixed reason fits well within this.
 const FIELD_VALUE_MAX = 256;
 // Past this many posts an hour an alert is held, and the hour ends with one post listing the held ones. A sent
-// transaction's alerts (refused or stuck) have a small budget, apart from the tools'.
+// transaction's alerts (refused, stuck or refused by the hub) have a small budget, apart from the tools'.
 const POSTS_PER_HOUR = { submits: 5, tools: 5 };
 // Held alerts listed per budget in that post; past this, only logged.
 const MAX_HELD = 12;
@@ -63,7 +66,7 @@ interface AlertFields {
   product?: Product;
   chainKey?: string;
   txHash?: string;
-  /** The quoteId or bridgeId the transaction was tracked under. */
+  /** The quoteId, bridgeId or actionId the transaction was tracked under. */
   id?: string;
   tool?: string;
   code?: string;
@@ -87,7 +90,8 @@ const LOG_NAMES: Record<keyof AlertFields, string> = {
  * the post: held for the hour's post, only logged (that post is full, or no webhook is set) or refused, false.
  */
 export async function alertOperator(kind: AlertKind, fields: AlertFields): Promise<boolean> {
-  // A refused transaction is one alert whatever id it's tracked under; a tool error, per tool, code, reason and chain.
+  // A refused transaction is one alert per kind whatever id it's tracked under; a tool error, per tool, code, reason
+  // and chain.
   const key = JSON.stringify(
     isToolError(kind)
       ? [kind, fields.tool, fields.code, fields.reason, fields.chainKey]
