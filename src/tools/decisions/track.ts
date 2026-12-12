@@ -131,11 +131,12 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
           callTool(tool, args, result.retryAfterSec),
         );
       }
-      // A hub payout leaves through the destination's rate limit, shared by every user: a used-up one holds it, for days.
+      // A hub payout leaves through the destination's rate limit, shared by every user, and a used-up one stops it. The
+      // relay retries a delivery that fails only a few times, so nothing here says it arrives on its own.
       const late =
         service === "swap"
           ? `; if they aren't there in ${LAST_HOP_MINUTES} minutes, to ${helpDesk(txHash)}.`
-          : `. Most arrive within ${LAST_HOP_MINUTES} minutes; a later one is most likely waiting for ${to}'s rate limit, which every user's payouts share, to refill, which can take hours or days: the tokens aren't lost and arrive on their own. To have it checked, the user can ${helpDesk(txHash)}.`;
+          : `. Most arrive within ${LAST_HOP_MINUTES} minutes. A later one is most likely stopped by ${to}'s rate limit, which every user's payouts share and which can take hours or days to refill: the hub already sent the tokens, so they aren't lost, but the user should ${helpDesk(txHash)} to have the delivery checked and completed.`;
       return done(
         `${onItsWay}; this server can't see them arrive. Tell the user sodax_get_balance on the recipient or ${to}'s explorer shows it${late} ${noResend}`,
         "sent",

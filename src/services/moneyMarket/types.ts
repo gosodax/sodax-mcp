@@ -158,7 +158,8 @@ export interface VaultShare {
 
 /**
  * An EVM spoke's rate limit on one token: a token bucket every user shares, read on that chain. A payout above
- * `available` waits for the refill; another user's payout can use it between a prepare and the last hop.
+ * `available` can't be delivered until it refills; another user's payout can use it between a prepare and the last
+ * hop.
  */
 export interface RateLimit {
   /** What can leave the chain's asset manager now, in the chain token's base units. */
@@ -266,12 +267,17 @@ export interface MmQuote {
   receive?: MmLeg;
   /** A borrow with the connection's partner fee: what it takes of the amount borrowed, in the token paid out. */
   partnerFee?: { amount: string; address: string };
+  /**
+   * A borrow: the debt taken on, the amount borrowed before any partner fee, in the token borrowed (`symbol`), owed by
+   * the position on `chain`. No address: the debt is the hub vault's, not a token on that chain.
+   */
+  debt?: Omit<MmLeg, "address">;
   toAddress?: string;
   /** The amount was "max": what was read at prepare, which interest moves on by the time the hub runs it. */
   max?: true;
   /**
    * On a payout to a chain whose rate limit this server can't read (not an EVM spoke): only what SODAX holds for that
-   * chain was checked, so the payout may wait for the limit to refill.
+   * chain was checked, so a used-up limit can stop the payout.
    */
   payoutUnchecked?: "rate_limit";
   /** On a withdraw, a borrow and a repay. */

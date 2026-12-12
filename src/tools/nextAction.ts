@@ -108,6 +108,10 @@ export type ConfirmSummary =
       send?: Amount;
       /** A withdraw or a borrow: what the recipient gets. Nothing leaves the wallet. */
       receive?: Amount;
+      /** A borrow: the debt taken on, the amount borrowed before any partner fee; `chain` is the position's. */
+      debt?: Amount;
+      /** A first step that registers the recipient's storage on NEAR: the deposit it pays. */
+      storageDeposit?: Amount;
       recipient?: string;
       /** A supply or a repay for another position than the signer's own: whose, and on which chain. */
       position?: { chain: string; address: string };

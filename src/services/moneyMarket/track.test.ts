@@ -6,7 +6,7 @@ import { runWithRequestContext } from "../requestContext.js";
 import SOLANA_SENT from "../shared/__fixtures__/solana-sent.json" with { type: "json" };
 import { clearAlerts } from "../shared/alerts.js";
 import { clearSubmitMemo } from "../shared/follow.js";
-import { LAST_HOP_WAIT_MS, clearLastHopMemo } from "../shared/lastHop.js";
+import { LAST_HOP_UNREAD_MS, LAST_HOP_WAIT_MS, clearLastHopMemo } from "../shared/lastHop.js";
 import { LAST_ANSWER_MS, MemoryRecordBackend } from "../shared/recordStore.js";
 import { MESSAGE_TOPIC, checkSent } from "../shared/sentTx.js";
 import { pinnedSourceOf } from "../shared/sources/index.js";
@@ -236,6 +236,21 @@ describe("trackMoneyMarket", () => {
       expect(last).not.toHaveProperty("retryAfterSec");
     });
 
+    it("a payout whose last hop the relay can't tell is said as unread, then handed to the operator", async () => {
+      const { id } = await prepare("borrow");
+      vi.mocked(getEvmReceipt).mockResolvedValue(receipts.borrow.receipt);
+      vi.mocked(getRelayTransactionPackets).mockImplementation(async ({ chain_id }) => {
+        if (chain_id === "146") throw new Error("down");
+        return packet("executed") as never;
+      });
+      expect(await track(id)).toMatchObject({ arrival: "final_hop", retryAfterSec: 15 });
+      vi.setSystemTime(NOW + LAST_HOP_UNREAD_MS);
+      // Never said as a payout the relay showed and didn't deliver: whether it arrived isn't known.
+      await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE", retryable: true });
+      vi.setSystemTime(NOW + MM_WAIT_MS);
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
+    });
+
     it("a payout on the hub itself is done in the hub transaction, with no last hop", async () => {
       const { id } = await prepare("withdraw", { dstChainKey: "sonic" });
       vi.mocked(getEvmReceipt).mockResolvedValue(receipts.withdraw.receipt);
@@ -380,6 +395,11 @@ describe("trackMoneyMarket", () => {
       vi.setSystemTime(NOW + MM_WAIT_MS);
       expect(await track(id)).toEqual(
         expect.objectContaining({ status: "needs_support", reason: "stalled", alerted: false }),
+      );
+      // No backend follows it: the operator is alerted (logged here, with no webhook).
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ alert: "funds_stuck", reason: "stalled", "record.id": id }),
+        expect.any(String),
       );
     });
 
@@ -616,6 +636,25 @@ describe("from Sonic, where the wallet's transaction is the hub's own", () => {
     await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
     expect(await track(id)).toMatchObject({ status: "delivered", arrival: "final_hop" });
     expect(submitRelayTx).toHaveBeenCalledTimes(2);
+  });
+
+  it("alerts the operator once for a payout whose hand-over the relay still refuses past the limit", async () => {
+    vi.stubEnv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook");
+    const posts = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+    try {
+      const { id } = await fromSonic("borrow", BASE);
+      ranWith("borrow");
+      vi.mocked(submitRelayTx).mockResolvedValue({ success: false, message: "no" });
+      await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
+      vi.setSystemTime(NOW + MM_WAIT_MS);
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
+      expect(await track(id)).toMatchObject({ reason: "stalled", alerted: true });
+      expect(posts).toHaveBeenCalledOnce();
+      expect(String(posts.mock.calls[0][1]?.body)).toContain(TX);
+    } finally {
+      posts.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("is a person's to look at when the transaction ran without the pool's event", async () => {

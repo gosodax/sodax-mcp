@@ -76,6 +76,12 @@ const summaryUnion = z.discriminatedUnion("kind", [
       receive: amount
         .optional()
         .describe("A withdraw or a borrow: what the recipient gets; nothing leaves the wallet."),
+      debt: amount
+        .optional()
+        .describe("A borrow: the debt taken on, the amount borrowed before any partner fee; chain is the position's."),
+      storageDeposit: amount
+        .optional()
+        .describe("A first step that registers the recipient's storage on NEAR: the NEAR it pays."),
       recipient: z.string().optional(),
       position: z
         .object({ chain: z.string(), address: z.string() })

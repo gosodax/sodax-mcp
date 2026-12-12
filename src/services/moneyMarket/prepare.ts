@@ -3,14 +3,15 @@
  * the steps through the checks `shared/sources` makes, and the record its track call takes. A supply or a repay is an
  * approve if needed (EVM only) and a deposit; a withdraw or a borrow is one message that moves no token from the
  * wallet. From Sonic each is one transaction on the hub itself, the wallet router running the calls: it is simulated
- * whole once built, unless an approve it pulls on isn't mined yet (the SDK simulates no hub transaction), and refused,
- * it reverts and moves nothing.
+ * whole once built, after any approve it pulls on (the SDK simulates no hub transaction), and refused, it reverts and
+ * moves nothing.
  */
 
 import { HUB_CHAIN_KEY } from "@sodax/types";
 import { sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
+import { alertOperator } from "../shared/alerts.js";
 import { chainRead, logRelayData } from "../shared/chain.js";
 import { type Recipient, checkAccountExists, checkRecipient, readRecipient } from "../shared/destination.js";
 import { ActionError } from "../shared/errors.js";
@@ -34,7 +35,7 @@ import {
   mmOutPayload,
   mmPoolReserve,
   nearStorageTx,
-  simulateHubTx,
+  simulateHubTxs,
   simulateMmDeposit,
   simulateMmMessage,
   stellarRecipientCheckable,
@@ -173,7 +174,7 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
   const built = evm
     ? await depositSteps(action, source, token, deposit, { allowance, spender, to: path.depositTo(spender) })
     : await nonEvmDeposit(action, source, deposit);
-  const onHub = await path.built(built.steps, allowance >= amount);
+  const onHub = await path.built(built.steps);
 
   return ready(
     source,
@@ -308,6 +309,10 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
     {
       chain,
       receive: legOf(side, received),
+      // Owed by the position the borrow draws on: the signer's, on the chain it signs on, not by the payout token.
+      ...(action === "borrow" && {
+        debt: { chain, symbol: token.symbol, amount: formatUnits(amount, token.decimals) },
+      }),
       ...(partnerFee && {
         partnerFee: { amount: formatUnits(amount - received, token.decimals), address: partnerFee.address },
       }),
@@ -482,6 +487,26 @@ function hubRefused(action: MmAction, { chain, token }: ChainSide): ActionError 
   });
 }
 
+/** A Sonic action with an approve this server's RPC can't simulate: the operator's to fix, so alerted. */
+export function simulationUnserved(action: MmAction): ActionError {
+  const code = "UPSTREAM_UNAVAILABLE";
+  void alertOperator("moneyMarket_error", {
+    tool: `sodax_mm_${action}_prepare`,
+    code,
+    reason: "the hub RPC doesn't serve eth_simulateV1",
+    chainKey: HUB.key,
+  });
+  return new ActionError(
+    code,
+    `This server can't check a ${action} from ${HUB.name} that needs an approve first: its ${HUB.name} RPC doesn't serve eth_simulateV1.`,
+    {
+      explain:
+        "Its operator has to point it at an RPC that does; calling again with the same arguments doesn't change it.",
+      retryable: false,
+    },
+  );
+}
+
 /**
  * A supply's or a repay's steps: an approve of exactly the amount to `spender` when the allowance is short (after a
  * reset to zero when it isn't zero), then the SDK's deposit, carrying value only for the native coin. On a spoke the
@@ -544,8 +569,8 @@ interface HubPath {
   simulate(sdk: () => Promise<boolean>): Promise<boolean> | true;
   /** What the deposit must call: the asset manager (the spender) on a spoke, the wallet router from Sonic. */
   depositTo(spender: string): string;
-  /** After the build: refused if the hub wouldn't run it (from Sonic, once nothing is left to approve). */
-  built(steps: Step[], runnable?: boolean): Promise<{ hubCalldata?: string }>;
+  /** After the build: refused if the hub wouldn't run the steps in order (from Sonic, its approves included). */
+  built(steps: Step[]): Promise<{ hubCalldata?: string }>;
 }
 
 const SPOKE_PATH: HubPath = {
@@ -559,14 +584,19 @@ function hubPathOf(source: Source, action: MmAction, side: ChainSide): HubPath {
   return {
     simulate: () => true,
     depositTo: () => hubWalletRouter(),
-    async built(steps, runnable = true) {
-      const last = steps.at(-1);
-      if (!last || "chainType" in last) throw new Error("no EVM step to send from the hub");
-      const { from, to, value, data } = last.tx;
-      if (runnable && !(await chainRead(HUB, () => simulateHubTx({ from, to, value: BigInt(value), data })))) {
-        throw hubRefused(action, side);
-      }
-      return { hubCalldata: data };
+    async built(steps) {
+      const txs = steps.map(step => {
+        if ("chainType" in step) throw new Error("no EVM step to send from the hub");
+        return step.tx;
+      });
+      const last = txs.at(-1);
+      if (!last) throw new Error("no EVM step to send from the hub");
+      const calls = txs.map(({ to, value, data }) => ({ to, value: BigInt(value), data }));
+      const ran = await chainRead(HUB, () => simulateHubTxs(last.from, calls));
+      // Checked or refused, never sent unchecked: a server whose Sonic RPC can't run the approve with it says so.
+      if (ran === undefined) throw simulationUnserved(action);
+      if (!ran) throw hubRefused(action, side);
+      return { hubCalldata: last.data };
     },
   };
 }

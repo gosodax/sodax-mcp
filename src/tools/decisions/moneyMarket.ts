@@ -15,6 +15,8 @@ import type { Market, MarketFilter } from "../../services/moneyMarket/reserves.j
 import { isMmChain } from "../../services/moneyMarket/sources.js";
 import type { MmTrack } from "../../services/moneyMarket/track.js";
 import { type HealthFactors, type MmPosition, type MmQuote, isInAction } from "../../services/moneyMarket/types.js";
+import type { Step } from "../../services/shared/sources/types.js";
+import { formatUnits } from "../../services/shared/units.js";
 import { type ConfirmSummary, type Decision, done } from "../nextAction.js";
 import {
   HUB_ACCOUNT,
@@ -45,7 +47,7 @@ const OWNERSHIP =
 const OTHER_WALLETS = `A wallet of another family (a Solana, NEAR or Sui one beside an EVM one) has its own address and positions: ${POSITION} reads each address the user has.`;
 
 const CHAIN_FIGURES =
-  "Each chain row says what that chain can still take and give: supply.room is what can still be supplied from it now, the smaller of the chain's room in the vault and the reserve's cap (null: no cap; supported false: nothing; supply null: no supply starts from that chain here), and payout.available what can be paid out to it now, the smaller of what SODAX holds of the token for that chain and the chain's rate limit, which every user shares and which refills over time. With rateLimitUnchecked the chain's rate limit can't be read here (only an EVM chain's can): available is what SODAX holds alone, and a payout may wait for the limit to refill. A payout of null is a chain nothing is paid out to here, or, with payoutUnread, one that couldn't be read just now. On Sonic a reserve's vault token itself moves as it is: no vault bounds it, so its supply.room is the reserve's cap and its payout.available is null, bounded by the reserve alone.";
+  "Each chain row says what that chain can still take and give: supply.room is what can still be supplied from it now, the smaller of the chain's room in the vault and the reserve's cap (null: no cap; supported false: nothing; supply null: no supply starts from that chain here), and payout.available what can be paid out to it now, the smaller of what SODAX holds of the token for that chain and the chain's rate limit, which every user shares and which refills over time. With rateLimitUnchecked the chain's rate limit can't be read here (only an EVM chain's can): available is what SODAX holds alone, and a payout can't be delivered while the limit is used up. A payout of null is a chain nothing is paid out to here, or, with payoutUnread, one that couldn't be read just now. On Sonic a reserve's vault token itself moves as it is: no vault bounds it, so its supply.room is the reserve's cap and its payout.available is null, bounded by the reserve alone.";
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
@@ -170,14 +172,24 @@ function showText(quote: MmQuote): string {
     : "";
   const what =
     action === "borrow"
-      ? quote.partnerFee
-        ? `borrow against their position, a debt that accrues interest, and get ${receive.amount} ${receive.symbol} once a ${quote.partnerFee.amount} ${receive.symbol} partner fee is taken from the amount borrowed`
+      ? quote.partnerFee && quote.debt
+        ? `borrow ${quote.debt.amount} ${quote.debt.symbol} against their position, a debt that accrues interest, and get ${receive.amount} ${receive.symbol} once a ${quote.partnerFee.amount} ${receive.symbol} partner fee is taken from it`
         : `borrow ${receive.amount} ${receive.symbol} against their position, a debt that accrues interest`
       : `withdraw ${receive.amount} ${receive.symbol} from their position${quote.max ? " (everything supplied, as read just now)" : ""}`;
   const unchecked = quote.payoutUnchecked
-    ? ` SODAX holds the amount for ${receive.chain.name}, but ${receive.chain.name}'s rate limit, which every user's payouts share, can't be read here: if it is used up, the payout waits until it refills.`
+    ? ` SODAX holds the amount for ${receive.chain.name}, but ${receive.chain.name}'s rate limit, which every user's payouts share, can't be read here: if it is used up, the payout can't be delivered until it refills.`
     : "";
   return `Before their wallet opens, tell the user: they ${what}, paid out on ${receive.chain.name} to ${quote.toAddress}${own}; their wallet on ${chain.name} signs a message to ${HUB_ACCOUNT}, so no token leaves the wallet and it shows no amount.${health}${unchecked}`;
+}
+
+const NEAR_DECIMALS = 24;
+
+/** A NEAR register step's storage deposit, which the user's wallet pays with it: its yoctoNEAR in NEAR. */
+function storageDepositOf(step: Step): { amount: string; symbol: string; chain: string } | undefined {
+  if (step.kind !== "register" || !("chainType" in step)) return undefined;
+  const deposit = (step.tx as { params?: { deposit?: unknown } } | undefined)?.params?.deposit;
+  if (typeof deposit !== "string" || !/^\d+$/.test(deposit)) return undefined;
+  return { amount: formatUnits(BigInt(deposit), NEAR_DECIMALS), symbol: "NEAR", chain: step.chainKey };
 }
 
 /**
@@ -189,9 +201,13 @@ export function prepareDecision(quote: MmQuote): Decision {
   const [first] = quote.steps;
   const allowance = approveOf(quote);
   const ownAddress = paysOwnAddressElsewhere(quote);
+  const storageDeposit = storageDepositOf(first);
+  const deposit = storageDeposit
+    ? `of ${storageDeposit.amount} NEAR from the user's wallet`
+    : "(params.deposit, in yoctoNEAR)";
   const register =
     first.kind === "register" && receive
-      ? ` The first registers the recipient's storage for ${receive.symbol} on NEAR: a one-time deposit, params.deposit in yoctoNEAR.`
+      ? ` The first registers the recipient's storage for ${receive.symbol} on NEAR: a one-time deposit ${deposit}.`
       : "";
   const sendSteps = `${sendStepsText(chain, quote.steps, { one: action, batch: Boolean(quote.batch) })}${register}`;
   const low = lowHealthFactor
@@ -210,6 +226,8 @@ export function prepareDecision(quote: MmQuote): Decision {
     expiresAt: quote.expiresAt,
     ...(send && { send: legOf(send) }),
     ...(receive && { receive: legOf(receive) }),
+    ...(quote.debt && { debt: legOf(quote.debt) }),
+    ...(storageDeposit && { storageDeposit }),
     ...(quote.toAddress && { recipient: quote.toAddress }),
     ...(quote.position && { position: { chain: quote.position.chain.key, address: quote.position.address } }),
     ...(quote.healthFactor && { healthFactor: quote.healthFactor }),

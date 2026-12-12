@@ -11,7 +11,14 @@ import { ActionError } from "../shared/errors.js";
 import { resolveChain, toChain } from "../shared/resolver.js";
 import { type CatalogToken, findToken } from "../shared/tokens.js";
 import { rescale } from "../shared/units.js";
-import { clearReservesSnapshot, isVaultHubAsset, mmReserves, spokeRateLimit, vaultShares } from "../sodax.js";
+import {
+  MM_SNAPSHOT_MAX_AGE_MS,
+  clearReservesSnapshot,
+  isVaultHubAsset,
+  mmReserves,
+  spokeRateLimit,
+  vaultShares,
+} from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { TtlCache } from "../ttlCache.js";
 import { getMoneyMarketCatalog } from "./catalog.js";
@@ -187,17 +194,33 @@ const YEAR_MS = 365 * 24 * 3600 * 1000;
  * the total by that long of interest at its APY, at least what it accrues (the pool checks the cap against the total
  * with interest to the block), so an amount offered now still fits when it is prepared again or runs.
  */
-export function capLeft(reserve: MmReserve, action: "supply" | "borrow", aheadMs = 0): bigint | null {
+export function capLeft(
+  reserve: MmReserve,
+  action: "supply" | "borrow",
+  aheadMs = 0,
+  /** Where the total grows, a part per 10^8 and a base unit more: room for a later check's rounding up. */
+  slack = false,
+): bigint | null {
   const supply = action === "supply";
   const cap = supply ? reserve.supplyCap : reserve.borrowCap;
   if (cap === null) return null;
   const used = supply ? reserve.totalSupplied : reserve.totalBorrowed;
   const apy = supply ? reserve.supplyApyPercent : reserve.borrowApyPercent;
-  // In parts per 10^8, rounded up; an APY the pool doesn't give as a number grows nothing.
-  const parts = Number.isFinite(apy) && apy > 0 ? Math.ceil((apy * 1e6 * aheadMs) / YEAR_MS) : 0;
-  const grown = used + (used * BigInt(parts)) / 100_000_000n;
+  // In parts per 10^8, and the interest in base units, rounded up; an APY the pool doesn't give as a number grows
+  // nothing.
+  const grows = Number.isFinite(apy) && apy > 0;
+  const parts = grows ? Math.ceil((apy * 1e6 * aheadMs) / YEAR_MS) + (slack ? 1 : 0) : 0;
+  const grown = used + (used * BigInt(parts) + 99_999_999n) / 100_000_000n + (grows && slack ? 1n : 0n);
   return cap > grown ? cap - grown : 0n;
 }
+
+/**
+ * The cap's room offered to an agent: so the amount offered still passes the check, which leaves `MM_LATEST_SEND_MS`
+ * of interest (`checkReserve`), when it is prepared again within that time. It leaves twice that, the age a reserves
+ * snapshot can have, and one part and one base unit more for that check's own rounding up. `null` with no cap.
+ */
+export const capOffered = (reserve: MmReserve, action: "supply" | "borrow"): bigint | null =>
+  capLeft(reserve, action, 2 * MM_LATEST_SEND_MS + MM_SNAPSHOT_MAX_AGE_MS, true);
 
 /**
  * What in the reserve's state shuts `action`, if anything. A frozen reserve still takes a withdraw or a repay.
@@ -216,14 +239,14 @@ export function shutBy(
 /**
  * How much `action` can still move through the reserve by its state, cap and liquidity, in its vault token base
  * units: 0 where its state shuts the action, `null` where nothing bounds it. A frozen reserve still takes a withdraw
- * or a repay. A figure offered to an agent: the caps leave the interest until a build sent at the latest runs.
+ * or a repay. A figure offered to an agent: a cap's is `capOffered`, which a prepare within the send window passes.
  */
 export function reserveRoom(reserve: MmReserve, action: MmAction): bigint | null {
   if (shutBy(reserve, action)) return 0n;
-  if (action === "supply") return capLeft(reserve, action, MM_LATEST_SEND_MS);
+  if (action === "supply") return capOffered(reserve, action);
   if (action === "withdraw") return reserve.availableLiquidity;
   if (action === "repay") return null;
-  const cap = capLeft(reserve, action, MM_LATEST_SEND_MS);
+  const cap = capOffered(reserve, action);
   return cap !== null && cap < reserve.availableLiquidity ? cap : reserve.availableLiquidity;
 }
 

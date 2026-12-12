@@ -218,7 +218,7 @@ async function hubRan(sent: Sent<MmRecord>, hubTxHash: string, now: number): Pro
 /**
  * A payout from a Sonic transaction to another chain: the relay carries its message there once it is handed the
  * transaction, as the SDK hands it. As from a spoke, it is handed over only while the relay has no packet of it, so a
- * restart doesn't hand it over twice. A refusal is tried again, until the wait ends with a person.
+ * restart doesn't hand it over twice. A refusal is tried again, until the wait ends with the operator alerted.
  */
 async function relayFromHub(sent: Sent<MmRecord>): Promise<void> {
   const key = `${sent.record.id}:${sent.txHash}`;
@@ -270,7 +270,21 @@ export async function trackMoneyMarket({ txHash: named, actionId }: MmTrackInput
     sodaxScanUrl: `${SODAX_SCAN_SEARCH}${encodeURIComponent(txHash)}`,
   };
   return once([actionId, txHash], async () => {
-    const state = await follow(source.kind === "hub" ? FROM_HUB : FROM_SPOKE, { record, source, txHash });
+    const followed = await follow(source.kind === "hub" ? FROM_HUB : FROM_SPOKE, { record, source, txHash });
+    // No backend follows a money market action: past the wait, this alert is what brings a person to it.
+    const state =
+      followed.status === "needs_support" && followed.reason === "stalled"
+        ? {
+            ...followed,
+            alerted: await alertOperator("funds_stuck", {
+              product: "moneyMarket",
+              chainKey: source.chain.key,
+              txHash,
+              id: record.id,
+              reason: "stalled",
+            }),
+          }
+        : followed;
     const refusedIn = state.status === "needs_support" && state.reason === "hub_refused" && isInAction(record.action);
     const stranded = refusedIn ? await strandedOf(record) : undefined;
     return { ...base, ...state, ...(stranded && { stranded }) };

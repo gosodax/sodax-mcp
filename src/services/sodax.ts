@@ -916,7 +916,7 @@ export function approveCalldata(token: string, spender: string, amount: bigint):
 const MM_RESERVES_TIMEOUT_MS = 20_000;
 // How old the reserves a listing shows, and those behind a position, may be. A position's balances are carried to now
 // from each reserve's index and rate, so only prices and thresholds can be this stale.
-const MM_SNAPSHOT_MAX_AGE_MS = 30_000;
+export const MM_SNAPSHOT_MAX_AGE_MS = 30_000;
 
 type SdkReserves = Awaited<ReturnType<InstanceType<Sdk["MoneyMarketDataService"]>["getReservesHumanized"]>>;
 type SdkEModes = Awaited<ReturnType<InstanceType<Sdk["MoneyMarketDataService"]>["getEModesHumanized"]>>;
@@ -1356,7 +1356,7 @@ export interface MmDepositParams {
  * The deposit transaction for a supply or a repay, as the SDK's `spoke.deposit` builds one: on a spoke `deposit` on its
  * asset manager, to the hub wallet, carrying `payload`; on Sonic the wallet router's `route`, which pulls the token
  * into the hub wallet (wraps native S) and runs `payload`. Unsigned and raw, with the SDK's own simulation off: the
- * server runs its own (`simulateMmDeposit`, `simulateHubTx`). `undefined` if the SDK can't.
+ * server runs its own (`simulateMmDeposit`, `simulateHubTxs`). `undefined` if the SDK can't.
  */
 export async function buildMmDeposit(params: MmDepositParams): Promise<SwapTx | undefined> {
   const { srcChainKey, hubWallet, ...rest } = params;
@@ -1368,24 +1368,43 @@ export async function buildMmDeposit(params: MmDepositParams): Promise<SwapTx | 
   return { to, value: BigInt(value), data };
 }
 
+// JSON-RPC's "method not found" and "method not supported", as viem's errors carry them.
+const RPC_METHOD_MISSING: readonly unknown[] = [-32601, -32004];
+
 /**
- * Whether the hub would run a transaction sent on it: an `eth_call` of it from its sender. From Sonic the wallet router
- * runs the calls in the user's own transaction, and a call that fails reverts it whole. A yes or a no, never why; fails
- * as a bare error when it can't be run.
+ * Whether the hub would run `txs`, sent on it in order from `from`: one is an `eth_call`, more an `eth_simulateV1`, so
+ * the approve a route pulls on counts before it is mined. From Sonic the wallet router runs the calls in the user's own
+ * transaction, and a call that fails reverts it whole. A yes or a no, never why; `undefined` where the RPC doesn't
+ * serve eth_simulateV1, which a retry doesn't change; fails as a bare error when it can't be run otherwise.
  */
-export function simulateHubTx(tx: { from: string; to: string; value: bigint; data: string }): Promise<boolean> {
+export function simulateHubTxs(
+  from: string,
+  txs: readonly { to: string; value: bigint; data: string }[],
+): Promise<boolean | undefined> {
   return bounded({ label: "hub simulation", chainKey: HUB_CHAIN_KEY, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+    const client = sdk().sodax.hubProvider.publicClient;
+    const account = from as `0x${string}`;
+    const calls = txs.map(({ to, value, data }) => ({ to: to as `0x${string}`, value, data: data as `0x${string}` }));
+    const [only, ...more] = calls;
+    if (!only) throw new Error("nothing to simulate");
     try {
-      await sdk().sodax.hubProvider.publicClient.call({
-        account: tx.from as `0x${string}`,
-        to: tx.to as `0x${string}`,
-        value: tx.value,
-        data: tx.data as `0x${string}`,
-      });
-      return true;
+      if (more.length === 0) {
+        await client.call({ account, ...only });
+        return true;
+      }
+      const { results } = await client.simulateCalls({ account, calls });
+      return results.length === calls.length && results.every(result => result.status === "success");
     } catch (error) {
       if (isContractRevert(error)) return false;
-      throw new Error("hub simulation not run");
+      if (more.length > 0 && RPC_METHOD_MISSING.includes((error as { code?: unknown }).code)) {
+        logger.error(
+          { "sdk.call": "hub simulation", "chain.key": HUB_CHAIN_KEY, "error.type": errorName(error) },
+          "The hub's RPC doesn't serve eth_simulateV1",
+        );
+        return undefined;
+      }
+      // Named as its cause, which the chain read logs.
+      throw Object.assign(new Error("hub simulation not run"), { name: errorName(error) });
     }
   });
 }

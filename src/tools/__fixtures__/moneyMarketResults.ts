@@ -24,6 +24,8 @@ const common = {
   reserve: { vault: `0x${"6".repeat(40)}`, symbol: "sodaUSDC" },
 } as const;
 const onArbitrum = { chain: ARBITRUM, symbol: "USDC", address: ARB_USDC, amount: "5" };
+// Owed by the position on Arbitrum: a borrow's debt names no token address (prepare.ts).
+const owedOnArbitrum = { chain: ARBITRUM, symbol: "USDC", amount: "5" };
 
 const SUPPLY: MmQuote = {
   ...common,
@@ -56,6 +58,7 @@ const BORROW: MmQuote = {
   ...common,
   action: "borrow",
   receive: onArbitrum,
+  debt: owedOnArbitrum,
   toAddress: USER,
   healthFactor: { before: null, after: 3.2 },
   steps: [{ kind: "borrow", chainId: 42161, tx: tx(CONNECTION) }],
@@ -100,6 +103,7 @@ export const MM_READY = {
   "borrow, partner fee": {
     ...BORROW,
     receive: { ...onArbitrum, amount: "4.95" },
+    debt: owedOnArbitrum,
     partnerFee: { amount: "0.05", address: `0x${"f".repeat(40)}` },
   },
 } satisfies Record<string, MmQuote>;
@@ -131,7 +135,10 @@ const onSolana = {
 
 const NEAR = { key: "near", name: "NEAR" };
 const onNear = { chain: NEAR, symbol: "USDC", address: "usdc.near", amount: "5" };
-const nearTx = (method: string) => ({ signerId: "alice.near", params: { contractId: "c.near", method, args: {} } });
+const nearTx = (method: string, deposit?: string) => ({
+  signerId: "alice.near",
+  params: { contractId: "c.near", method, args: {}, ...(deposit && { deposit }) },
+});
 
 /**
  * Off EVM: one raw step for the family's wallet, a payout whose chain's rate limit can't be read, and a NEAR payout
@@ -160,7 +167,12 @@ export const MM_NON_EVM = {
     toAddress: "bob.near",
     payoutUnchecked: "rate_limit",
     steps: [
-      { kind: "register", chainKey: "near", chainType: "NEAR", tx: nearTx("storage_deposit") },
+      {
+        kind: "register",
+        chainKey: "near",
+        chainType: "NEAR",
+        tx: nearTx("storage_deposit", "1250000000000000000000"),
+      },
       { kind: "withdraw", chainKey: "near", chainType: "NEAR", tx: nearTx("send_message") },
     ],
   },

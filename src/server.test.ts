@@ -5,6 +5,7 @@ import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } fr
 import { createServer, seedToolRegistry } from "./server.js";
 import { logger } from "./services/logger.js";
 import { type ToolSelection, type Toolsets, describeProfiles, selectToolsets } from "./services/profiles.js";
+import { readSwitches } from "./services/toolsets.js";
 
 // With the docs MCP unreachable only the docs meta-tools register, so the list is stable.
 beforeEach(() => {
@@ -327,10 +328,8 @@ describe("server.json", () => {
   };
 
   // The proxied docs tools change with docs.sodax.com, so only the docs meta-tools are listed.
-  it("lists every static tool a keyed default connection gets, and nothing else", async () => {
-    const served = (
-      await toolList({ builder: true, swap: true, bridge: false, leverage: false, moneyMarket: false })
-    ).map(tool => tool.name);
+  it("lists every static tool a keyed connection gets with no switch set, and nothing else", async () => {
+    const served = (await toolList({ builder: true, ...readSwitches({}) })).map(tool => tool.name);
     expect(meta.tools.map(tool => tool.name).sort()).toEqual(served.sort());
   });
 
@@ -346,9 +345,7 @@ describe("server.json", () => {
 
   it("offers every profile, under a description within the registry's 100 characters", () => {
     const profile = meta.remotes[0].headers.find(header => header.name === "x-sodax-profile");
-    expect(profile?.choices?.slice().sort()).toEqual(
-      Object.keys(describeProfiles({ swap: true, bridge: false, leverage: false, moneyMarket: false })).sort(),
-    );
+    expect(profile?.choices?.slice().sort()).toEqual(Object.keys(describeProfiles(readSwitches({}))).sort());
     expect(meta.description.length).toBeLessThanOrEqual(100);
   });
 });

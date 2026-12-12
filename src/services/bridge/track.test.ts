@@ -5,7 +5,7 @@ import { clearAlerts } from "../shared/alerts.js";
 import { ActionError } from "../shared/errors.js";
 import { clearSubmitMemo } from "../shared/follow.js";
 import { hookFailedIn } from "../shared/hubTx.js";
-import { LAST_HOP_WAIT_MS, clearLastHopMemo } from "../shared/lastHop.js";
+import { LAST_HOP_UNREAD_MS, LAST_HOP_WAIT_MS, clearLastHopMemo } from "../shared/lastHop.js";
 import { LAST_ANSWER_MS, MemoryRecordBackend } from "../shared/recordStore.js";
 import { checkSent } from "../shared/sentTx.js";
 import { initSodax } from "../sodax.js";
@@ -164,6 +164,18 @@ describe("trackBridge", () => {
       expect(await track(id)).toMatchObject({ arrival: "final_hop", retryAfterSec: 15 });
       vi.mocked(getRelayTransactionPackets).mockResolvedValue(packet(30));
       expect(await track(id)).toMatchObject({ arrival: "confirmed", dstTxHash: DST_TX });
+    });
+
+    it("never says a payout unseen when the relay can't be read: unread past its wait, a person's past the bridge's", async () => {
+      const { id } = await prepare();
+      vi.mocked(getRelayTransactionPackets).mockRejectedValue(new Error("down"));
+      expect(await track(id)).toMatchObject({ arrival: "final_hop", retryAfterSec: 15 });
+      vi.setSystemTime(NOW + LAST_HOP_WAIT_MS);
+      expect(await track(id)).toMatchObject({ arrival: "final_hop", retryAfterSec: 15 });
+      vi.setSystemTime(NOW + LAST_HOP_UNREAD_MS);
+      await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE", retryable: true });
+      vi.setSystemTime(NOW + BRIDGE_WAIT_MS);
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
     });
 
     it("gives a second deposit under one build its own wait for the last hop", async () => {

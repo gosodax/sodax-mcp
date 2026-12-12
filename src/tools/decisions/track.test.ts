@@ -126,9 +126,10 @@ describe("what follows a tracked bridge", () => {
     expect(sent.nextStep).toContain(`hub transaction ${HUB_TX}`);
     expect(sent.nextStep).toContain("Base");
     expect(sent.nextStep).not.toMatch(/\bswap\b/);
-    // The hub pays it out through Base's rate limit: a late one is a wait, not a support case.
-    expect(sent.nextStep).toContain("waiting for Base's rate limit");
-    expect(sent.nextStep).not.toContain("if they aren't there in 15 minutes");
+    // The hub pays it out through Base's rate limit, and the relay doesn't wait for a used-up one to refill.
+    expect(sent.nextStep).toContain("stopped by Base's rate limit");
+    expect(sent.nextStep).toContain("have the delivery checked and completed");
+    expect(sent.nextStep).not.toContain("on their own");
   });
 });
 

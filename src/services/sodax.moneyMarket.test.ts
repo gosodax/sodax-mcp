@@ -21,6 +21,7 @@ import {
   toFunctionSignature,
 } from "viem";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { logger } from "./logger.js";
 import { MM_ACTIONS, type MmInAction, type MmOutAction } from "./moneyMarket/types.js";
 import {
   type MmInParams,
@@ -36,7 +37,7 @@ import {
   mmPoolReserve,
   mmReserves,
   mmUserSummary,
-  simulateHubTx,
+  simulateHubTxs,
   simulateMmDeposit,
   simulateMmMessage,
   spokeClients,
@@ -66,7 +67,7 @@ const reverted = () => named("ContractFunctionExecutionError", named("ContractFu
 
 // Only what the stubs replace: each takes one request object.
 type Read = (request: never) => Promise<unknown>;
-type Client = { multicall: Read; readContract: Read; call: Read };
+type Client = { multicall: Read; readContract: Read; call: Read; simulateCalls: Read };
 /** The hub's client, the one every hub read here goes through. */
 const hubClient = () =>
   (spokeClients() as unknown as { hubProvider: { publicClient: Client } }).hubProvider.publicClient;
@@ -834,25 +835,70 @@ describe("buildMmDeposit", () => {
   });
 });
 
-describe("simulateHubTx", () => {
-  const tx = { from: USER, to: spokeChainConfig.sonic.addresses.walletRouter, value: 0n, data: "0x65a3b0a5" };
+describe("simulateHubTxs", () => {
+  const tx = { to: spokeChainConfig.sonic.addresses.walletRouter, value: 0n, data: "0x65a3b0a5" };
+  const approve = { to: USDC.address, value: 0n, data: "0x095ea7b3" };
 
-  it("is an eth_call of the transaction from its sender: a yes when it returns", async () => {
+  it("is an eth_call of a lone transaction from its sender: a yes when it returns", async () => {
     const call = vi.spyOn(hubClient(), "call").mockResolvedValue({ data: "0x" } as never);
-    expect(await simulateHubTx(tx)).toBe(true);
-    expect(call).toHaveBeenCalledWith({ account: USER, to: tx.to, value: 0n, data: tx.data });
+    expect(await simulateHubTxs(USER, [tx])).toBe(true);
+    expect(call).toHaveBeenCalledWith({ account: USER, ...tx });
   });
 
   it("is a no when the hub reverts it", async () => {
     vi.spyOn(hubClient(), "call").mockRejectedValue(named("CallExecutionError", named("ExecutionRevertedError")));
-    expect(await simulateHubTx(tx)).toBe(false);
+    expect(await simulateHubTxs(USER, [tx])).toBe(false);
   });
 
   it("fails as a bare error when the call can't be made", async () => {
     vi.spyOn(hubClient(), "call").mockRejectedValue(requestFailed());
-    const error = await simulateHubTx(tx).catch((caught: Error) => caught);
+    const error = await simulateHubTxs(USER, [tx]).catch((caught: Error) => caught);
     expect(error).toBeInstanceOf(Error);
     expect(String((error as Error).message)).not.toContain("rpc.example");
+  });
+
+  // An approve the route pulls on isn't mined yet: both run in one eth_simulateV1, in order.
+  it("runs an approve and the route in order: a yes only when each succeeds", async () => {
+    const results = (...statuses: string[]) => ({ results: statuses.map(status => ({ status })) }) as never;
+    const simulateCalls = vi.spyOn(hubClient(), "simulateCalls").mockResolvedValue(results("success", "success"));
+    expect(await simulateHubTxs(USER, [approve, tx])).toBe(true);
+    expect(simulateCalls).toHaveBeenCalledWith({ account: USER, calls: [approve, tx] });
+    simulateCalls.mockResolvedValue(results("success", "failure"));
+    expect(await simulateHubTxs(USER, [approve, tx])).toBe(false);
+    simulateCalls.mockResolvedValue(results("success"));
+    expect(await simulateHubTxs(USER, [approve, tx])).toBe(false);
+  });
+
+  // As viem throws them (live: a stub RPC answering -32601, -32004 and -32000 to eth_simulateV1).
+  const rpcError = (name: string, code: number) => Object.assign(named(name), { code });
+
+  it.each([
+    ["MethodNotFoundRpcError", -32601],
+    ["MethodNotSupportedRpcError", -32004],
+  ])("is unknown where the RPC doesn't serve eth_simulateV1 (%s), logged as such", async (name, code) => {
+    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    vi.spyOn(hubClient(), "simulateCalls").mockRejectedValue(rpcError(name, code));
+    expect(await simulateHubTxs(USER, [approve, tx])).toBeUndefined();
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ "error.type": name }), expect.any(String));
+    expect(JSON.stringify(error.mock.calls)).not.toContain("rpc.example");
+  });
+
+  it("fails as a bare error when the RPC can't run them otherwise, logged under the cause's name", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    vi.spyOn(hubClient(), "simulateCalls").mockRejectedValue(rpcError("InvalidInputRpcError", -32000));
+    const error = await simulateHubTxs(USER, [approve, tx]).catch((caught: Error) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(String((error as Error).message)).not.toContain("rpc.example");
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ "sdk.call": "hub simulation", "error.type": "InvalidInputRpcError" }),
+      "Chain read",
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("rpc.example");
+  });
+
+  it("never reads a lone eth_call's missing method as eth_simulateV1's", async () => {
+    vi.spyOn(hubClient(), "call").mockRejectedValue(rpcError("MethodNotFoundRpcError", -32601));
+    await expect(simulateHubTxs(USER, [tx])).rejects.toThrow();
   });
 });
 

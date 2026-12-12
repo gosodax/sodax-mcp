@@ -21,6 +21,7 @@ import { MM_LATEST_SEND_MS } from "./records.js";
 import {
   type PayoutRoom,
   capLeft,
+  capOffered,
   isBnUsd,
   payoutRoom,
   reserveRoom,
@@ -161,9 +162,22 @@ const unbounded = (reason: MmRefusal, message: string, more: Record<string, unkn
     recovery: ask("amount"),
   });
 
+/** A cap's refusal, by the action it caps. */
+const CAP_WORDS = {
+  supply: (symbol: string) => ({
+    some: (left: string) => `The lending pool's ${symbol} supply cap leaves room for ${left}.`,
+    none: `The lending pool's ${symbol} supply cap is reached: it takes no more now.`,
+  }),
+  borrow: (symbol: string) => ({
+    some: (left: string) => `The lending pool's ${symbol} borrow cap leaves ${left} to borrow.`,
+    none: `The lending pool's ${symbol} borrow cap is reached: it lends no more now.`,
+  }),
+};
+
 /**
  * The reserve takes `action` of `amount` now: not retired, paused or frozen, borrowing on, under its cap, liquidity
- * enough. A withdraw or a repay still works on a frozen reserve.
+ * enough. A withdraw or a repay still works on a frozen reserve. Over either, the least of the two is offered, so
+ * the amount offered passes both.
  */
 export function checkReserve(reserve: MmReserve, action: MmAction, amount: bigint, side: ChainSide): void {
   const { symbol } = side.token;
@@ -171,26 +185,17 @@ export function checkReserve(reserve: MmReserve, action: MmAction, amount: bigin
   if (shut) throw closed(shut, SHUT[shut](symbol, action), action);
   const most = (vaultUnits: bigint) => toChainUnits(vaultUnits, reserve, side);
   const asked = toVaultUnits(amount, side, reserve);
-  // Checked against the cap as the pool would now; the amount offered leaves the interest until a late build runs.
-  const capped = (on: "supply" | "borrow") => {
-    const left = capLeft(reserve, on);
-    return action === on && left !== null && asked > left;
-  };
-  const offered = (on: "supply" | "borrow") => most(capLeft(reserve, on, MM_LATEST_SEND_MS) ?? 0n);
-  if (capped("supply")) {
-    throw tooLarge("supply_cap", side, offered("supply"), {
-      some: left => `The lending pool's ${symbol} supply cap leaves room for ${left}.`,
-      none: `The lending pool's ${symbol} supply cap is reached: it takes no more now.`,
-    });
+  // The pool weighs a cap against the total with interest to the block: checked against what is left once a build
+  // sent at the latest runs, and offered with more interest left, so the offer passes this when prepared again.
+  const capped = action === "supply" || action === "borrow" ? action : undefined;
+  const room = capped ? capLeft(reserve, capped, MM_LATEST_SEND_MS) : null;
+  const liquidity = isInAction(action) ? null : reserve.availableLiquidity;
+  if (!(room !== null && asked > room) && !(liquidity !== null && asked > liquidity)) return;
+  const offer = capped ? capOffered(reserve, capped) : null;
+  if (capped && offer !== null && (liquidity === null || offer <= liquidity)) {
+    throw tooLarge(`${capped}_cap`, side, most(offer), CAP_WORDS[capped](symbol));
   }
-  if (capped("borrow")) {
-    throw tooLarge("borrow_cap", side, offered("borrow"), {
-      some: left => `The lending pool's ${symbol} borrow cap leaves ${left} to borrow.`,
-      none: `The lending pool's ${symbol} borrow cap is reached: it lends no more now.`,
-    });
-  }
-  const liquidity = reserve.availableLiquidity;
-  if (!isInAction(action) && asked > liquidity) {
+  if (liquidity !== null) {
     throw tooLarge(
       "liquidity",
       side,
@@ -243,7 +248,7 @@ const PAYOUT_ELSEWHERE =
 /**
  * A withdraw or a borrow paid out to `side`: the vault holds `amount` of its chain's token and the chain's rate limit
  * lets it out now, where it can be read (`rateLimitUnchecked` on the room returned says it wasn't). The bucket is every
- * user's: it can be used up between this check and the last hop, which then waits for the refill. `amountFor` gives
+ * user's: it can be used up between this check and the last hop, which then can't be delivered until it refills. `amountFor` gives
  * the action's amount that pays a given amount out, where a partner fee comes out of it: what a refusal offers.
  */
 export async function checkPayout(

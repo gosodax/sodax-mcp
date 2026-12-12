@@ -225,7 +225,7 @@ describe("a prepared action's decision", () => {
   it("says a payout chain's rate limit wasn't checked where it can't be read, and not otherwise", () => {
     const { action, nextStep } = send(MM_NON_EVM["withdraw to Solana"]);
     expect(nextStep).toContain(
-      "SODAX holds the amount for Solana, but Solana's rate limit, which every user's payouts share, can't be read here: if it is used up, the payout waits until it refills.",
+      "SODAX holds the amount for Solana, but Solana's rate limit, which every user's payouts share, can't be read here: if it is used up, the payout can't be delivered until it refills.",
     );
     // Another family's address is never the signer's own.
     expect(action.confirm).toMatchObject({ receive: { chain: "solana" }, warnings: [] });
@@ -234,25 +234,34 @@ describe("a prepared action's decision", () => {
 
   it("says a borrow's partner fee, and puts it in the summary the user confirms", () => {
     const { action, nextStep } = send(MM_READY["borrow, partner fee"]);
-    expect(nextStep).toContain("get 4.95 USDC once a 0.05 USDC partner fee is taken from the amount borrowed");
+    // The debt is what is borrowed, the fee included: said and confirmed apart from what is paid out.
+    expect(nextStep).toContain(
+      "borrow 5 USDC against their position, a debt that accrues interest, and get 4.95 USDC once a 0.05 USDC partner fee is taken from it",
+    );
     expect(action.confirm).toMatchObject({
       receive: { amount: "4.95" },
+      debt: { amount: "5", symbol: "USDC", chain: "0xa4b1.arbitrum" },
       partnerFee: { amount: "0.05", symbol: "USDC" },
     });
     expect(send(MM_READY.borrow).action.confirm).not.toHaveProperty("partnerFee");
   });
 
   it("has a NEAR wallet register the recipient's storage first, then send the withdraw", () => {
-    const { nextStep } = send(MM_NON_EVM["withdraw on NEAR, registering the recipient"]);
+    const { action, nextStep } = send(MM_NON_EVM["withdraw on NEAR, registering the recipient"]);
     expect(nextStep).toContain(
       "have their NEAR wallet send the steps in order, each mined before the next. Each is one transaction from signerId",
     );
-    expect(nextStep).toContain("The first registers the recipient's storage for USDC on NEAR: a one-time deposit");
+    expect(nextStep).toContain(
+      "The first registers the recipient's storage for USDC on NEAR: a one-time deposit of 0.00125 NEAR from the user's wallet.",
+    );
+    expect(action.confirm).toMatchObject({ storageDeposit: { amount: "0.00125", symbol: "NEAR", chain: "near" } });
+    expect(send(MM_READY.withdraw).action.confirm).not.toHaveProperty("storageDeposit");
   });
 
   it("says a borrow is a debt", () => {
     const { action, nextStep } = send(MM_READY.borrow);
     expect(nextStep).toContain("they borrow 5 USDC against their position, a debt that accrues interest");
+    expect(action.confirm).toMatchObject({ debt: { amount: "5", symbol: "USDC" } });
     expect(nextStep).toContain("health factor goes from none (no debt) to 3.20");
     expect(action.confirm).toMatchObject({ warnings: [] });
   });
@@ -375,10 +384,10 @@ describe("what follows a tracked money market action", () => {
     const unseen = tracked(action, { status: "delivered", arrival: "final_hop", hubTxHash: HUB_TX }, BASE);
     expect(unseen).toMatchObject({ terminal: true, outcome: "sent" });
     expect(unseen.nextStep).toContain("this server can't see them arrive");
-    // A payout held by Base's used-up rate limit waits for days: that is said as a wait, not a support case.
-    expect(unseen.nextStep).toContain("waiting for Base's rate limit");
-    expect(unseen.nextStep).toContain("the tokens aren't lost and arrive on their own");
-    expect(unseen.nextStep).not.toContain("if they aren't there in 15 minutes");
+    // A payout Base's used-up rate limit stops isn't retried until it refills: support has it completed.
+    expect(unseen.nextStep).toContain("stopped by Base's rate limit");
+    expect(unseen.nextStep).toContain("they aren't lost");
+    expect(unseen.nextStep).not.toContain("on their own");
     const arrived = tracked(action, { status: "delivered", arrival: "confirmed", dstTxHash: "0xdd" }, BASE);
     expect(arrived).toMatchObject({ terminal: true, outcome: "succeeded" });
     expect(arrived.nextStep).toBe(

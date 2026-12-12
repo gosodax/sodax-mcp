@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.gosodax/sodax-mcp",
   "title": "SODAX MCP",
-  "description": "Cross-network DeFi data, SDK docs, and swap tools that quote and track swaps the user's wallet signs",
+  "description": "DeFi data, SDK docs, and swap, bridge, leverage and money market tools the user's wallet signs",
   "version": "2.0.0",
   "repository": {
     "url": "https://github.com/gosodax/sodax-mcp",
@@ -28,13 +28,13 @@
         },
         {
           "name": "x-sodax-partner-address",
-          "description": "EVM address that receives your partner fee on swaps and bridges. Set with x-sodax-partner-fee-bps",
+          "description": "EVM address that receives your partner fee on swaps, bridges, vault deposits and money market borrows. Set with x-sodax-partner-fee-bps",
           "isRequired": false,
           "isSecret": false
         },
         {
           "name": "x-sodax-partner-fee-bps",
-          "description": "Partner fee on swaps and bridges, in basis points from 1 to 100. Set with x-sodax-partner-address",
+          "description": "Partner fee on swaps, bridges, vault deposits and money market borrows, in basis points from 1 to 100. Set with x-sodax-partner-address",
           "isRequired": false,
           "isSecret": false
         }
@@ -184,11 +184,11 @@
     },
     {
       "name": "sodax_resolve_token",
-      "description": "Look up a token on a chain: address, decimals and hub asset (swap tools)"
+      "description": "Look up a token on a chain: address, decimals and hub asset (swap, bridge, leverage and money market tools)"
     },
     {
       "name": "sodax_get_balance",
-      "description": "Read a wallet's native balance on a chain and, optionally, one token's (swap tools)"
+      "description": "Read a wallet's native balance on a chain and, optionally, one token's (swap, bridge, leverage and money market tools)"
     },
     {
       "name": "sodax_swap_price",
@@ -205,6 +205,78 @@
     {
       "name": "sodax_swap_cancel",
       "description": "Cancel a submitted swap that hasn't been filled (swap tools)"
+    },
+    {
+      "name": "sodax_bridge_tokens",
+      "description": "List the tokens that bridge from one chain to another, each with the token it arrives as (bridge tools)"
+    },
+    {
+      "name": "sodax_bridge_preview",
+      "description": "Preview what a bridge would deliver and the most its route takes now; builds nothing (bridge tools)"
+    },
+    {
+      "name": "sodax_bridge_prepare",
+      "description": "Prepare a bridge: the transactions the user's wallet signs (bridge tools)"
+    },
+    {
+      "name": "sodax_bridge_submit_and_track",
+      "description": "Submit and track a bridge once the user's wallet has sent it (bridge tools)"
+    },
+    {
+      "name": "sodax_leverage_vaults",
+      "description": "List the leveraged yield vaults with their asset and net yield (leverage tools)"
+    },
+    {
+      "name": "sodax_leverage_position",
+      "description": "Read an address's shares in each vault and what they redeem for now (leverage tools)"
+    },
+    {
+      "name": "sodax_leverage_quote",
+      "description": "Price a vault deposit or withdraw; builds and holds nothing (leverage tools)"
+    },
+    {
+      "name": "sodax_leverage_deposit_prepare",
+      "description": "Prepare a vault deposit: the transactions the user's wallet signs (leverage tools)"
+    },
+    {
+      "name": "sodax_leverage_withdraw_prepare",
+      "description": "Prepare a vault withdraw: the message the user's wallet signs (leverage tools)"
+    },
+    {
+      "name": "sodax_leverage_submit_and_track",
+      "description": "Submit and track a vault deposit or withdraw once sent (leverage tools)"
+    },
+    {
+      "name": "sodax_leverage_cancel",
+      "description": "Cancel a submitted vault deposit that hasn't been filled (leverage tools)"
+    },
+    {
+      "name": "sodax_mm_markets",
+      "description": "List the money market reserves with rates, caps, liquidity and what each chain can take and pay out (money market tools)"
+    },
+    {
+      "name": "sodax_mm_position",
+      "description": "Read an address's money market position: supplied, borrowed, health factor and what can still be withdrawn or borrowed (money market tools)"
+    },
+    {
+      "name": "sodax_mm_supply_prepare",
+      "description": "Prepare a money market supply: the transactions the user's wallet signs (money market tools)"
+    },
+    {
+      "name": "sodax_mm_withdraw_prepare",
+      "description": "Prepare a money market withdraw: the message the user's wallet signs (money market tools)"
+    },
+    {
+      "name": "sodax_mm_borrow_prepare",
+      "description": "Prepare a money market borrow: the message the user's wallet signs (money market tools)"
+    },
+    {
+      "name": "sodax_mm_repay_prepare",
+      "description": "Prepare a money market repay: the transactions the user's wallet signs (money market tools)"
+    },
+    {
+      "name": "sodax_mm_submit_and_track",
+      "description": "Submit and track a money market action once the user's wallet has sent it (money market tools)"
     },
     {
       "name": "docs_health",

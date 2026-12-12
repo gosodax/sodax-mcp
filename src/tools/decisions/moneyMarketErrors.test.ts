@@ -23,7 +23,12 @@ import {
   checkSupplyRoom,
   checkWithin,
 } from "../../services/moneyMarket/guards.js";
-import { prepareBorrow, prepareSupply, prepareWithdraw } from "../../services/moneyMarket/prepare.js";
+import {
+  prepareBorrow,
+  prepareSupply,
+  prepareWithdraw,
+  simulationUnserved,
+} from "../../services/moneyMarket/prepare.js";
 import { payoutRoom, reserveFor, supplyRoom } from "../../services/moneyMarket/reserves.js";
 import { ActionError } from "../../services/shared/errors.js";
 import { ask as askFor } from "../../services/shared/recovery.js";
@@ -289,5 +294,15 @@ describe("a simulation the hub refused", () => {
     expect(decision).toMatchObject({ terminal: true, nextAction: { type: "done" } });
     expect(decision.outcome).toBeUndefined();
     expect(decision.nextStep).toContain("The simulation gives no reason");
+  });
+
+  // A Sonic RPC that doesn't serve eth_simulateV1 is the operator's to fix: retrying doesn't change it.
+  it("ends the calls, never retried, where this server's Sonic RPC can't run it", () => {
+    const error = simulationUnserved("supply");
+    const decision = decideError(error, { tool: SUPPLY, args: TOOL_ARGS[SUPPLY] });
+    expect(contractBreaks(decision)).toEqual([]);
+    expect(decision).toMatchObject({ terminal: true, nextAction: { type: "done" } });
+    expect(decision.nextStep).toContain("Its operator has to point it at an RPC that does");
+    expect(decision.nextStep).not.toMatch(/call .* again/i);
   });
 });

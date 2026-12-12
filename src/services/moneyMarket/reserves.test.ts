@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toChain } from "../shared/resolver.js";
-import { mmReserves, spokeRateLimit, vaultShares } from "../sodax.js";
+import { MM_SNAPSHOT_MAX_AGE_MS, mmReserves, spokeRateLimit, vaultShares } from "../sodax.js";
 import {
   ARBITRUM,
   ARB_USDC,
@@ -18,7 +18,17 @@ import {
   sharesOf,
   units,
 } from "./__fixtures__/reads.js";
-import { clearMarketsCache, listMarkets, payoutRoom, reserveFor, supplyRoom, tokensOf } from "./reserves.js";
+import { MM_LATEST_SEND_MS } from "./records.js";
+import {
+  capLeft,
+  capOffered,
+  clearMarketsCache,
+  listMarkets,
+  payoutRoom,
+  reserveFor,
+  supplyRoom,
+  tokensOf,
+} from "./reserves.js";
 
 vi.mock("../sodax.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../sodax.js")>()),
@@ -366,5 +376,36 @@ describe("one token's reserve and rooms", () => {
     const sonicUsdc = "0x29219dd400f2Bf60E5a23d13Be72B486D4038894";
     expect(await supplyRoom("sonic", sonicUsdc)).toEqual({ supported: false, room: 0n });
     expect(await payoutRoom("sonic", sonicUsdc)).toMatchObject({ held: 0n, available: 0n });
+  });
+});
+
+describe("a cap's room offered", () => {
+  // Totals of a few base units round the parts away: what is offered still passes the check (a send window of interest,
+  // rounded up) when prepared again at the window's end from a snapshot 30 s old, the total grown and rounded up.
+  const SECONDS = BigInt((MM_LATEST_SEND_MS + MM_SNAPSHOT_MAX_AGE_MS) / 1000);
+  it.each(
+    [1, 7, 12_345, 4_999_999, 99_999_999, 300_000_000].flatMap(total =>
+      [0.5, 4.2, 20].map(apy => [total, apy] as const),
+    ),
+  )("passes the check later at a total of %s base units and an APY of %s", (total, apy) => {
+    const used = BigInt(total);
+    // Room past what the window's interest alone takes.
+    const cap = used + used / 100n + 1_000n;
+    for (const action of ["supply", "borrow"] as const) {
+      const at = (total: bigint) =>
+        reserve(
+          action === "supply"
+            ? { supplyCap: cap, totalSupplied: total, supplyApyPercent: apy }
+            : { borrowCap: cap, totalBorrowed: total, borrowApyPercent: apy },
+        );
+      const offered = capOffered(at(used), action) ?? 0n;
+      const scale = 100_000n * 365n * 24n * 3600n;
+      const grownIn = (seconds: bigint) =>
+        used + (used * BigInt(Math.round(apy * 1000)) * seconds + scale - 1n) / scale;
+      expect(offered, action).toBeLessThanOrEqual(capLeft(at(grownIn(SECONDS)), action, MM_LATEST_SEND_MS) ?? 0n);
+      // And what the check lets through fits the pool when sent at the latest, its total grown and rounded up.
+      const room = capLeft(at(used), action, MM_LATEST_SEND_MS) ?? 0n;
+      expect(room + grownIn(BigInt(MM_LATEST_SEND_MS / 1000)), action).toBeLessThanOrEqual(cap);
+    }
   });
 });

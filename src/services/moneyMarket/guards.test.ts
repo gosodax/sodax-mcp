@@ -113,26 +113,49 @@ describe("the reserve's state", () => {
   });
 
   // The pool weighs a cap against the total with interest to the block: an amount offered at the room now would be
-  // refused by the next prepare, and by the pool when the build runs.
-  it.each([
-    ["supply", { supplyCap: units(300_100), totalSupplied: units(300_000), supplyApyPercent: 4.2 }],
-    ["borrow", { borrowCap: units(100_100), totalBorrowed: units(100_000), borrowApyPercent: 6.5 }],
-  ] as const)(
-    "offers a %s over the cap an amount that still fits once the total earned interest",
-    async (action, at) => {
-      const capped = reserve(at);
-      const refusal = await refusalOf(() => checkReserve(capped, action, usdc(101), SIDE));
+  // refused by the next prepare, and by the pool when the build runs. Over a spread of APYs, as rounding differs.
+  const SNAPSHOT_SEC = 30n;
+  const WINDOW_SEC = 35n * 60n;
+  it.each(
+    (["supply", "borrow"] as const).flatMap(action => [0.01, 1, 4, 4.2, 6.5, 20].map(apy => [action, apy] as const)),
+  )(
+    "offers a %s over the cap, at an APY of %s, an amount that still fits once the total earned interest",
+    async (action, apy) => {
+      const used = units(300_000);
+      const cap = units(300_100);
+      const at = (total: bigint) =>
+        reserve(
+          action === "supply"
+            ? { supplyCap: cap, totalSupplied: total, supplyApyPercent: apy }
+            : { borrowCap: cap, totalBorrowed: total, borrowApyPercent: apy },
+        );
+      // The total so many seconds on, at the APY: at least what accrues.
+      const grownBy = (seconds: bigint) =>
+        used + (used * BigInt(Math.round(apy * 1000)) * seconds) / (100_000n * 525_600n * 60n);
+      const refusal = await refusalOf(() => checkReserve(at(used), action, usdc(101), SIDE));
       const offered = parseUnits(String(refusal.details?.maxAmount), 6);
       expect(offered).toBeLessThan(usdc(100));
-      expect(offered).toBeGreaterThan(usdc(99));
-      // The total as it is 35 minutes on (sign window and grace), at the APY: at least what accrues.
-      const apy = "supplyApyPercent" in at ? at.supplyApyPercent : at.borrowApyPercent;
-      const used = "totalSupplied" in at ? at.totalSupplied : at.totalBorrowed;
-      const later = used + (used * BigInt(Math.round(apy * 1000)) * 35n) / (100_000n * 525_600n);
-      const grown = reserve("totalSupplied" in at ? { ...at, totalSupplied: later } : { ...at, totalBorrowed: later });
-      expect(() => checkReserve(grown, action, offered, SIDE)).not.toThrow();
-      // Checked against the room now, as the pool would.
-      expect(() => checkReserve(capped, action, usdc(100), SIDE)).not.toThrow();
+      expect(offered).toBeGreaterThan(usdc(90));
+      // Offered from a snapshot up to 30 s old, then prepared again at the end of the send window: it passes.
+      expect(() => checkReserve(at(grownBy(SNAPSHOT_SEC + WINDOW_SEC)), action, offered, SIDE)).not.toThrow();
+      // Then sent at the latest, it still fits the pool's own sum, in the reserve's 18 decimals.
+      expect(offered * 10n ** 12n + grownBy(SNAPSHOT_SEC + 2n * WINDOW_SEC)).toBeLessThanOrEqual(cap);
+      // An amount asked is held to the room once a build sent at the latest runs: the room now exactly is refused.
+      if (apy >= 1) await refusalOf(() => checkReserve(at(used), action, usdc(100), SIDE));
+    },
+  );
+
+  // Each bound offers its own most: only the lesser passes the other.
+  it.each([
+    ["the cap", { borrowCap: units(100_050), availableLiquidity: units(80) }, "50", "borrow_cap"],
+    ["the liquidity", { borrowCap: units(100_080), availableLiquidity: units(50) }, "50", "liquidity"],
+  ] as const)(
+    "offers a borrow over both its cap and the liquidity the lesser, here %s",
+    async (_, at, most, reason) => {
+      const both = reserve({ ...at, totalBorrowed: units(100_000), borrowApyPercent: 0 });
+      const refusal = await refusalOf(() => checkReserve(both, "borrow", usdc(90), SIDE));
+      expect(refusal).toMatchObject({ details: { reason, maxAmount: most } });
+      expect(() => checkReserve(both, "borrow", usdc(Number(most)), SIDE)).not.toThrow();
     },
   );
 

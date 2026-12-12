@@ -22,7 +22,7 @@ import {
   mmOutPayload,
   recipientReady,
   routesCalls,
-  simulateHubTx,
+  simulateHubTxs,
   simulateMmDeposit,
   simulateMmMessage,
   tokenAllowance,
@@ -65,7 +65,7 @@ vi.mock("../sodax.js", async importOriginal => {
     mmInPayload: vi.fn(actual.mmInPayload),
     mmOutPayload: vi.fn(actual.mmOutPayload),
     recipientReady: vi.fn(),
-    simulateHubTx: vi.fn(),
+    simulateHubTxs: vi.fn(),
     simulateMmDeposit: vi.fn(),
     simulateMmMessage: vi.fn(),
     tokenAllowance: vi.fn(),
@@ -132,7 +132,7 @@ beforeEach(() => {
   vi.mocked(mmInPayload).mockClear();
   vi.mocked(mmOutPayload).mockClear();
   vi.mocked(recipientReady).mockReset().mockResolvedValue(true);
-  vi.mocked(simulateHubTx).mockReset().mockResolvedValue(true);
+  vi.mocked(simulateHubTxs).mockReset().mockResolvedValue(true);
   vi.mocked(simulateMmDeposit).mockReset().mockResolvedValue(true);
   vi.mocked(simulateMmMessage).mockReset().mockResolvedValue(true);
   vi.mocked(tokenAllowance).mockReset().mockResolvedValue(0n);
@@ -188,7 +188,7 @@ describe("a supply", () => {
     });
     expect(tokenAllowance).toHaveBeenCalledWith(ARBITRUM, ARB_USDC.address, ADDRESS, ASSET_MANAGER);
     // The hub runs a spoke's deposit only through the relay: no transaction of the hub's own to run or record.
-    expect(simulateHubTx).not.toHaveBeenCalled();
+    expect(simulateHubTxs).not.toHaveBeenCalled();
     expect(await kept(quote)).not.toHaveProperty("hubCalldata");
   });
 
@@ -619,7 +619,7 @@ describe("a withdraw", () => {
       dstChainKey: ARBITRUM,
     });
     expect(record).not.toHaveProperty("hubCalldata");
-    expect(simulateHubTx).not.toHaveBeenCalled();
+    expect(simulateHubTxs).not.toHaveBeenCalled();
     expect(walletBalance).not.toHaveBeenCalled();
   });
 
@@ -787,6 +787,8 @@ describe("a borrow", () => {
     const low = await borrow({ amount: "140", toChain: "base" });
     expect(low).toMatchObject({ lowHealthFactor: true, healthFactor: { before: 2 } });
     expect(low.receive).toMatchObject({ chain: { key: BASE }, address: BASE_USDC.address });
+    // Paid out on Base, owed by the position on Arbitrum, where it was signed.
+    expect(low.debt).toEqual({ amount: "140", symbol: "USDC", chain: expect.objectContaining({ key: ARBITRUM }) });
     expect(low.steps).toHaveLength(1);
   });
 
@@ -810,12 +812,17 @@ describe("a borrow", () => {
     const quote = await asKey(() =>
       prepareBorrow({ chain: "arbitrum", token: "USDC", amount: "100", address: ADDRESS }, fee),
     );
-    expect(quote).toMatchObject({ receive: { amount: "99" }, partnerFee: { amount: "1", address: fee.address } });
+    expect(quote).toMatchObject({
+      receive: { amount: "99" },
+      debt: { amount: "100", symbol: "USDC" },
+      partnerFee: { amount: "1", address: fee.address },
+    });
     expect(mmOutPayload).toHaveBeenCalledWith(
       "borrow",
       expect.objectContaining({ amount: usdc(100), partnerFee: fee }),
     );
     expect((await borrow()).partnerFee).toBeUndefined();
+    expect((await withdraw()).debt).toBeUndefined();
   });
 
   it("offers, over the payout room, the largest borrow whose payout after the partner fee fits", async () => {
@@ -1136,12 +1143,13 @@ describe("from Sonic, where the wallet router runs the calls in the user's own t
   const SONIC_USDC = "0x29219dd400f2Bf60E5a23d13Be72B486D4038894";
   const onSonic = { chain: SONIC, token: "USDC" };
   const sentTx = (quote: MmQuote) => evm(quote).at(-1)?.tx;
+  // Every step, in the order the wallet sends them, from the sender.
   const simulated = (quote: MmQuote) => {
-    const tx = sentTx(quote);
-    return { from: tx?.from, to: tx?.to, value: BigInt(tx?.value ?? "0x0"), data: tx?.data };
+    const txs = evm(quote).map(({ tx }) => tx);
+    return [txs.at(-1)?.from, txs.map(({ to, value, data }) => ({ to, value: BigInt(value), data }))] as const;
   };
 
-  it("supplies with an approve to the sender's own hub wallet, which pulls the token, and leaves the route unsimulated until it is mined", async () => {
+  it("supplies with an approve to the sender's own hub wallet, which pulls the token, and simulates the approve then the route", async () => {
     const quote = await supply(onSonic);
     const [approve, deposit] = evm(quote);
     expect(approve).toMatchObject({
@@ -1153,14 +1161,44 @@ describe("from Sonic, where the wallet router runs the calls in the user's own t
     expect(deposit).toMatchObject({ kind: "supply", chainId: 146, tx: { from: ADDRESS, to: ROUTER, value: "0x0" } });
     expect(quote.batch).toMatchObject({ replaces: ["approve", "supply"] });
     expect(tokenAllowance).toHaveBeenCalledWith(SONIC, SONIC_USDC, ADDRESS, HUB_WALLET);
-    // The pull fails until the approve is mined: nothing to call yet, and nothing to send to a spoke's simulation.
-    expect(simulateHubTx).not.toHaveBeenCalled();
+    // The route pulls on the approve: both run, in order, in one simulation; nothing goes to a spoke's.
+    expect(simulateHubTxs).toHaveBeenCalledOnce();
+    expect(simulateHubTxs).toHaveBeenCalledWith(ADDRESS, [
+      { to: SONIC_USDC, value: 0n, data: approve?.tx.data },
+      { to: ROUTER, value: 0n, data: deposit?.tx.data },
+    ]);
     expect(simulateMmDeposit).not.toHaveBeenCalled();
     expect(await kept(quote)).toMatchObject({
       srcChainKey: SONIC,
       hubWallet: HUB_WALLET,
       hubCalldata: deposit?.tx.data,
     });
+  });
+
+  it("refuses, for good, a supply its Sonic RPC can't check with its approve, never sending it unchecked", async () => {
+    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    vi.mocked(simulateHubTxs).mockResolvedValueOnce(undefined);
+    await expect(supply(onSonic)).rejects.toMatchObject({
+      code: "UPSTREAM_UNAVAILABLE",
+      retryable: false,
+      message: expect.stringContaining("eth_simulateV1"),
+    });
+    // The operator's to fix: alerted, by tool and reason, never by the RPC's URL.
+    expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({ alert: "moneyMarket_error", "gen_ai.tool.name": "sodax_mm_supply_prepare" }),
+      expect.any(String),
+    );
+    error.mockRestore();
+  });
+
+  it("refuses a supply whose route the hub would revert once its approve is mined", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    vi.mocked(simulateHubTxs).mockResolvedValueOnce(false);
+    await expect(supply(onSonic)).rejects.toMatchObject({
+      code: "MONEY_MARKET_REJECTED",
+      details: { reason: "hub_refused" },
+    });
+    warn.mockRestore();
   });
 
   it("refuses a deposit from Sonic built to anything but the wallet router as this server's fault", async () => {
@@ -1174,9 +1212,9 @@ describe("from Sonic, where the wallet router runs the calls in the user's own t
     vi.mocked(tokenAllowance).mockResolvedValue(usdc(1));
     const quote = await supply(onSonic);
     expect(evm(quote).map(({ kind }) => kind)).toEqual(["supply"]);
-    expect(simulateHubTx).toHaveBeenCalledWith(simulated(quote));
+    expect(simulateHubTxs).toHaveBeenCalledWith(...simulated(quote));
     const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
-    vi.mocked(simulateHubTx).mockResolvedValueOnce(false);
+    vi.mocked(simulateHubTxs).mockResolvedValueOnce(false);
     await expect(supply(onSonic)).rejects.toMatchObject({
       code: "MONEY_MARKET_REJECTED",
       details: { reason: "hub_refused" },
@@ -1190,7 +1228,7 @@ describe("from Sonic, where the wallet router runs the calls in the user's own t
     expect(evm(quote).map(({ kind }) => kind)).toEqual(["supply"]);
     expect(sentTx(quote)).toMatchObject({ to: ROUTER, value: `0x${units(2, 18).toString(16)}` });
     expect(tokenAllowance).not.toHaveBeenCalled();
-    expect(simulateHubTx).toHaveBeenCalledWith(simulated(quote));
+    expect(simulateHubTxs).toHaveBeenCalledWith(...simulated(quote));
   });
 
   it("repays the position of the address on Sonic the same way", async () => {
@@ -1203,7 +1241,7 @@ describe("from Sonic, where the wallet router runs the calls in the user's own t
     const quote = await asKey(() => prepareRepay({ ...onSonic, amount: "100", address: ADDRESS }));
     expect(positionOf).toHaveBeenCalledWith(SONIC, ADDRESS);
     expect(sentTx(quote)).toMatchObject({ to: ROUTER, value: "0x0" });
-    expect(simulateHubTx).toHaveBeenCalledWith(simulated(quote));
+    expect(simulateHubTxs).toHaveBeenCalledWith(...simulated(quote));
   });
 
   it.each([
@@ -1219,7 +1257,7 @@ describe("from Sonic, where the wallet router runs the calls in the user's own t
       expect(routesCalls({ ...step.tx, value: 0n }, ADDRESS, record.relayData.payload)).toBe(true);
       expect(record).toMatchObject({ dstChainKey: SONIC, hubCalldata: step.tx.data });
       expect(simulateMmMessage).not.toHaveBeenCalled();
-      expect(simulateHubTx).toHaveBeenCalledWith(simulated(quote));
+      expect(simulateHubTxs).toHaveBeenCalledWith(...simulated(quote));
     },
   );
 
@@ -1227,7 +1265,7 @@ describe("from Sonic, where the wallet router runs the calls in the user's own t
     const quote = await withdraw({ ...onSonic, toChain: "arbitrum" });
     expect(await kept(quote)).toMatchObject({ dstChainKey: ARBITRUM });
     const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
-    vi.mocked(simulateHubTx).mockResolvedValueOnce(false);
+    vi.mocked(simulateHubTxs).mockResolvedValueOnce(false);
     await expect(withdraw({ ...onSonic, toChain: "arbitrum" })).rejects.toMatchObject({
       code: "MONEY_MARKET_REJECTED",
       details: { reason: "hub_refused" },

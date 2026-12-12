@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getRelayTransactionPackets } from "../relay.js";
 import { initSodax } from "../sodax.js";
-import { LAST_HOP_WAIT_MS, arrival, clearLastHopMemo } from "./lastHop.js";
+import { LAST_HOP_UNREAD_MS, LAST_HOP_WAIT_MS, arrival, clearLastHopMemo } from "./lastHop.js";
 import type { FollowState } from "./states.js";
 
 vi.mock("../relay.js", () => ({ getRelayTransactionPackets: vi.fn() }));
@@ -39,9 +39,19 @@ describe("arrival", () => {
     expect(await arrival(TO_BASE, other, NOW + LAST_HOP_WAIT_MS)).toHaveProperty("retryAfterSec");
   });
 
-  it("stays on its way when the relay can't be read", async () => {
+  it("waits longer for a relay that can't be read, up to its own ceiling, then says it can't be read", async () => {
     vi.mocked(getRelayTransactionPackets).mockRejectedValue(new Error("down"));
     expect(await arrival(TO_BASE, ON_ITS_WAY, NOW)).toEqual({ ...ON_ITS_WAY, retryAfterSec: 15 });
+    expect(await arrival(TO_BASE, ON_ITS_WAY, NOW + LAST_HOP_UNREAD_MS - 1)).toHaveProperty("retryAfterSec");
+    // Then said as unread, with the hub transaction, never as a payout the relay showed and didn't deliver.
+    await expect(arrival(TO_BASE, ON_ITS_WAY, NOW + LAST_HOP_UNREAD_MS)).rejects.toMatchObject({
+      code: "UPSTREAM_UNAVAILABLE",
+      retryable: true,
+      message: expect.stringContaining(HUB_TX),
+    });
+    // A read that answers is held to the shorter wait, from the same first call.
+    vi.mocked(getRelayTransactionPackets).mockResolvedValue(packet(30, "executing"));
+    expect(await arrival(TO_BASE, ON_ITS_WAY, NOW + LAST_HOP_WAIT_MS)).toEqual(ON_ITS_WAY);
   });
 
   it.each<[string, { dstChainKey: string }, FollowState]>([
