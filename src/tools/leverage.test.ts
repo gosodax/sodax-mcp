@@ -12,7 +12,14 @@ import { checkSent } from "../services/shared/sentTx.js";
 import { HUB_RELAY_ID, decodeSendMessage } from "../services/shared/sourceTx.js";
 import type { EvmStep } from "../services/shared/sources/types.js";
 import { clearUsdBackoff } from "../services/shared/usd.js";
-import { type IntentJson, blockNumber, buildMessage, hubBalances, isHubWallet } from "../services/sodax.js";
+import {
+  type IntentJson,
+  blockNumber,
+  buildMessage,
+  hubBalances,
+  isHubWallet,
+  userHubWallet,
+} from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
 import { getSolverOracle } from "../services/solver.js";
 import { trackWait } from "../services/trackWait.js";
@@ -712,12 +719,17 @@ describe("a vault withdraw", () => {
     expect(out.nextStep).toContain("no token leaves the wallet");
   });
 
-  it("refuses a hub wallet as toAddress, the user's own as a deposit names it or anyone's: no wallet gets it", async () => {
+  it("refuses a hub wallet as toAddress, the signer's from any chain a deposit starts from or anyone's", async () => {
     stubLeverage();
     holding(SHARES);
-    const own = await call("sodax_leverage_withdraw_prepare", { ...WITHDRAW, toAddress: HUB_WALLET });
-    expect(own.error).toMatchObject({ code: "INVALID_ADDRESS", field: "toAddress" });
-    expect(own.error?.message).toContain("the signing wallet's SODAX account");
+    // One per chain: the signer's Avalanche hub wallet, never deployed, has no code to tell it by.
+    const avaxHub = `0x${"b".repeat(40)}`;
+    vi.mocked(userHubWallet).mockImplementation(async chainKey => (chainKey === "0xa86a.avax" ? avaxHub : HUB_WALLET));
+    for (const toAddress of [HUB_WALLET, avaxHub]) {
+      const own = await call("sodax_leverage_withdraw_prepare", { ...WITHDRAW, toAddress });
+      expect(own.error).toMatchObject({ code: "INVALID_ADDRESS", field: "toAddress" });
+      expect(own.error?.message).toContain("the signing wallet's SODAX account");
+    }
     const anyones = `0x${"e".repeat(40)}`;
     vi.mocked(isHubWallet).mockImplementation(async address => address === anyones);
     const other = await call("sodax_leverage_withdraw_prepare", { ...WITHDRAW, toAddress: anyones });
@@ -726,6 +738,16 @@ describe("a vault withdraw", () => {
     // Refused before the API builds anything.
     const paths = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => new URL(String(input)).pathname);
     expect(paths.filter(path => path.endsWith("/intents/withdraw"))).toEqual([]);
+    vi.mocked(isHubWallet).mockResolvedValue(false);
+  });
+
+  it("refuses to prepare a withdraw while the hub can't tell whether toAddress is a hub wallet", async () => {
+    stubLeverage();
+    holding(SHARES);
+    vi.mocked(isHubWallet).mockRejectedValue(new Error("SDK call failed"));
+    const out = await call("sodax_leverage_withdraw_prepare", { ...WITHDRAW, toAddress: `0x${"e".repeat(40)}` });
+    expect(out.error?.code).toBe("CHAIN_UNAVAILABLE");
+    expect(vi.mocked(buildMessage)).not.toHaveBeenCalled();
     vi.mocked(isHubWallet).mockResolvedValue(false);
   });
 

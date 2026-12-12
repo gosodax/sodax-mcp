@@ -54,7 +54,7 @@ import {
   getWithdrawQuote,
   previewWithdraw,
 } from "./leverageApi.js";
-import { positions, sharesHeld } from "./position.js";
+import { depositHubWallets, positions, sharesHeld } from "./position.js";
 import { type Vault, type VaultFacts, resolveVault, vaultFacts, withVaultSize } from "./vaults.js";
 
 export type Operation = IntentOperation;
@@ -343,11 +343,11 @@ export async function quoteWithdraw(input: WithdrawInput): Promise<LeverageQuote
   if (input.mode === "prepare" && missing.length > 0) throw addressesNeeded(missing, chain, side.chain, "leverage");
   const isReady = input.mode === "prepare" && fromAddress !== undefined && toAddress !== undefined;
   if (isReady) await LEVERAGE.records.checkRoom();
-  // A deposit's result names the hub wallet as its toAddress: a withdraw paid to it reaches no wallet. Read beside the
-  // price, and refused before anything is built.
+  // A deposit's result names a hub wallet as its toAddress, the signer's from any chain a deposit starts from: a
+  // withdraw paid to one reaches no wallet. Read beside the price, and refused before anything is built.
   const notHub =
-    isReady && holding && toAddress !== undefined
-      ? checkNotHubWallet(toAddress, async () => [holding.hubWallet], "toAddress")
+    isReady && fromAddress && toAddress
+      ? checkNotHubWallet(toAddress, () => depositHubWallets(fromAddress), "toAddress")
       : undefined;
   notHub?.catch(() => {});
 
