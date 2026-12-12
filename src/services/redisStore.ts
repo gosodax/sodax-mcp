@@ -7,7 +7,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { ErrorReply, createClient } from "@redis/client";
 import { logger } from "./logger.js";
-import { ActionError } from "./swap/errors.js";
+import { ActionError } from "./shared/errors.js";
 
 // A store call that takes longer fails as unreachable: track and cancel are retried, a quote or a build is refused.
 const CALL_TIMEOUT_MS = 2_000;
@@ -37,12 +37,11 @@ export abstract class RedisStore {
   /** Why Redis refuses the connection (a wrong password, a db it doesn't have), until it connects. */
   private refusal?: ErrorReply;
 
-  /** `name` says which store in errors and logs; `common` are the script arguments after the prefix and the clock. */
+  /** `name` says which store in errors and logs. */
   constructor(
     protected readonly client: RedisClient,
     protected readonly prefix: string,
     private readonly name: string,
-    private readonly common: (string | number)[],
   ) {}
 
   /**
@@ -92,15 +91,9 @@ export abstract class RedisStore {
     logger.info(`Connected to the ${this.name}`);
   }
 
-  /** ARGV[1] is the prefix, ARGV[2] the caller's clock, then `common`, then `args`. */
-  protected run(
-    script: string,
-    now: number,
-    args: (string | number)[],
-    late?: (reply: unknown) => void,
-  ): Promise<unknown> {
-    const argv = [this.prefix, now, ...this.common, ...args].map(String);
-    return this.call(() => this.client.eval(script, { arguments: argv }), late);
+  /** A script over the keys it names (KEYS), as a cluster needs them named, with `args` as ARGV. */
+  protected run(script: string, keys: string[], args: string[]): Promise<unknown> {
+    return this.call(() => this.client.eval(script, { keys, arguments: args }));
   }
 
   /** Once a minute at most: a Redis that's down fails every call, and the client retries every few seconds. */
@@ -158,4 +151,15 @@ export function connectRedisStore<T extends RedisStore>(url: string, make: (clie
   // Settles only once connected, or when closed: until then each failure comes through the listener above.
   client.connect().catch(() => {});
   return store;
+}
+/** `REDIS_URL`: a `redis://` or `rediss://` URL, or unset. Anything else stops the server; never echoed, as it may hold a password. */
+export function parseRedisUrl(value: string | undefined): string | undefined {
+  const text = value?.trim();
+  if (!text) return undefined;
+  let protocol: string | undefined;
+  try {
+    protocol = new URL(text).protocol;
+  } catch {}
+  if (protocol !== "redis:" && protocol !== "rediss:") throw new Error("REDIS_URL must be a redis:// or rediss:// URL");
+  return text;
 }

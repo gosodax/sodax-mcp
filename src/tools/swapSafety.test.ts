@@ -3,10 +3,10 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { catalogFetch } from "../services/shared/__fixtures__/catalog.js";
 import { walletBalance } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
-import { catalogFetch } from "../services/swap/__fixtures__/catalog.js";
-import { clearSwapCatalogCache } from "../services/swap/tokens.js";
+import { clearSwapCatalogCache } from "../services/swap/catalog.js";
 import { callTool, swapClient } from "./__fixtures__/swapClient.js";
 
 vi.mock("../services/sodax.js", async importOriginal => {
@@ -40,8 +40,6 @@ describe("swap tool safety", () => {
     ["sodax_swap_prepare", { ...QUOTE, fromAddress: USER, toAddress: PHRASE }, "toAddress"],
     ["sodax_swap_price", { ...QUOTE, amount: PHRASE }, "amount"],
     ["sodax_swap_prepare", { ...QUOTE, fromAddress: USER, amount: TX }, "amount"],
-    ["sodax_swap_submit_and_track", { txHash: TX, chain: API_KEY }, "chain"],
-    ["sodax_swap_cancel", { txHash: TX, chain: API_KEY }, "chain"],
   ])("%s refuses a pasted secret before any call, and never repeats it", async (tool, args, field) => {
     const { out } = await callTool(tool, args);
     expect(out.error).toMatchObject({ code: "SECRET_REJECTED", field });
@@ -51,9 +49,11 @@ describe("swap tool safety", () => {
 
   it("tells the agent to rotate a pasted SODAX API key", async () => {
     const { out } = await callTool("sodax_get_balance", { chain: "arb", address: API_KEY });
-    expect(out.nextStep).toBe(
-      "Tell the user to rotate that SODAX API key in the partner portal (https://portal.sodax.com) and send keys only as the x-api-key header, never as a tool input.",
+    expect(out.nextStep).toContain(
+      "A SODAX API key belongs only in the x-api-key header, never in a tool input: the user should rotate that one in the partner portal (https://portal.sodax.com).",
     );
+    // The address is asked for again; the key never goes back.
+    expect(out.nextAction).toMatchObject({ type: "ask_user", answer: { fields: [{ name: "address" }] } });
   });
 
   // zod checks these fields before the handler, so the refusal comes back as the validation error's text.
@@ -61,7 +61,7 @@ describe("swap tool safety", () => {
     ["sodax_swap_price", { ...QUOTE, amount: `${"abandon ".repeat(23)}art` }, "amount", "seed phrase"],
     ["sodax_swap_prepare", { ...QUOTE, fromAddress: `${"abandon ".repeat(23)}art` }, "fromAddress", "seed phrase"],
     ["sodax_swap_submit_and_track", { txHash: PHRASE }, "txHash", "seed phrase"],
-    ["sodax_swap_submit_and_track", { txHash: API_KEY }, "txHash", "rotate that SODAX API key"],
+    ["sodax_swap_submit_and_track", { txHash: API_KEY }, "txHash", "rotate that one in the partner portal"],
     ["sodax_swap_cancel", { txHash: TX, cancelTxHash: PHRASE }, "cancelTxHash", "seed phrase"],
     ["sodax_swap_submit_and_track", { txHash: TX, quoteId: PHRASE }, "quoteId", "seed phrase"],
     ["sodax_swap_submit_and_track", { txHash: TX, quoteId: TX }, "quoteId", "64-hex value, not a quoteId"],

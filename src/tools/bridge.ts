@@ -7,10 +7,10 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { listBridgeDestinations, listBridgePairs } from "../services/bridge/pair.js";
 import { prepareBridge, previewBridge } from "../services/bridge/prepare.js";
-import { SIGN_WINDOW_TEXT } from "../services/bridge/store.js";
+import { SIGN_WINDOW_TEXT } from "../services/bridge/records.js";
 import { trackBridgeWaiting } from "../services/bridge/track.js";
 import { getRequestContext } from "../services/requestContext.js";
-import { amountText } from "../services/swap/units.js";
+import { amountText } from "../services/shared/units.js";
 import { type ActionModule, registerActionTool } from "./actionTool.js";
 import {
   destinationsDecision,
@@ -18,7 +18,8 @@ import {
   prepareDecision,
   previewDecision,
   trackDecision,
-} from "./bridgeDecisions.js";
+} from "./decisions/bridge.js";
+import { withFeeTip } from "./decisions/common.js";
 import { addressArg, chainArg, screened, textArg, tokenArg, txHashArg } from "./swap.js";
 
 // What is sent and received; a function, so each tool gets its own schema.
@@ -40,7 +41,7 @@ export function registerBridgeTools(server: McpServer): void {
   registerActionTool(
     server,
     "sodax_bridge_tokens",
-    "List the tokens that bridge from one chain to another, as nextAction's options, each with the token it arrives as; without toChain, the chains a bridge reaches from fromChain. Reads no chain and builds nothing: use it to find what to bridge before sodax_bridge_preview or sodax_bridge_prepare.",
+    "List the tokens that bridge from one chain to another (pairs), each with the token it arrives as; without toChain, the chains a bridge reaches from fromChain, as nextAction's options. Reads no chain and builds nothing: use it to find what to bridge before sodax_bridge_preview or sodax_bridge_prepare.",
     {
       fromChain: chainArg().describe("Source chain name, ticker, key or EVM chain id."),
       toChain: chainArg()
@@ -54,8 +55,7 @@ export function registerBridgeTools(server: McpServer): void {
         return { ...reached, ...destinationsDecision(reached) };
       }
       const listed = listBridgePairs(fromChain, toChain);
-      // The pairs go out once, as the decision's options.
-      return { status: listed.status, from: listed.from, to: listed.to, ...pairsDecision(listed) };
+      return { ...listed, ...pairsDecision(listed) };
     },
     BRIDGE_MODULE,
   );
@@ -67,8 +67,9 @@ export function registerBridgeTools(server: McpServer): void {
     pairArgs(),
     readOnly,
     async args => {
-      const preview = await previewBridge({ ...args, amount: amountText(args.amount) }, getRequestContext().partnerFee);
-      return { ...preview, ...previewDecision(preview) };
+      const { partnerFee } = getRequestContext();
+      const preview = await previewBridge({ ...args, amount: amountText(args.amount) }, partnerFee);
+      return { ...preview, ...withFeeTip(previewDecision(preview), !!partnerFee) };
     },
     BRIDGE_MODULE,
   );
@@ -95,7 +96,7 @@ export function registerBridgeTools(server: McpServer): void {
   registerActionTool(
     server,
     "sodax_bridge_submit_and_track",
-    "Where a sent bridge is, and safe to call again at any time: repeated calls never resubmit. Call it right after the user's wallet sends the bridge transaction, since its first call is what submits the bridge, after checking the transaction on chain against the bridge's build; then follow each result's nextAction until terminal is true, or its nextStep. This server never signs or moves funds.",
+    "Where a sent bridge is, and safe to call again at any time. Call it right after the user's wallet sends the bridge transaction, since its first call is what hands the bridge to the SODAX bridge service; then follow each result's nextAction until terminal is true, or its nextStep. It reports that service's own status of the bridge. This server never signs or moves funds.",
     {
       txHash: txHashArg().describe(
         "Hash of the bridge step's transaction on the source chain, as the wallet shows it (EVM: 0x and 64 hex characters), not the approve's. From a batch, the transaction hash wallet_getCallsStatus reports, not the batch id.",
@@ -103,10 +104,7 @@ export function registerBridgeTools(server: McpServer): void {
       bridgeId: screened(z.string().trim().toLowerCase().uuid(), {
         notHex64: "a bridgeId",
         trackTool: "sodax_bridge_submit_and_track",
-      })
-        .optional()
-        .describe("The bridgeId from the sodax_bridge_prepare call whose bridge step this transaction is."),
-      chain: chainArg().optional().describe("Source chain name, key or EVM chain id; needed only without bridgeId."),
+      }).describe("The bridgeId from the sodax_bridge_prepare call whose bridge step this transaction is."),
     },
     { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     async args => {

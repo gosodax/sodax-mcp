@@ -4,15 +4,13 @@ import {
   ConnectionError,
   apiKeyStatus,
   describeProfiles,
-  parseBridgeToolsEnabled,
-  parseSwapToolsEnabled,
   profileFromArgs,
   profileFromRequest,
   selectToolsets,
 } from "./profiles.js";
 
-const on = { swapToolsEnabled: true };
-const off = { swapToolsEnabled: false };
+const on = { switches: { swap: true, bridge: false } };
+const off = { switches: { swap: false, bridge: false } };
 const keyed = { apiKey: "valid" } as const;
 const keyless = { apiKey: "missing" } as const;
 const malformed = { apiKey: "malformed" } as const;
@@ -139,7 +137,11 @@ describe("selectToolsets with a key enforce refuses", () => {
   });
 
   it("refuses a bridge connection whose key lacks the bridge scopes, naming them", () => {
-    const opts = { ...keyed, ...on, bridgeToolsEnabled: true, keyRefused: { bridge: "insufficient_scope" as const } };
+    const opts = {
+      ...keyed,
+      switches: { swap: true, bridge: true },
+      keyRefused: { bridge: "insufficient_scope" as const },
+    };
     const error = refusal("bridge", opts);
     expect([error.httpStatus, error.code]).toEqual([403, "API_KEY_SCOPE"]);
     expect(error.message).toMatch(/lacks the bridge:read and bridge:write scopes the bridge tools need/);
@@ -147,7 +149,7 @@ describe("selectToolsets with a key enforce refuses", () => {
   });
 
   it("says once why a key refused alike for both toolsets has neither", () => {
-    const both = { ...keyed, ...on, bridgeToolsEnabled: true };
+    const both = { ...keyed, switches: { swap: true, bridge: true } };
     const hint = selectToolsets(undefined, {
       ...both,
       keyRefused: { swap: "unknown_key", bridge: "unknown_key" },
@@ -187,13 +189,15 @@ describe("apiKeyStatus", () => {
 
 describe("describeProfiles", () => {
   it("describes swap as off while the switch is off", () => {
-    expect(describeProfiles(false).swap).toBe("Turned off on this server");
-    expect(describeProfiles(true).swap).toContain("x-api-key");
+    expect(describeProfiles({ swap: false, bridge: false }).swap).toBe("Turned off on this server");
+    expect(describeProfiles({ swap: true, bridge: false }).swap).toContain("x-api-key");
   });
 
   it("offers the swap tools in all only while the switch is on", () => {
-    expect(describeProfiles(false).all).toBe("The builder tools; the swap tools are turned off on this server");
-    expect(describeProfiles(true).all).toContain("x-api-key");
+    expect(describeProfiles({ swap: false, bridge: false }).all).toBe(
+      "The builder tools; the swap tools are turned off on this server",
+    );
+    expect(describeProfiles({ swap: true, bridge: false }).all).toContain("x-api-key");
   });
 });
 
@@ -225,25 +229,8 @@ describe("profileFromArgs", () => {
   });
 });
 
-describe("parseSwapToolsEnabled", () => {
-  it.each([
-    [undefined, true],
-    ["", true],
-    ["true", true],
-    [" TRUE ", true],
-    ["false", false],
-    [" False ", false],
-  ])("%j → %j", (value, expected) => {
-    expect(parseSwapToolsEnabled(value)).toBe(expected);
-  });
-
-  it("stops on anything else, so a typo can't flip the gate", () => {
-    expect(() => parseSwapToolsEnabled("yes")).toThrow("SODAX_SWAP_TOOLS_ENABLED");
-  });
-});
-
 describe("the bridge profile", () => {
-  const both = { swapToolsEnabled: true, bridgeToolsEnabled: true };
+  const both = { switches: { swap: true, bridge: true } };
 
   it("is off unless its switch is on, whatever the swap switch says", () => {
     const error = refusal("bridge", { ...keyed, ...on });
@@ -268,29 +255,13 @@ describe("the bridge profile", () => {
   });
 
   it("is described as off or on", () => {
-    expect(describeProfiles(true).bridge).toBe("Turned off on this server");
-    expect(describeProfiles(true, true)).toMatchObject({
+    expect(describeProfiles({ swap: true, bridge: false }).bridge).toBe("Turned off on this server");
+    expect(describeProfiles({ swap: true, bridge: true })).toMatchObject({
       bridge: "Bridge tools; needs an x-api-key header",
       all: "The builder, swap and bridge tools; the swap and bridge tools only with an x-api-key header",
     });
-    expect(describeProfiles(false, true).all).toBe(
+    expect(describeProfiles({ swap: false, bridge: true }).all).toBe(
       "The builder and bridge tools; the bridge tools only with an x-api-key header",
     );
-  });
-});
-
-describe("parseBridgeToolsEnabled", () => {
-  it.each([
-    [undefined, false],
-    ["", false],
-    ["true", true],
-    [" TRUE ", true],
-    ["false", false],
-  ])("reads %j as %s", (value, expected) => {
-    expect(parseBridgeToolsEnabled(value)).toBe(expected);
-  });
-
-  it("stops the server on anything else", () => {
-    expect(() => parseBridgeToolsEnabled("yes")).toThrow('SODAX_BRIDGE_TOOLS_ENABLED must be "true" or "false"');
   });
 });

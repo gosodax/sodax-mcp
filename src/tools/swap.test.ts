@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { catalogFetch, fixtureCatalog } from "../services/shared/__fixtures__/catalog.js";
+import { resolveToken } from "../services/shared/resolver.js";
 import { clearCache } from "../services/sodaxApi.js";
-import { catalogFetch, fixtureCatalog } from "../services/swap/__fixtures__/catalog.js";
-import { resolveToken } from "../services/swap/resolver.js";
-import { clearSwapCatalogCache } from "../services/swap/tokens.js";
+import { clearSwapCatalogCache } from "../services/swap/catalog.js";
 import { swapClient } from "./__fixtures__/swapClient.js";
-import { resolveNextStep } from "./swapDecisions.js";
+import { resolveNextStep } from "./decisions/common.js";
 
 beforeEach(() => {
   clearSwapCatalogCache();
@@ -31,7 +31,7 @@ describe("sodax_resolve_token", () => {
     ]);
   });
 
-  it("returns the resolution with a next step, as structured content and the same JSON as text", async () => {
+  it("returns the resolution with a next step, as structured content and, after the instruction, the same JSON as text", async () => {
     const client = await swapClient();
     const result = await client.callTool({
       name: "sodax_resolve_token",
@@ -41,7 +41,9 @@ describe("sodax_resolve_token", () => {
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).toMatchObject({ status: "not_found", nextStep: expect.any(String) });
     const [text] = result.content as { type: string; text: string }[];
-    expect(JSON.parse(text.text)).toEqual(result.structuredContent);
+    const { nextStep } = result.structuredContent as { nextStep: string };
+    expect(text.text.startsWith(`Next: ${nextStep}\n\n`)).toBe(true);
+    expect(JSON.parse(text.text.slice(text.text.indexOf("\n\n") + 2))).toEqual(result.structuredContent);
   });
 
   it("returns a failure as an error with a code and a next step", async () => {
@@ -55,8 +57,11 @@ describe("sodax_resolve_token", () => {
     expect(result.structuredContent).toMatchObject({
       status: "error",
       error: { code: "UNSUPPORTED_CHAIN" },
-      nextStep: "Ask the user which chain in error.supportedChains they mean and pass its key.",
+      // Each chain offered is the same lookup on it.
+      nextAction: { type: "ask_user", question: "Which chain do you mean?" },
     });
+    const { nextAction } = result.structuredContent as { nextAction: { options: { call: unknown }[] } };
+    expect(nextAction.options[0].call).toMatchObject({ tool: "sodax_resolve_token", args: { query: "USDC" } });
   });
 });
 
@@ -105,7 +110,11 @@ describe("resolveNextStep", () => {
     if (!usdc) throw new Error("fixture lacks Sonic USDC");
     const ask = (...twins: Partial<typeof usdc>[]) =>
       resolveNextStep(
-        resolveToken({ tokens: { sonic: twins.map(twin => ({ ...usdc, ...twin })) }, chains: {} }, "sonic", "USDC"),
+        resolveToken(
+          { product: catalog.product, tokens: { sonic: twins.map(twin => ({ ...usdc, ...twin })) }, chains: {} },
+          "sonic",
+          "USDC",
+        ),
       );
 
     it("labels each candidate with its address head and tail, never the name", () => {
