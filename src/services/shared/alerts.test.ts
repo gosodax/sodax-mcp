@@ -187,6 +187,18 @@ describe("alertOperator", () => {
     expect(fetch).toHaveBeenCalledTimes(10);
   });
 
+  it.each(["swap_error", "bridge_error", "leverage_error"] as const)(
+    "takes a %s from the tools' budget, never the sent transactions'",
+    kind => {
+      vi.stubEnv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook");
+      const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+      for (let i = 0; i < 5; i++) alertOperator("funds_stuck", { ...FIELDS, txHash: `0x${i}` });
+      expect(fetch).toHaveBeenCalledTimes(5);
+      alertOperator(kind, TOOL_ERROR);
+      expect(fetch).toHaveBeenCalledTimes(6);
+    },
+  );
+
   it("treats one refused transaction as one alert whatever id comes with it, and a tool error per tool and code", () => {
     const fetch = vi.spyOn(globalThis, "fetch");
     alertOperator("submit_refused", FIELDS);

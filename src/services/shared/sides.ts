@@ -3,10 +3,11 @@
 import { sameHex as same } from "../../constants.js";
 import { packagedToken, stellarRecipientCheckable } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
-import { configDisagrees } from "./chain.js";
-import { ActionError, type Product } from "./errors.js";
+import { configDisagrees, sourceChainFor } from "./chain.js";
+import { ActionError, NOUN, type Product } from "./errors.js";
 import { ask } from "./recovery.js";
-import { resolveExactly } from "./resolver.js";
+import { checkAddress, resolveExactly } from "./resolver.js";
+import type { Source } from "./sources/types.js";
 import { type CatalogChain, type CatalogToken, type TokenCatalog, canUseAs } from "./tokens.js";
 
 export type AddressField = "fromAddress" | "toAddress";
@@ -27,7 +28,7 @@ export function addressesNeeded(
 ): ActionError {
   const asks = missing.map(field => addressAsk(field, from.name, to.name));
   const [first, ...more] = missing;
-  return new ActionError("INVALID_ADDRESS", `Preparing a ${product} needs ${missing.join(" and ")}.`, {
+  return new ActionError("INVALID_ADDRESS", `Preparing a ${NOUN[product]} needs ${missing.join(" and ")}.`, {
     explain: `${more.length > 0 ? "They are" : "It is"} ${asks.join(" and ")}.`,
     details: { field: first, missing },
     recovery: ask(first, ...more),
@@ -49,8 +50,7 @@ export function resolveSide(
       recovery: ask(`${side}Token`),
     });
   }
-  const config = catalog.chains[resolution.chain.key];
-  if (!config) throw new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX chain config doesn't describe that chain.");
+  const config = chainConfigOf(catalog, resolution.chain.key);
   // A recipient that can't hold the token would strand the swap's output, so an unchecked one isn't quoted.
   if (side === "to" && config.type === "STELLAR" && !stellarRecipientCheckable(resolution.token.address)) {
     const { symbol } = resolution.token;
@@ -67,4 +67,65 @@ export function resolveSide(
     throw configDisagrees(resolution.chain.key, `${side}Token`, address);
   }
   return { ...resolution, config };
+}
+
+/**
+ * The source a side starts from, as the SDK config pins it, on that side's chain. Five EVM chains share one asset
+ * manager, so the live chain id must agree with the pinned one.
+ */
+export function sourceFor(
+  catalog: TokenCatalog,
+  { chain, config }: { chain: ChainInfo; config: CatalogChain },
+): Source {
+  const source = { ...sourceChainFor(catalog, chain), chain };
+  if (source.chainId !== undefined && config.chainId !== source.chainId) throw configDisagrees(chain.key, "chainId");
+  return source;
+}
+
+/** The live config of a chain the catalog lists. */
+export function chainConfigOf(catalog: TokenCatalog, chainKey: string): CatalogChain {
+  const config = catalog.chains[chainKey];
+  if (!config) throw new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX chain config doesn't describe that chain.");
+  return config;
+}
+
+/** The sender's address, as the chain spells it, and one its source family can send from. */
+export function checkSenderAddress(address: string, chain: ChainInfo, source: Source, product: Product): string {
+  const sender = checkAddress(address, chain, "fromAddress", product);
+  source.adapter.checkSender?.(sender);
+  return sender;
+}
+
+/**
+ * The sender and the recipient a call gives, checked, and the ones still needed to prepare. An EVM sender's address is
+ * theirs on an EVM destination too, so the recipient defaults to it; any other pair needs the recipient given. A
+ * recipient that burns what it receives is refused, the sender's own included: a placeholder sender pays it.
+ */
+export function resolveAddresses(
+  given: { fromAddress?: string; toAddress?: string },
+  {
+    from,
+    to,
+    source,
+    product,
+  }: { from: ChainInfo; to: { chain: ChainInfo; config: CatalogChain }; source: Source; product: Product },
+): { fromAddress?: string; toAddress?: string; missing: AddressField[] } {
+  const defaultsToSender = to.config.type === "EVM" && source.adapter.family === "EVM";
+  const fromAddress = given.fromAddress ? checkSenderAddress(given.fromAddress, from, source, product) : undefined;
+  const toAddress = given.toAddress
+    ? checkAddress(given.toAddress, to.chain, "toAddress", product)
+    : defaultsToSender
+      ? fromAddress
+      : undefined;
+  if (toAddress !== undefined && to.config.type === "EVM" && same(toAddress, EVM_BURN_ADDRESS)) {
+    const field = given.toAddress ? "toAddress" : "fromAddress";
+    throw new ActionError("INVALID_ADDRESS", `That address burns whatever it receives on ${to.chain.name}.`, {
+      details: { field },
+      recovery: ask(field),
+    });
+  }
+  const missing: AddressField[] = [];
+  if (!fromAddress) missing.push("fromAddress");
+  if (!toAddress && !defaultsToSender) missing.push("toAddress");
+  return { fromAddress, toAddress, missing };
 }

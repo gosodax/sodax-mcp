@@ -38,11 +38,13 @@ describe("the bridge kill switch", () => {
 
 describe("readSwitches", () => {
   it("reads every kill switch, each with its own default", () => {
-    expect(readSwitches({})).toEqual({ swap: true, bridge: false });
+    expect(readSwitches({})).toEqual({ swap: true, bridge: false, leverage: false });
     expect(readSwitches({ SODAX_SWAP_TOOLS_ENABLED: " False ", SODAX_BRIDGE_TOOLS_ENABLED: "TRUE" })).toEqual({
       swap: false,
       bridge: true,
+      leverage: false,
     });
+    expect(readSwitches({ SODAX_LEVERAGE_TOOLS_ENABLED: "true" })).toMatchObject({ leverage: true });
   });
 
   it("stops on a value that is neither, naming the variable", () => {
@@ -57,7 +59,11 @@ describe("readSwitches", () => {
 
 describe("the keyed toolsets", () => {
   it("are the table's keyed entries, in its order, each with its scopes", () => {
-    expect(KEYED_TOOLSETS).toEqual(["swap", "bridge"]);
-    expect(TOOLSET_SCOPES).toEqual({ swap: ["swaps:read", "swaps:write"], bridge: ["bridge:read", "bridge:write"] });
+    expect(KEYED_TOOLSETS).toEqual(["swap", "bridge", "leverage"]);
+    expect(TOOLSET_SCOPES).toEqual({
+      swap: ["swaps:read", "swaps:write"],
+      bridge: ["bridge:read", "bridge:write"],
+      leverage: ["swaps:read", "swaps:write"],
+    });
   });
 });

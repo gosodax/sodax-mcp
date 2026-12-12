@@ -1,16 +1,25 @@
 /**
- * EVM sources: a spoke, whose `connection` carries a deposit or a cancel to the hub, and the hub, whose intents
- * contract creates and cancels the intent itself. Their swap txs come from the Swaps API and are checked byte for byte
+ * EVM sources: a spoke, whose `connection` carries a deposit or a message (a cancel, a vault withdraw) to the hub, and
+ * the hub, whose intents contract creates and cancels the intent itself. Their swap txs come from the Swaps API and are checked byte for byte
  * against the SDK's rebuild.
  */
 
 import { createHash } from "node:crypto";
-import { EVM_TX_HASH_PATTERN, sameHex as same } from "../../../constants.js";
+import { EVM_TX_HASH_PATTERN, isRecord, sameHex as same } from "../../../constants.js";
 import { logger } from "../../logger.js";
-import { type SwapTx, approveCalldata, blockNumber, cancelPayload, hubCancelTx, rebuildSwapTx } from "../../sodax.js";
-import type { Approval, Intent, IntentRequest } from "../../swap/swapsApi.js";
+import {
+  type SwapTx,
+  approveCalldata,
+  blockNumber,
+  buildMessage,
+  cancelPayload,
+  hubCancelTx,
+  rebuildSwapTx,
+  routesCalls,
+} from "../../sodax.js";
 import { ActionError } from "../errors.js";
 import { type EvmTx, asEvmTx, parseEvmTx } from "../evmTx.js";
+import type { Approval, Intent } from "../intent/types.js";
 import { HUB_RELAY_ID, decodeSendMessage } from "../sourceTx.js";
 import { formatUnits } from "../units.js";
 import type {
@@ -18,6 +27,10 @@ import type {
   BuildCancel,
   CancelStep,
   EvmStep,
+  HubMessage,
+  MessageKind,
+  MessageStep,
+  SentToken,
   Source,
   SourceAdapter,
   Step,
@@ -34,6 +47,7 @@ const evm: Omit<SourceAdapter, "cancelStep"> = {
   commitsHash: false,
   probe: blockNumber,
   prepareSwap: prepareEvmSwap,
+  message: messageStep,
 };
 
 /** An EVM spoke: its cancel is the user's `connection` message to their hub wallet. */
@@ -47,7 +61,7 @@ export const HUB: SourceAdapter = {
     // Built and checked without a read: the same intent fails the same way, so a retry only alerts again.
     if (!hubTx)
       throw new ActionError("INTERNAL", "Couldn't work out the cancel this swap needs.", { retryable: false });
-    return cancelOf(source, hubTx);
+    return stepOf("cancel", source, hubTx);
   },
 };
 
@@ -57,10 +71,10 @@ export const HUB: SourceAdapter = {
  */
 async function prepareEvmSwap(
   source: Source,
-  { request, built, approved, symbol, decimals, buildApprove }: SwapToBuild,
+  { kind, request, built, approved, symbol, decimals, buildApprove }: SwapToBuild,
 ): Promise<{ steps: Step[]; batch?: Batch }> {
   const tx = parseEvmTx(built.tx);
-  const approvals = approved ? [] : approveTxs(await buildApprove(request), request.inputAmount);
+  const approvals = approved ? [] : approveTxs(await buildApprove(), request.inputAmount);
   const expected = await rebuildSwapTx({
     srcChainKey: request.srcChainKey,
     srcAddress: request.srcAddress,
@@ -80,7 +94,9 @@ async function prepareEvmSwap(
       approves: { token: approveTx.to, symbol, spender: source.swapContract, amount: formatUnits(amount, decimals) },
     }),
   );
-  return toSteps(tx, approveSteps, chainId, request.srcAddress);
+  const step: Step = { kind, chainId, tx: toStepTx(tx, chainId) };
+  if (approveSteps.length === 0) return { steps: [step] };
+  return { steps: [...approveSteps, step], batch: approveBatch(chainId, request.srcAddress, kind) };
 }
 
 /** An approve tx and the amount it must set. */
@@ -115,7 +131,11 @@ export const chainIdOf = (source: Source) => {
 };
 
 /** Possibly a compromised or broken upstream: enough to investigate, no user addresses. */
-export function swapMismatch(request: IntentRequest, mismatch: string, builtTx: unknown): ActionError {
+export function swapMismatch(
+  request: { srcChainKey: string; dstChainKey?: string },
+  mismatch: string,
+  builtTx: unknown,
+): ActionError {
   const { srcChainKey, dstChainKey } = request;
   const tx = asEvmTx(builtTx);
   const dataSha256 = tx && createHash("sha256").update(tx.data.toLowerCase()).digest("hex");
@@ -138,7 +158,7 @@ export function swapMismatch(request: IntentRequest, mismatch: string, builtTx: 
  * `approve(the pinned swap contract, its amount)` on the source token. Names the first check that fails.
  */
 function findEvmTxMismatch(
-  request: IntentRequest,
+  request: SentToken,
   /** The contract the swap calls: the spoke's asset manager, or the hub's intents contract. */
   swapContract: string,
   /** The SDK's rebuild of the swap tx, if it could. */
@@ -170,7 +190,7 @@ export function toStepTx(tx: EvmTx, chainId: number): StepTx {
  * The approve and the step it's for as one atomic EIP-5792 batch, for a wallet that batches. A reset stays out: it must
  * land first.
  */
-export function approveBatch(chainId: number, from: string, step: "swap" | "bridge"): Batch {
+export function approveBatch(chainId: number, from: string, step: "swap" | "deposit" | "bridge"): Batch {
   return {
     replaces: ["approve", step],
     method: "wallet_sendCalls",
@@ -178,22 +198,64 @@ export function approveBatch(chainId: number, from: string, step: "swap" | "brid
   };
 }
 
-/** The steps in order and, with an approval, the approve and swap as one batch. */
-function toSteps(
-  swapTx: EvmTx,
-  approveSteps: EvmStep[],
-  chainId: number,
-  from: string,
-): { steps: Step[]; batch?: Batch } {
-  const swap: Step = { kind: "swap", chainId, tx: toStepTx(swapTx, chainId) };
-  if (approveSteps.length === 0) return { steps: [swap] };
-  return { steps: [...approveSteps, swap], batch: approveBatch(chainId, from, "swap") };
+const stepOf = <K extends MessageKind>(kind: K, source: Source, tx: EvmTx): MessageStep<K> => {
+  const chainId = chainIdOf(source);
+  return { kind, chainId, tx: toStepTx(tx, chainId) };
+};
+
+/**
+ * Exactly `sendMessage(hub, hubWallet, payload)` on the spoke's pinned `connection`, from the sender, no value: the
+ * hub wallet runs that payload, so nothing else may pass.
+ */
+function messagesHubWallet(tx: EvmTx, connection: string, { sender, hubWallet, payload }: Omit<HubMessage, "kind">) {
+  const message = decodeSendMessage(tx.data);
+  return (
+    message !== undefined &&
+    same(tx.from, sender) &&
+    same(tx.to, connection) &&
+    BigInt(tx.value) === 0n &&
+    message.dstChainId === HUB_RELAY_ID &&
+    same(message.dstAddress, hubWallet) &&
+    same(message.payload, payload)
+  );
 }
 
-const cancelOf = (source: Source, tx: EvmTx): CancelStep => {
-  const chainId = chainIdOf(source);
-  return { kind: "cancel", chainId, tx: toStepTx(tx, chainId) };
-};
+/** The SDK's raw EVM tx, its value a bigint, as the steps carry it; any other shape is `undefined`. */
+const fromSdkTx = (raw: unknown): EvmTx | undefined =>
+  isRecord(raw) && typeof raw.value === "bigint" ? asEvmTx({ ...raw, value: raw.value.toString() }) : undefined;
+
+/**
+ * A message to the sender's hub wallet, as the SDK builds it, checked before anyone signs it: on a spoke the
+ * `connection` message `messagesHubWallet` names; on the hub, the sender's wallet router running the payload's calls.
+ * The SDK builds it without a read, so a build that fails or differs fails again the same way.
+ */
+async function messageStep<K extends MessageKind>(
+  source: Source,
+  message: HubMessage<K>,
+  expected?: unknown,
+): Promise<MessageStep<K>> {
+  const { kind, sender, payload } = message;
+  const tx = fromSdkTx(await buildMessage({ srcChainKey: source.chain.key, ...message }).catch(() => undefined));
+  const ok =
+    tx !== undefined &&
+    (source.kind === "hub" ? routesCalls(tx, sender, payload) : messagesHubWallet(tx, source.connection, message));
+  if (!tx || !ok) {
+    logger.error({ "chain.key": source.chain.key, kind }, "The SDK built a message to the hub wallet other than asked");
+    throw new ActionError("INTERNAL", `Couldn't build the ${kind} here.`, { retryable: false });
+  }
+  // An API that built the same message built this one, byte for byte.
+  if (expected !== undefined && !sameTx(asEvmTx(expected), tx)) {
+    throw swapMismatch({ srcChainKey: source.chain.key }, "tx", expected);
+  }
+  return stepOf(kind, source, tx);
+}
+
+const sameTx = (a: EvmTx | undefined, b: EvmTx) =>
+  a !== undefined &&
+  same(a.from, b.from) &&
+  same(a.to, b.to) &&
+  BigInt(a.value) === BigInt(b.value) &&
+  same(a.data, b.data);
 
 /**
  * An EVM spoke's cancel, built by the backend and checked before anyone signs it: from the intent's source address,
@@ -203,17 +265,10 @@ const cancelOf = (source: Source, tx: EvmTx): CancelStep => {
 async function spokeCancelStep(source: Source, intent: Intent, buildCancel: BuildCancel): Promise<CancelStep> {
   if (source.kind !== "spoke") throw new Error("not a spoke");
   const tx = await buildCancel(source.chain.key, intent);
-  const message = decodeSendMessage(tx.data);
   const payload = cancelPayload(intent);
   if (
-    !message ||
     !payload ||
-    !same(tx.from, intent.srcAddress) ||
-    !same(tx.to, source.connection) ||
-    BigInt(tx.value) !== 0n ||
-    message.dstChainId !== HUB_RELAY_ID ||
-    !same(message.dstAddress, intent.creator) ||
-    !same(message.payload, payload)
+    !messagesHubWallet(tx, source.connection, { sender: intent.srcAddress, hubWallet: intent.creator, payload })
   ) {
     logger.error(
       { "chain.key": source.chain.key, "tx.to": tx.to },
@@ -223,5 +278,5 @@ async function spokeCancelStep(source: Source, intent: Intent, buildCancel: Buil
       details: { chainKey: source.chain.key },
     });
   }
-  return cancelOf(source, tx);
+  return stepOf("cancel", source, tx);
 }

@@ -1,11 +1,11 @@
 import { spokeChainConfig } from "@sodax/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../services/logger.js";
+import { clearSwapCatalogCache } from "../services/shared/intent/catalog.js";
 import { checkSent } from "../services/shared/sentTx.js";
 import { initSodax, intentHash } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
-import { clearSwapCatalogCache } from "../services/swap/catalog.js";
-import { swapRecords } from "../services/swap/records.js";
+import { swapRecords } from "../services/swap/flow.js";
 import { CREATOR, INTENT, NOW, cacheQuote, callTool, stubBackend } from "./__fixtures__/swapBackend.js";
 
 const SONIC_TX = `0x${"5".repeat(64)}`;

@@ -8,7 +8,7 @@
  */
 
 import { GET_A_KEY } from "../../constants.js";
-import type { ActionErrorCode, Product } from "./errors.js";
+import { type ActionErrorCode, NOUN, type Product } from "./errors.js";
 
 /** An argument the user is asked for: its name, how it's written where that matters, and whether it may stay out. */
 export interface AskedField {
@@ -85,11 +85,14 @@ export const DEFAULT_RECOVERY: Record<ActionErrorCode, (product: Product) => Rec
   UNSUPPORTED_CHAIN: () => END,
   UNSUPPORTED_SOURCE: () => END,
   UNKNOWN_TOKEN: () => END,
+  UNKNOWN_VAULT: () => END,
   RESTRICTED_TOKEN: () => END,
   INVALID_AMOUNT: () => END,
   INVALID_ADDRESS: () => END,
   INVALID_TX_HASH: () => END,
   AMOUNT_TOO_LOW: () => END,
+  AMOUNT_TOO_LARGE: () => END,
+  NO_SHARES: () => END,
   DEADLINE_TOO_SHORT: () => END,
   DESTINATION_NOT_READY: () =>
     userActs("Can you set the recipient up to receive this token, then tell me once it's done?"),
@@ -100,7 +103,7 @@ export const DEFAULT_RECOVERY: Record<ActionErrorCode, (product: Product) => Rec
   PRICE_OFF_MARKET: () => END,
   SECRET_REJECTED: () => END,
   QUOTE_KEY_MISMATCH: product =>
-    userActs(`Can you connect with the SODAX API key this ${product} was prepared with, then tell me?`),
+    userActs(`Can you connect with the SODAX API key this ${NOUN[product]} was prepared with, then tell me?`),
   API_KEY_REQUIRED: () =>
     userActs(`Can you connect with a valid SODAX API key, sent as the x-api-key header, then tell me? ${GET_A_KEY}`),
   RATE_LIMITED: () => RETRY,

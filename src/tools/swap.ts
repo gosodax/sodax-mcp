@@ -9,14 +9,16 @@ import { z } from "zod";
 import { getBridgeCatalog } from "../services/bridge/catalog.js";
 import { getRequestContext } from "../services/requestContext.js";
 import { BALANCE_FRESH_SEC, readBalances } from "../services/shared/balance.js";
-import { ActionError } from "../services/shared/errors.js";
+import { ActionError, NOUN, type Product } from "../services/shared/errors.js";
+import { cancelIntent } from "../services/shared/intent/cancel.js";
+import { getSwapCatalog } from "../services/shared/intent/catalog.js";
+import { DEFAULT_DEADLINE_MINUTES, DEFAULT_SLIPPAGE_BPS } from "../services/shared/intent/pricing.js";
+import { trackIntentWaiting } from "../services/shared/intent/track.js";
 import { resolveToken } from "../services/shared/resolver.js";
 import { type SecretField, secretRefusalText } from "../services/shared/secrets.js";
 import { amountText } from "../services/shared/units.js";
-import { cancelSwap } from "../services/swap/cancel.js";
-import { getSwapCatalog } from "../services/swap/catalog.js";
-import { DEFAULT_DEADLINE_MINUTES, DEFAULT_SLIPPAGE_BPS, quoteSwap } from "../services/swap/quote.js";
-import { trackSwapWaiting } from "../services/swap/track.js";
+import { SWAP } from "../services/swap/flow.js";
+import { quoteSwap } from "../services/swap/quote.js";
 import { TRACK_WAIT_SEC } from "../services/trackWait.js";
 import { registerActionTool } from "./actionTool.js";
 import { type TokenPurpose, balanceDecision, resolveDecision, withFeeTip } from "./decisions/common.js";
@@ -44,7 +46,25 @@ export const addressArg = () => textArg(128).optional();
 // Any text here, checked by the handler against the source chain's format: a refusal there carries its nextAction, as
 // a schema's can't (a batch id, for one, is asked again rather than failed).
 export const txHashArg = () => textArg(128, 1, { txHash: true });
-const quoteIdArg = () => screened(z.string().trim().toLowerCase().uuid(), { notHex64: "a quoteId" });
+/** `trackTool`: the product's own, where a tx hash passed here belongs; the swap's when left out. */
+export const quoteIdArg = (trackTool?: string) =>
+  screened(z.string().trim().toLowerCase().uuid(), { notHex64: "a quoteId", trackTool });
+/** An amount in token units: `what` it is, then how to spell it. */
+export const amountArg = (what: string) =>
+  z.union([textArg(96, 1), z.number()]).describe(`${what}, as a plain decimal string: "0.5", not "1,000" or "1e6".`);
+/** An intent's slippage: `fills` names what no solver may fill. */
+export const slippageArg = (fills: string) =>
+  z
+    .number()
+    .int()
+    .min(1)
+    .max(500)
+    .default(DEFAULT_SLIPPAGE_BPS)
+    .describe(
+      `Most the received amount may fall below the expected one, in basis points (100 = 1%). The tighter it is, the likelier no solver fills ${fills}; an unfilled one is refunded after its deadline.`,
+    );
+export const deadlineArg = (description: string) =>
+  z.number().int().min(5).max(60).default(DEFAULT_DEADLINE_MINUTES).describe(description);
 
 // The swap both pricing and preparing take; a function, so each tool gets its own schema.
 const pairArgs = () => ({
@@ -54,9 +74,7 @@ const pairArgs = () => ({
   fromToken: tokenArg().describe('Token the user sends: symbol ("USDC"), contract address, or "native".'),
   toChain: chainArg().describe("Destination chain name, ticker, key or EVM chain id."),
   toToken: tokenArg().describe('Token the user receives: symbol, contract address, or "native".'),
-  amount: z
-    .union([textArg(96, 1), z.number()])
-    .describe('Amount the user sends, in token units, as a plain decimal string: "0.5", not "1,000" or "1e6".'),
+  amount: amountArg("Amount the user sends, in token units"),
 });
 
 // What track and cancel take to find the swap: its transaction and its quote, which only the API key that made it can use.
@@ -94,24 +112,10 @@ export function registerSwapTools(server: McpServer): void {
       toAddress: addressArg().describe(
         "Recipient on the destination chain. Needed unless both chains are EVM; then it defaults to fromAddress.",
       ),
-      slippageBps: z
-        .number()
-        .int()
-        .min(1)
-        .max(500)
-        .default(DEFAULT_SLIPPAGE_BPS)
-        .describe(
-          "Most the received amount may fall below the expected one, in basis points (100 = 1%). The tighter it is, the likelier no solver fills the swap; an unfilled one is refunded after its deadline.",
-        ),
-      deadlineMinutes: z
-        .number()
-        .int()
-        .min(5)
-        .max(60)
-        .default(DEFAULT_DEADLINE_MINUTES)
-        .describe(
-          "Minutes the user has to send the swap before the quote expires (expiresAt): past it, a swap no solver filled is refunded.",
-        ),
+      slippageBps: slippageArg("the swap"),
+      deadlineMinutes: deadlineArg(
+        "Minutes the user has to send the swap before the quote expires (expiresAt): past it, a swap no solver filled is refunded.",
+      ),
     },
     { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     async args => {
@@ -136,7 +140,7 @@ export function registerSwapTools(server: McpServer): void {
     swapArgs,
     swapActionHints,
     async args => {
-      const result = await trackSwapWaiting(args);
+      const result = await trackIntentWaiting(SWAP, args);
       return { ...result, ...trackDecision(result) };
     },
   );
@@ -155,7 +159,7 @@ export function registerSwapTools(server: McpServer): void {
     },
     swapActionHints,
     async args => {
-      const result = await cancelSwap(args);
+      const result = await cancelIntent(SWAP, args);
       return { ...result, ...cancelDecision(result) };
     },
   );
@@ -165,26 +169,45 @@ export function registerSwapTools(server: McpServer): void {
 type Purposes = readonly [TokenPurpose, ...TokenPurpose[]];
 
 // Which list a token is looked up in, among the tools this connection has: the bridge's differs from the swap's.
-const purposeArg = (purposes: Purposes) =>
-  z
+// `product` is the toolset whose tools take the first list: the leverage tools take the swap's where no swap tool is.
+const purposeArg = (purposes: Purposes, product: Product) => {
+  const [first, second] = purposes;
+  const takenBy = product === first ? "" : `the list the ${product} tools take tokens from`;
+  return z
     .enum(purposes)
-    .default(purposes[0])
+    .default(first)
     .describe(
-      purposes.length > 1
-        ? `"${purposes[0]}" (the default) or "${purposes[1]}": which tool the token is for. Some tokens bridge but don't swap.`
-        : `"${purposes[0]}": the only tools this connection has.`,
+      second
+        ? `"${first}" (the default${takenBy && `: ${takenBy}`}) or "${second}": which tool the token is for. Some tokens bridge but don't swap.`
+        : takenBy
+          ? `"${first}": ${takenBy}, the only tools this connection has.`
+          : `"${first}": the only tools this connection has.`,
     );
+};
 
 const catalogFor = async (purpose: TokenPurpose) => (purpose === "bridge" ? getBridgeCatalog() : getSwapCatalog());
 
+/** "a", "a and b", "a, b and c". */
+const listed = (items: string[], last: "and" | "or") =>
+  items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} ${last} ${items.at(-1)}`;
+
 /**
- * The token lookup and balance read, for the swap and the bridge tools alike: registered once for those the connection
- * has, counted under the first, the swap tools' when they're on. Neither names a tool the connection doesn't have.
+ * The token lookup and balance read, for the swap, bridge and leverage tools alike: registered once for those the
+ * connection has (`served`), counted under `module`, the first of them. The leverage tools look tokens up in the swap's
+ * list.
  */
-export function registerTokenTools(server: McpServer, purposes: Purposes = ["swap"]): void {
-  const module = purposes[0];
+export function registerTokenTools(
+  server: McpServer,
+  purposes: Purposes = ["swap"],
+  module: Product = purposes[0],
+  served: readonly Product[] = [module],
+): void {
   const both = purposes.length > 1;
-  const tools = both ? "The swap and bridge tools" : `The ${module} tools`;
+  // The toolset served for each list: `module` for the first, and the second is the bridge's own.
+  const productOf = (purpose: TokenPurpose): Product => (purpose === purposes[0] ? module : purpose);
+  // Each list's toolset first, then any other served that takes one of them (leverage beside swap).
+  const products = [...new Set([...purposes.map(productOf), ...served])];
+  const tools = `The ${listed(products, "and")} tools`;
   registerActionTool(
     server,
     "sodax_resolve_token",
@@ -194,13 +217,13 @@ export function registerTokenTools(server: McpServer, purposes: Purposes = ["swa
         'Chain name, ticker or key, e.g. "Arbitrum", "arb" or "0xa4b1.arbitrum", or EVM chain id (e.g. "42161").',
       ),
       query: tokenArg().describe('Token symbol ("USDC"), contract address, or "native" for the chain\'s gas token.'),
-      for: purposeArg(purposes),
+      for: purposeArg(purposes, module),
     },
     { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     // The catalog names its toolset, so a lookup for a bridge fails in a bridge's words.
     async args => {
       const resolution = resolveToken(await catalogFor(args.for), args.chain, args.query);
-      return { ...resolution, ...resolveDecision(resolution, args.for) };
+      return { ...resolution, ...resolveDecision(resolution, args.for, productOf(args.for)) };
     },
     { module },
   );
@@ -208,7 +231,10 @@ export function registerTokenTools(server: McpServer, purposes: Purposes = ["swa
   registerActionTool(
     server,
     "sodax_get_balance",
-    `Read a wallet's native balance on a chain and, optionally, one token's. ${tools} don't check balances; use this when the user isn't sure they hold enough${both ? ", with for: bridge for a bridge's token" : ""}. Figures can be up to ${BALANCE_FRESH_SEC} seconds old; after sending ${both ? "a swap or a bridge" : `a ${module}`}, follow it with its submit_and_track tool rather than re-reading balances.`,
+    `Read a wallet's native balance on a chain and, optionally, one token's. ${tools} don't check balances; use this when the user isn't sure they hold enough${both ? ", with for: bridge for a bridge's token" : ""}. Figures can be up to ${BALANCE_FRESH_SEC} seconds old; after sending ${listed(
+      products.map(product => `a ${NOUN[product]}`),
+      "or",
+    )}, follow it with its submit_and_track tool rather than re-reading balances.`,
     {
       chain: chainArg().describe(
         'Chain name, ticker or key, e.g. "Arbitrum", "arb" or "0xa4b1.arbitrum", or EVM chain id (e.g. "42161").',
@@ -217,7 +243,7 @@ export function registerTokenTools(server: McpServer, purposes: Purposes = ["swa
       token: tokenArg()
         .optional()
         .describe('Token symbol ("USDC"), contract address, or "native". Omit for the native balance only.'),
-      for: purposeArg(purposes),
+      for: purposeArg(purposes, module),
     },
     { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     async args => {

@@ -173,4 +173,4 @@ export function prepareDecision(quote: BridgeQuote): Decision {
 
 /** What follows a tracked bridge: the states and decisions a swap has (`track.ts`), in a bridge's words. */
 export const trackDecision = (result: BridgeTrack): Decision =>
-  stateDecision({ what: "bridge", tool: TRACK, id: result.bridgeId }, result);
+  stateDecision({ product: "bridge", tool: TRACK, id: result.bridgeId }, result);

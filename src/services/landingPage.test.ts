@@ -4,7 +4,7 @@ import { renderLandingPage } from "./landingPage.js";
 
 // Its own file: the registry is per module, and toolRegistry.test.ts seeds the swap tools.
 beforeAll(() => {
-  seedToolRegistry({ builder: true, swap: false, bridge: false });
+  seedToolRegistry({ builder: true, swap: false, bridge: false, leverage: false });
 });
 
 describe("Swaps card", () => {

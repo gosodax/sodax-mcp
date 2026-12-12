@@ -48,6 +48,9 @@ export function renderLandingPage(template: string, data: LandingPageData): stri
     BRIDGE_TOOLS: String(moduleCounts.bridge),
     // Likewise for the bridge tools, off by default.
     BRIDGE_CARD_HIDDEN: moduleCounts.bridge > 0 ? "" : "hidden",
+    LEVERAGE_TOOLS: String(moduleCounts.leverage),
+    // And the leverage tools, off by default too.
+    LEVERAGE_CARD_HIDDEN: moduleCounts.leverage > 0 ? "" : "hidden",
     SDK_DOCS_TOOLS: String(data.sdkDocsToolCount),
   };
 

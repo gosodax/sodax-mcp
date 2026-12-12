@@ -1,12 +1,14 @@
 /**
- * What follows a tracked swap or bridge: one decision per state, the same for both. A swap and a bridge differ in
- * their nouns, their tools and what is known of the arrival, never in which states there are.
+ * What follows a tracked swap, bridge or vault deposit or withdraw: one decision per state, the same for all. They
+ * differ in their nouns, their tools and what is known of the arrival, never in which states there are.
  */
 
 import { SODAX_HELP_DESK } from "../../constants.js";
+import { NOUN, type Product, SERVICE } from "../../services/shared/errors.js";
 import type { FollowState, NeedsSupport } from "../../services/shared/states.js";
 import { TRACK_WAIT_SEC } from "../../services/trackWait.js";
 import { type ActionToolName, type Decision, askAnswer, askOptions, callTool, done, ongoing } from "../nextAction.js";
+import { PRODUCT_TOOLS } from "./products.js";
 
 /** What a result says of the swap or bridge it tracked, beyond its state. */
 export interface Tracked {
@@ -16,20 +18,18 @@ export interface Tracked {
   minimumReceived?: { amount: string; symbol: string; chainName: string };
 }
 
-type Product = "swap" | "bridge";
-
-/** What differs by product: the argument that names its record, its tools, and whether it has a cancel. */
-const PRODUCTS: Record<Product, { field: string; prepare: ActionToolName; cancel?: ActionToolName }> = {
-  swap: { field: "quoteId", prepare: "sodax_swap_prepare", cancel: "sodax_swap_cancel" },
-  bridge: { field: "bridgeId", prepare: "sodax_bridge_prepare" },
-};
-
 interface Words {
-  what: Product;
+  product: Product;
+  /** What the user calls it, when not the product's name: a vault's deposit or withdrawal. */
+  what?: string;
   /** The tool the result came from, which a wait or a corrected id calls again. */
   tool: ActionToolName;
   /** The quoteId or bridgeId this result is about. */
   id: string;
+  /** Where its funds go back, when not the user's address on the source chain: a withdrawal's shares, say. */
+  returnsTo?: string;
+  /** False when its cancel isn't served yet: an unfilled one is then left to its refund. */
+  cancellable?: boolean;
   /** Arguments the call made with the right id still needs: a cancel's hash, already sent. */
   keep?: Record<string, string>;
 }
@@ -44,28 +44,35 @@ export const helpDesk = (txHash: string) =>
   `give the transaction hash ${txHash} and this result's requestId to ${SODAX_HELP_DESK}`;
 
 /** Why a person has to look, in the user's words. None says the funds are lost, and none says to send again. */
-const SUPPORT: Record<NeedsSupport, (what: string) => string> = {
-  failed: what => `The SODAX ${what} service couldn't complete this ${what}`,
-  abandoned: what =>
-    `The SODAX ${what} service stopped retrying this ${what} and flagged it for its operators, who were alerted`,
-  submit_refused: what => `The SODAX ${what} service refused this transaction, so the ${what} hasn't started`,
-  submitted_differently: what =>
-    `The SODAX ${what} service already holds this transaction with other ${what} data than this one's`,
-  multiple_messages: what =>
-    `This transaction sends more than one SODAX transfer, so the SODAX ${what} service can't follow this ${what} in it on its own; SODAX's operators were alerted`,
+const SUPPORT: Record<NeedsSupport, (what: string, service: string) => string> = {
+  failed: (what, service) => `The SODAX ${service} service couldn't complete this ${what}`,
+  abandoned: (what, service) =>
+    `The SODAX ${service} service stopped retrying this ${what} and flagged it for its operators, who were alerted`,
+  submit_refused: (what, service) =>
+    `The SODAX ${service} service refused this transaction, so the ${what} hasn't started`,
+  submitted_differently: (what, service) =>
+    `The SODAX ${service} service already holds this transaction with other ${what} data than this one's`,
+  multiple_messages: (what, service) =>
+    `This transaction sends more than one SODAX transfer, so the SODAX ${service} service can't follow this ${what} in it on its own; SODAX's operators were alerted`,
   held_on_hub: what =>
     `The SODAX hub received this ${what}'s tokens but couldn't go on with them: they are held on the hub for the user, and SODAX's operators were alerted to recover them`,
   stalled: what => `This ${what} is taking far longer than it should`,
-  cancel_unconfirmed: what =>
-    `A cancel was sent for this ${what}, but the SODAX ${what} service doesn't show it cancelled`,
+  cancel_unconfirmed: (what, service) =>
+    `A cancel was sent for this ${what}, but the SODAX ${service} service doesn't show it cancelled`,
 };
 
 export function stateDecision(words: Words, result: Tracked & FollowState): Decision {
-  const { what, tool } = words;
-  const { field, prepare, cancel } = PRODUCTS[what];
+  const { product, tool } = words;
+  const what = words.what ?? NOUN[product];
+  const service = SERVICE[product];
+  const tools: { field: string; prepare: readonly string[]; cancel?: ActionToolName } = PRODUCT_TOOLS[product];
+  const { field } = tools;
+  const prepare = tools.prepare.join(" or ");
+  const cancel = words.cancellable === false ? undefined : tools.cancel;
   const { txHash } = result;
   const args = { txHash, [field]: words.id };
   const chain = result.chain?.name ?? "the source chain";
+  const returnsTo = words.returnsTo ?? `the user's address on ${chain}`;
   const again = (seconds: number) =>
     `call ${tool} again in about ${seconds} seconds with the same arguments (each call also waits up to ${TRACK_WAIT_SEC} seconds for it to move on)`;
   const noResend = `The user must not send the ${what} again.`;
@@ -82,7 +89,7 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
       return ongoing(
         result.reason === "not_mined"
           ? `The ${what} transaction isn't mined on ${chain} yet; ${again(result.retryAfterSec)}. ${noResend}`
-          : `The ${what} is with the SODAX ${what} service, waiting to be processed; ${again(result.retryAfterSec)}. ${noResend}`,
+          : `The ${what} is with the SODAX ${service} service, waiting to be processed; ${again(result.retryAfterSec)}. ${noResend}`,
         callTool(tool, args, result.retryAfterSec),
       );
     case "in_progress":
@@ -109,8 +116,8 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
         return done(`The ${what} is complete: the recipient received ${amount} on ${to}${tx}.${exact}`, "succeeded");
       }
       const onItsWay =
-        what === "swap"
-          ? `The swap is filled, and ${amount} is on its way to the recipient on ${to}`
+        product !== "bridge"
+          ? `The ${what} is filled, and ${amount} is on its way to the recipient on ${to}`
           : result.dstTxHash
             ? `The bridge was sent on to ${to} (transaction ${result.dstTxHash} there), where the tokens are on their way to the recipient`
             : `The SODAX hub ran the bridge${result.hubTxHash ? ` (hub transaction ${result.hubTxHash})` : ""}, and the tokens are on their way to the recipient on ${to}`;
@@ -127,28 +134,32 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
     }
     case "failed":
       if (result.funds === "returned") {
-        return done(
-          `The ${what} was cancelled: its funds are returned to the user's address on ${chain}. ${noResend}`,
-          "cancelled",
-        );
+        return done(`The ${what} was cancelled: its funds are returned to ${returnsTo}. ${noResend}`, "cancelled");
       }
       if (result.funds === "returning") {
         return done(
-          `The ${what} won't be filled: its funds are being returned to the user's address on ${chain}. ${noResend}`,
+          `The ${what} won't be filled: its funds are being returned to ${returnsTo}. ${noResend}`,
+          "refunding",
+        );
+      }
+      // Its cancel isn't served: as the cancel tool says, unfilled it is refunded after its deadline on its own.
+      if (words.cancellable === false) {
+        return done(
+          `The SODAX ${service} service couldn't complete this ${what}. Its funds wait in its open intent on the SODAX hub until its deadline, then are refunded to ${returnsTo} on their own. If they aren't back ${LAST_HOP_MINUTES} minutes after the deadline, tell the user to ${helpDesk(txHash)}. ${noResend}`,
           "refunding",
         );
       }
       // Only a product with a cancel can act on this: a bridge never reports it, and is handed off if it does.
       if (!cancel) {
         return done(
-          `${SUPPORT.failed(what)}: the funds aren't lost; tell the user to ${helpDesk(txHash)}. ${noResend}`,
+          `${SUPPORT.failed(what, service)}: the funds aren't lost; tell the user to ${helpDesk(txHash)}. ${noResend}`,
           "held",
         );
       }
       return ongoing(
-        `The SODAX swap service couldn't complete this swap, and its funds wait in the swap's open intent on the SODAX hub: the user gets them back by cancelling it. Ask whether to cancel, then call sodax_swap_cancel with the same arguments. ${noResend}`,
-        askOptions("Do you want to cancel the swap to get its funds back?", [
-          { label: "Cancel the swap", call: { tool: cancel, args } },
+        `The SODAX ${service} service couldn't complete this ${what}, and its funds wait in the ${what}'s open intent on the SODAX hub: the user gets them back by cancelling it. Ask whether to cancel, then call ${cancel} with the same arguments. ${noResend}`,
+        askOptions(`Do you want to cancel the ${what} to get its funds back?`, [
+          { label: `Cancel the ${what}`, call: { tool: cancel, args } },
         ]),
       );
     case "needs_support": {
@@ -157,7 +168,7 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
           ? `sodax_get_balance on the user's address on ${chain} shows whether the funds came back; if they haven't,`
           : "the funds aren't lost;";
       return done(
-        `${SUPPORT[result.reason](what)}: ${funds} tell the user to ${helpDesk(txHash)}. ${noResend}`,
+        `${SUPPORT[result.reason](what, service)}: ${funds} tell the user to ${helpDesk(txHash)}. ${noResend}`,
         result.reason === "stalled" || result.reason === "cancel_unconfirmed" ? "unknown" : "held",
       );
     }

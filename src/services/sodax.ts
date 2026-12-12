@@ -266,6 +266,36 @@ export async function bounded<T>(
   }
 }
 
+// `balanceOf(address)` alone: the hub read below needs nothing else of an ERC-20.
+const BALANCE_OF_ABI = [
+  {
+    type: "function",
+    name: "balanceOf",
+    stateMutability: "view",
+    inputs: [{ name: "account", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+] as const;
+
+/**
+ * Each owner's balance of each hub token in one multicall on the hub: `[i][j]` is `owners[i]`'s of `tokens[j]`. A
+ * failed read fails the whole call as a bare error: never reported as 0.
+ */
+export function hubBalances(owners: string[], tokens: string[]): Promise<bigint[][]> {
+  return bounded({ label: "hub balances", chainKey: HUB_CHAIN_KEY, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+    const contracts = owners.flatMap(owner =>
+      tokens.map(token => ({
+        address: token as `0x${string}`,
+        abi: BALANCE_OF_ABI,
+        functionName: "balanceOf" as const,
+        args: [owner as `0x${string}`] as const,
+      })),
+    );
+    const results = await sdk().sodax.hubProvider.publicClient.multicall({ contracts, allowFailure: false });
+    return owners.map((_, i) => results.slice(i * tokens.length, (i + 1) * tokens.length) as bigint[]);
+  });
+}
+
 /** The user's own hub wallet for an address on a chain (an intent's creator). One hub RPC read, cached by the SDK. */
 export function userHubWallet(chainKey: string, address: string): Promise<string> {
   return bounded({ label: "hub wallet", chainKey }, () =>
@@ -614,6 +644,24 @@ export function cancelPayload(intent: IntentJson): string | undefined {
 const ROUTE_SELECTOR = "0x65a3b0a5";
 
 /**
+ * Whether a hub tx is exactly the sender's wallet router running `calls` (a hub-wallet payload: ABI-encoded
+ * `(address,uint256,bytes)[]`) as the sender's hub wallet, with no value: how the SDK sends anything to a hub wallet
+ * from the hub itself.
+ */
+export function routesCalls(
+  tx: { from: string; to: string; value: bigint | string; data: string },
+  sender: string,
+  calls: string,
+) {
+  return (
+    sameHex(tx.from, sender) &&
+    sameHex(tx.to, spokeChainConfig.sonic.addresses.walletRouter) &&
+    BigInt(tx.value) === 0n &&
+    sameHex(tx.data, `${ROUTE_SELECTOR}${calls.slice(2)}`)
+  );
+}
+
+/**
  * The cancel of a swap from the hub, as the SDK builds its own: the user's wallet router running exactly
  * `cancelIntent(intent)` on the intents contract, from the intent's source address, no value. `undefined` if the
  * SDK can't, or if what it built is anything else.
@@ -629,16 +677,39 @@ export async function hubCancelTx(
     if (!result.ok) return undefined;
     const { from, to, value, data } = result.value as { from: string; to: string; value: bigint; data: string };
     const calls = cancelPayload(intent);
-    const ok =
-      calls !== undefined &&
-      sameHex(from, intent.srcAddress) &&
-      sameHex(to, spokeChainConfig.sonic.addresses.walletRouter) &&
-      value === 0n &&
-      sameHex(data, `${ROUTE_SELECTOR}${calls.slice(2)}`);
+    const ok = calls !== undefined && routesCalls({ from, to, value, data }, intent.srcAddress, calls);
     return ok ? { from, to, value: "0", data } : undefined;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * A message from `sender` on `srcChainKey` to their own hub wallet, which runs `payload` (its calls) there: a vault
+ * withdraw, or a cancel built here. As the SDK sends any message to the hub: a spoke's `connection` message, or from
+ * the hub the wallet router's `route`. Unsigned and raw; the hub simulation is skipped, as for a deposit, since the
+ * swap service ran it on its own build. Fails as a bare error.
+ */
+export function buildMessage(params: {
+  srcChainKey: string;
+  sender: string;
+  hubWallet: string;
+  payload: string;
+}): Promise<unknown> {
+  const { srcChainKey, sender, hubWallet, payload } = params;
+  return bounded({ label: "message build", chainKey: srcChainKey }, async () => {
+    const result = await sdk().sodax.spoke.sendMessage({
+      srcChainKey: srcChainKey as SpokeChainKey,
+      srcAddress: sender as GetAddressType<SpokeChainKey>,
+      dstChainKey: HUB_CHAIN_KEY,
+      dstAddress: hubWallet as `0x${string}`,
+      payload: payload as `0x${string}`,
+      raw: true,
+      skipSimulation: true,
+    });
+    if (!result.ok) throw new Error("message build failed");
+    return result.value;
+  });
 }
 
 /**

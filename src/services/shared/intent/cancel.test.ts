@@ -1,30 +1,36 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runWithRequestContext } from "../requestContext.js";
-import { ActionError } from "../shared/errors.js";
-import { clearSubmitMemo } from "../shared/follow.js";
-import { createdIntentIn } from "../shared/hubTx.js";
-import { MemoryRecordBackend } from "../shared/recordStore.js";
-import { type SentTx, checkSent } from "../shared/sentTx.js";
-import { cancelPayload, intentHash } from "../sodax.js";
-import { initSodax } from "../sodax.js";
-import { cancelSwap } from "./cancel.js";
-import { swapRecords } from "./records.js";
-import { CANCEL_WAIT_MS, SWAP_KEEP_MS } from "./status.js";
-import { type BuiltIntent, type SubmitTxStatus, buildCancel, getSubmitTxStatus, relaySpokeTx } from "./swapsApi.js";
+import { SODAX_SWAPS_BASE_URL } from "../../../constants.js";
+import { runWithRequestContext } from "../../requestContext.js";
+import { cancelPayload, intentHash } from "../../sodax.js";
+import { initSodax } from "../../sodax.js";
+import { SWAP, swapRecords } from "../../swap/flow.js";
+import { buildCancel } from "../../swap/swapsApi.js";
+import { ActionError } from "../errors.js";
+import { clearSubmitMemo } from "../follow.js";
+import { createdIntentIn } from "../hubTx.js";
+import { MemoryRecordBackend } from "../recordStore.js";
+import { type SentTx, checkSent } from "../sentTx.js";
+import { getSubmitTxStatus, relaySpokeTx } from "./api.js";
+import { cancelIntent } from "./cancel.js";
+import { CANCEL_WAIT_MS, INTENT_KEEP_MS } from "./state.js";
+import type { BuiltIntent, SubmitTxStatus } from "./types.js";
 
-vi.mock("./swapsApi.js", async importOriginal => ({
-  ...(await importOriginal<typeof import("./swapsApi.js")>()),
+vi.mock("./api.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("./api.js")>()),
   getSubmitTxStatus: vi.fn(),
   relaySpokeTx: vi.fn(),
+}));
+vi.mock("../../swap/swapsApi.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../../swap/swapsApi.js")>()),
   buildCancel: vi.fn(),
 }));
-vi.mock("../shared/sentTx.js", async importOriginal => ({
-  ...(await importOriginal<typeof import("../shared/sentTx.js")>()),
+vi.mock("../sentTx.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../sentTx.js")>()),
   checkSent: vi.fn(),
 }));
 
-vi.mock("../shared/hubTx.js", () => ({
+vi.mock("../hubTx.js", () => ({
   hookFailedIn: vi.fn(),
   createdIntentIn: vi.fn(),
   clearHubReceipts: () => undefined,
@@ -33,7 +39,7 @@ vi.mock("../shared/hubTx.js", () => ({
 await initSodax();
 
 const recorded = (name: string): BuiltIntent =>
-  JSON.parse(readFileSync(new URL(`../shared/__fixtures__/${name}`, import.meta.url), "utf8"));
+  JSON.parse(readFileSync(new URL(`../__fixtures__/${name}`, import.meta.url), "utf8"));
 const FROM_SPOKE = recorded("built-intent-eth.json");
 const FROM_HUB = recorded("built-intent-sonic.json");
 const NOW = Number(FROM_SPOKE.intent.deadline) * 1000 - 10 * 60_000;
@@ -63,11 +69,11 @@ const prepare = (built = FROM_SPOKE, srcChainKey = built === FROM_HUB ? "sonic" 
         relayData: built.relayData,
         minimumReceived: { amount: "1", symbol: "USDC", chainName: "Base" },
       },
-      Number(built.intent.deadline) * 1000 + SWAP_KEEP_MS,
+      Number(built.intent.deadline) * 1000 + INTENT_KEEP_MS,
     ),
   );
 const cancel = (quoteId: string, cancelTxHash?: string, apiKey = "sodax_a") =>
-  asKey(apiKey, () => cancelSwap({ txHash: TX, quoteId, ...(cancelTxHash && { cancelTxHash }) }));
+  asKey(apiKey, () => cancelIntent(SWAP, { txHash: TX, quoteId, ...(cancelTxHash && { cancelTxHash }) }));
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -81,7 +87,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-describe("cancelSwap", () => {
+describe("cancelIntent", () => {
   it("answers not_found without its quote, and refuses another key's", async () => {
     expect(await cancel("00000000-0000-4000-8000-000000000000")).toMatchObject({ status: "not_found" });
     const { id } = await prepare();
@@ -227,7 +233,12 @@ describe("cancelSwap", () => {
       const { id } = await prepare();
       expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
       expect(checkSent).toHaveBeenCalledWith(expect.anything(), CANCEL_TX, "cancel", cancelPayload(FROM_SPOKE.intent));
-      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(FROM_SPOKE.intent.srcChain, CANCEL_TX, undefined);
+      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(
+        SODAX_SWAPS_BASE_URL,
+        FROM_SPOKE.intent.srcChain,
+        CANCEL_TX,
+        undefined,
+      );
       expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling" });
       expect(await cancel(id)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
       expect(relaySpokeTx).toHaveBeenCalledTimes(1);
@@ -300,7 +311,12 @@ describe("cancelSwap", () => {
         fail();
         await expect(cancel(id, CANCEL_TX)).rejects.toMatchObject({ retryable: true });
         expect(await cancel(id)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
-        expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(FROM_SPOKE.intent.srcChain, CANCEL_TX, undefined);
+        expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(
+          SODAX_SWAPS_BASE_URL,
+          FROM_SPOKE.intent.srcChain,
+          CANCEL_TX,
+          undefined,
+        );
         expect(buildCancel).not.toHaveBeenCalled();
       },
     );
@@ -316,7 +332,12 @@ describe("cancelSwap", () => {
         chainShows("ok");
         expect(await cancel(id, `0x${"d".repeat(64)}`)).toMatchObject({ cancelTxHash: CANCEL_TX });
         expect(checkSent).toHaveBeenLastCalledWith(expect.anything(), CANCEL_TX, "cancel", expect.any(String));
-        expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(FROM_SPOKE.intent.srcChain, CANCEL_TX, undefined);
+        expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(
+          SODAX_SWAPS_BASE_URL,
+          FROM_SPOKE.intent.srcChain,
+          CANCEL_TX,
+          undefined,
+        );
         expect(await cancel(id)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
         expect(relaySpokeTx).toHaveBeenCalledTimes(1);
         expect(buildCancel).not.toHaveBeenCalled();
@@ -372,7 +393,12 @@ describe("cancelSwap", () => {
       chainShows({ [CANCEL_TX]: "ok" });
       await cancel(id, TYPO);
       expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
-      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(FROM_SPOKE.intent.srcChain, CANCEL_TX, undefined);
+      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(
+        SODAX_SWAPS_BASE_URL,
+        FROM_SPOKE.intent.srcChain,
+        CANCEL_TX,
+        undefined,
+      );
       expect(await cancel(id)).toMatchObject({ cancelTxHash: CANCEL_TX });
       expect(relaySpokeTx).toHaveBeenCalledTimes(1);
     });
@@ -393,7 +419,12 @@ describe("cancelSwap", () => {
       expect(relaySpokeTx).not.toHaveBeenCalled();
       chainShows({ [CANCEL_TX]: "ok" });
       expect(await cancel(id)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
-      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(FROM_SPOKE.intent.srcChain, CANCEL_TX, undefined);
+      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(
+        SODAX_SWAPS_BASE_URL,
+        FROM_SPOKE.intent.srcChain,
+        CANCEL_TX,
+        undefined,
+      );
     });
 
     it("never takes the place of one its node has, before it ran", async () => {
@@ -410,7 +441,12 @@ describe("cancelSwap", () => {
       await cancel(id, TYPO);
       chainShows({ [TYPO]: "reverted", [CANCEL_TX]: "ok" });
       expect(await cancel(id, CANCEL_TX)).toMatchObject({ status: "cancelling", cancelTxHash: CANCEL_TX });
-      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(FROM_SPOKE.intent.srcChain, CANCEL_TX, undefined);
+      expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(
+        SODAX_SWAPS_BASE_URL,
+        FROM_SPOKE.intent.srcChain,
+        CANCEL_TX,
+        undefined,
+      );
       expect(buildCancel).not.toHaveBeenCalled();
     });
   });
@@ -429,13 +465,13 @@ describe("cancelSwap", () => {
     const [swap, wrong, right] = ["5", "4", "3"].map(last => "5".repeat(87) + last);
     const { id } = await prepare(FROM_SPOKE, "solana");
     const from = (cancelTxHash?: string) =>
-      asKey("sodax_a", () => cancelSwap({ txHash: swap, quoteId: id, ...(cancelTxHash && { cancelTxHash }) }));
+      asKey("sodax_a", () => cancelIntent(SWAP, { txHash: swap, quoteId: id, ...(cancelTxHash && { cancelTxHash }) }));
     chainShows("ok");
     vi.mocked(relaySpokeTx).mockResolvedValue(false);
     await expect(from(wrong)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
     vi.mocked(relaySpokeTx).mockResolvedValue(true);
     expect(await from(right)).toMatchObject({ status: "cancelling", cancelTxHash: right });
-    expect(relaySpokeTx).toHaveBeenLastCalledWith(FROM_SPOKE.intent.srcChain, right, expect.anything());
+    expect(relaySpokeTx).toHaveBeenLastCalledWith(SODAX_SWAPS_BASE_URL, expect.any(String), right, expect.anything());
     // Handed on: it is only waited for, whatever is named after.
     expect(await from(wrong)).toMatchObject({ status: "cancelling", cancelTxHash: right });
     expect(relaySpokeTx).toHaveBeenCalledTimes(2);

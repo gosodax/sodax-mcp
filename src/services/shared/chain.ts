@@ -5,12 +5,12 @@
 
 import { logger } from "../logger.js";
 import { type ChainInfo } from "../sodaxApi.js";
-import { ActionError, type Product } from "./errors.js";
+import { ActionError, NOUN, type Product } from "./errors.js";
 import { ask, pickOr } from "./recovery.js";
 import { catalogChains, chainOptions, isSource, toChain } from "./resolver.js";
 import { pinnedSourceOf, sourceChainKeys } from "./sources/index.js";
 import type { Source, SourceChain } from "./sources/types.js";
-import { type TokenCatalog } from "./tokens.js";
+import { type CatalogChain, type TokenCatalog } from "./tokens.js";
 
 /** The hub: its swap tx creates the intent itself, so nothing is relayed and an unsubmitted intent is refunded. */
 export const isHubSource = (source: SourceChain) => source.kind === "hub";
@@ -24,8 +24,8 @@ export function sourceTxHash(source: Source, value: string, product: Product, fi
       // A batch id is EVM's: a wallet that sent a batch reports both.
       explain:
         source.adapter.family === "EVM"
-          ? `The ${product}'s is as the wallet shows it (error.format). From a batch, it's the transaction hash wallet_getCallsStatus reports, not the batch id.`
-          : `The ${product}'s is as the wallet shows it (error.format).`,
+          ? `The ${NOUN[product]}'s is as the wallet shows it (error.format). From a batch, it's the transaction hash wallet_getCallsStatus reports, not the batch id.`
+          : `The ${NOUN[product]}'s is as the wallet shows it (error.format).`,
       details: { field, format },
       recovery: ask({ name: field, format }),
     });
@@ -75,6 +75,31 @@ export function configDisagrees(chainKey: string, field: string, token?: string)
     "The live SODAX config differs from the SDK's",
   );
   return new ActionError("SWAP_MISMATCH", "The SODAX config doesn't agree with the SDK's.", { details: { chainKey } });
+}
+
+/**
+ * The live chain config must agree with the pinned swap contract and, on a spoke, connection: the SDK builds with the
+ * pinned ones, and a deposit to a contract SODAX has moved from wouldn't be relayed.
+ */
+export function checkPinnedConfig(chainKey: string, live: CatalogChain, source: SourceChain): void {
+  if (!agrees(live.swapContract, source.swapContract)) throw configDisagrees(chainKey, "swapContract");
+  if (source.kind === "spoke" && !agrees(live.connection, source.connection)) {
+    throw configDisagrees(chainKey, "connection");
+  }
+}
+
+/** A live config address agrees with the pinned one: the same, or none given; one that isn't an address (`null`) never. */
+const agrees = (live: string | null | undefined, pinned: string) =>
+  live === undefined || (live !== null && sameConfigAddress(live, pinned));
+
+/** One config address however it's spelled: each `0x` hex part (an EVM address, a Sui id) in any case, any padding. */
+function sameConfigAddress(a: string, b: string): boolean {
+  const spelling = (address: string) =>
+    address
+      .split("::")
+      .map(part => (/^0x[0-9a-f]+$/i.test(part) ? `0x${BigInt(part).toString(16)}` : part))
+      .join("::");
+  return spelling(a) === spelling(b);
 }
 
 /** A failed read is `CHAIN_UNAVAILABLE`, carrying no RPC text. Its record is the read's own ("Chain read", sodax.ts). */

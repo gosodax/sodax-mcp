@@ -5,9 +5,10 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { ActionError } from "../../services/shared/errors.js";
+import type { ActionError, Product } from "../../services/shared/errors.js";
 import { registerBridgeTools } from "../bridge.js";
 import { type FailureContext, type ToolInputs, errorDecision } from "../decisions/errors.js";
+import { registerLeverageTools } from "../leverage.js";
 import type { Decision } from "../nextAction.js";
 import { registerSwapTools, registerTokenTools } from "../swap.js";
 
@@ -24,6 +25,7 @@ export function toolSchemas(): Record<string, z.ZodObject<z.ZodRawShape>> {
   } as unknown as McpServer;
   registerSwapTools(recorder);
   registerBridgeTools(recorder);
+  registerLeverageTools(recorder);
   registerTokenTools(recorder, ["swap", "bridge"]);
   recorded = schemas;
   return schemas;
@@ -32,8 +34,16 @@ export function toolSchemas(): Record<string, z.ZodObject<z.ZodRawShape>> {
 /** The tools of a connection that serves them all. */
 export const allInputs: ToolInputs = tool => toolSchemas()[tool];
 
+/** A tool's own toolset, as its module names it; a token tool's is the swap's, unless its `for` says the bridge's. */
+const productOf = (tool: string, args: Record<string, unknown>): Product =>
+  tool.startsWith("sodax_bridge_") || args.for === "bridge"
+    ? "bridge"
+    : tool.startsWith("sodax_leverage_")
+      ? "leverage"
+      : "swap";
+
 /** `errorDecision` on a connection that serves every tool, unless `context` says otherwise. */
 export const decideError = (
   error: ActionError,
-  context: Omit<FailureContext, "inputs"> & Partial<FailureContext>,
-): Decision => errorDecision(error, { inputs: allInputs, ...context });
+  context: Omit<FailureContext, "inputs" | "product"> & Partial<FailureContext>,
+): Decision => errorDecision(error, { inputs: allInputs, product: productOf(context.tool, context.args), ...context });

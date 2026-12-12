@@ -1,4 +1,4 @@
-/** Failures the swap and bridge tools return as `{ status: "error", error: { code, message }, nextStep }` with `isError`. */
+/** Failures the swap, bridge and leverage tools return as `{ status: "error", error: { code, message }, nextStep }` with `isError`. */
 
 import type { Recovery } from "./recovery.js";
 
@@ -6,11 +6,14 @@ export const ACTION_ERROR_CODES = [
   "UNSUPPORTED_CHAIN",
   "UNSUPPORTED_SOURCE",
   "UNKNOWN_TOKEN",
+  "UNKNOWN_VAULT",
   "RESTRICTED_TOKEN",
   "INVALID_AMOUNT",
   "INVALID_ADDRESS",
   "INVALID_TX_HASH",
   "AMOUNT_TOO_LOW",
+  "AMOUNT_TOO_LARGE",
+  "NO_SHARES",
   "DEADLINE_TOO_SHORT",
   "DESTINATION_NOT_READY",
   "SWAP_REJECTED",
@@ -52,8 +55,24 @@ export const SODAX_SIDE_CODES: readonly ActionErrorCode[] = [
   "UPSTREAM_UNAVAILABLE",
 ];
 
-/** Which toolset a failure is worded for: the shared checks serve both. */
-export type Product = "swap" | "bridge";
+/** Which toolset a failure is worded for: the shared checks serve all three. */
+export type Product = "swap" | "bridge" | "leverage";
+
+/**
+ * What a product's sentences call one of its transfers. A vault deposit or withdraw is a swap to or from vault shares,
+ * which the leverage-yield API itself calls a vault swap.
+ */
+export const NOUN: Record<Product, string> = { swap: "swap", bridge: "bridge", leverage: "vault swap" };
+
+/** The SODAX service that runs a product's transfers: a vault deposit or withdraw is a swap to it. */
+export const SERVICE: Record<Product, "swap" | "bridge"> = { swap: "swap", bridge: "bridge", leverage: "swap" };
+
+/** The code a refusal of a product's transfer takes: that of the service that runs it. */
+export const REJECTED: Record<Product, ActionErrorCode> = {
+  swap: "SWAP_REJECTED",
+  bridge: "BRIDGE_REJECTED",
+  leverage: "SWAP_REJECTED",
+};
 
 /** A value the user can pick to fix a failure: what it's called, and the arguments it sets. */
 export interface ErrorOption {

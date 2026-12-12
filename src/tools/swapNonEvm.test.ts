@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../services/logger.js";
 import builds from "../services/shared/__fixtures__/non-evm-builds.json" with { type: "json" };
 import fixtures from "../services/shared/__fixtures__/non-evm-txs.json" with { type: "json" };
+import { clearSwapCatalogCache } from "../services/shared/intent/catalog.js";
 import { type IntentJson, buildNonEvmCancel, createIntentPayload, initSodax } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
-import { clearSwapCatalogCache } from "../services/swap/catalog.js";
-import { swapRecords } from "../services/swap/records.js";
+import { swapRecords } from "../services/swap/flow.js";
 import { NOW, cacheQuote, callTool, stubBackend } from "./__fixtures__/swapBackend.js";
 
 // Unit tests don't reach a chain: the SDK's cancel build is scripted per test.

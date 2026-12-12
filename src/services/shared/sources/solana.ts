@@ -45,7 +45,7 @@ export const SOLANA = nonEvmAdapter({
   commitsHash: true,
   // The SDK takes the programs from their IDL on chain, so the bytes the wallet signs are checked, not the SDK's `to`:
   // besides the compute budget, one call, to the packaged program. A deposit names the connection it calls too.
-  callsPinned(kind, raw) {
+  callsPinned(what, raw) {
     const { data } = isRecord(raw) ? raw : {};
     if (typeof data !== "string") return false;
     const { assetManager, connection } = spokeChainConfig.solana.addresses;
@@ -57,7 +57,7 @@ export const SOLANA = nonEvmAdapter({
     }
     if (calls.length !== 1) return false;
     const [{ program, accounts }] = calls;
-    if (kind === "cancel") return program === solanaSender(connection);
+    if (what === "message") return program === solanaSender(connection);
     return program === solanaSender(assetManager) && accounts.includes(solanaSender(connection));
   },
 });

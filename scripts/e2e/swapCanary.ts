@@ -42,9 +42,9 @@ import { privateKeyToAccount } from "viem/accounts";
 import { arbitrum, base } from "viem/chains";
 import { isRecord, isRpcUrl, parseRpcConfigJson, sameHex } from "../../src/constants.js";
 import { type ActionErrorCode, RETRYABLE_CODES } from "../../src/services/shared/errors.js";
+import type { TrackResult } from "../../src/services/shared/intent/track.js";
 import type { EvmStep } from "../../src/services/shared/sources/types.js";
 import type { SwapQuote } from "../../src/services/swap/quote.js";
-import type { TrackResult } from "../../src/services/swap/track.js";
 import type { AfterSend } from "../../src/tools/swap.js";
 
 type Stage = "setup" | "read_wallet" | "balance_floor" | "quote" | "send" | "track" | "arrival";

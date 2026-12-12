@@ -6,7 +6,7 @@
 import { sameHex as same } from "../../constants.js";
 import { getEvmReceipt, getEvmTxInput } from "../sodax.js";
 import { chainRead } from "./chain.js";
-import { ActionError } from "./errors.js";
+import { ActionError, type Product } from "./errors.js";
 import type { Source } from "./sources/types.js";
 
 /** keccak256("Message(uint256,bytes,uint256,uint256,bytes,bytes)"): what a `connection` logs for everything it sends. */
@@ -67,12 +67,7 @@ export function carries(hex: string, bytes: string): boolean {
  * a deposit's relay payload or a cancel's call in its `Message`, an intent's hash in the intents contract's log, a hub
  * bridge's build in its calldata. Nothing is decoded: those bytes sit there as they are.
  */
-export async function checkSent(
-  source: Source,
-  txHash: string,
-  kind: "swap" | "bridge" | "cancel",
-  mark: Mark,
-): Promise<SentTx> {
+export async function checkSent(source: Source, txHash: string, kind: Product | "cancel", mark: Mark): Promise<SentTx> {
   if (source.adapter.family !== "EVM") return "ok";
   const inLog = typeof mark === "string" ? bytesOf(mark) : undefined;
   const inCalldata = typeof mark === "object" ? bytesOf(mark.calldata) : undefined;
@@ -94,15 +89,15 @@ export async function checkSent(
     // A cancel is relayed as a transaction, every message in it; a deposit is followed by its first packet only.
     return !own ? "other" : logs.length > 1 && kind !== "cancel" ? "multiple" : "ok";
   };
-  // A spoke sends everything to the hub through its connection: a deposit and a cancel alike. On the hub a swap creates
-  // its intent and a cancel cancels it there; a bridge sends the tokens on through the hub's connection, which the
-  // SDK's config doesn't name, so any `Message` counts, and the build it sends is in its calldata.
+  // A spoke sends everything to the hub through its connection: a deposit and a cancel alike. On the hub a swap or a
+  // vault swap creates its intent and a cancel cancels it there; a bridge sends the tokens on through the hub's
+  // connection, which the SDK's config doesn't name, so any `Message` counts, and the build it sends is in its calldata.
   const sent =
     source.kind === "spoke"
       ? logged(MESSAGE_TOPIC, source.connection)
       : kind === "bridge"
         ? logged(MESSAGE_TOPIC)
-        : logged(kind === "swap" ? INTENT_CREATED_TOPIC : INTENT_CANCELLED_TOPIC, source.swapContract);
+        : logged(kind === "cancel" ? INTENT_CANCELLED_TOPIC : INTENT_CREATED_TOPIC, source.swapContract);
   if ((sent !== "ok" && sent !== "multiple") || input === undefined || inCalldata === undefined) return sent;
   return carries(input, inCalldata) ? sent : "other";
 }

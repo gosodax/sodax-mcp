@@ -26,6 +26,7 @@ function swapOf(chainKey: keyof typeof fixtures, token: string, to?: string): Sw
   const { intent } = fixtures[chainKey];
   const srcAddress = reverseEncodeAddress(chainKey as never, intent.srcAddress as `0x${string}`);
   return {
+    kind: "swap",
     request: { srcChainKey: chainKey, srcAddress, inputToken: token, inputAmount: 1000n },
     built: { intent, relayData: { address: intent.creator, payload: createIntentPayload(intent) }, tx: { to } },
     approved: true,

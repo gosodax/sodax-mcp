@@ -76,9 +76,9 @@ import {
   setFallbackRequestContext,
 } from "./services/requestContext.js";
 import { ActionError } from "./services/shared/errors.js";
+import { swapCatalogAgeSec } from "./services/shared/intent/catalog.js";
 import { type RpcOverride, initSodax, parseRpcOverrides } from "./services/sodax.js";
 import { getIntegratedNetworksCount } from "./services/sodaxApi.js";
-import { swapCatalogAgeSec } from "./services/swap/catalog.js";
 import { getStaticToolCounts, getToolNamesByModule } from "./services/toolRegistry.js";
 import { readSwitches } from "./services/toolsets.js";
 import { TRACK_WAIT_SEC } from "./services/trackWait.js";
@@ -439,8 +439,8 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
         healthy: docsHealth.healthy,
         toolCount: docsHealth.toolCount,
       },
-      // The prepared swaps and bridges kept for their track and cancel calls: in memory a restart loses them (README,
-      // Operating the swap tools).
+      // The prepared swaps, bridges and vault swaps kept for their track and cancel calls: in memory a restart loses
+      // them (README, Operating the swap tools).
       ...Object.fromEntries(await stores),
       // Public, so no key count or keyset version: those go to the logs.
       apiKeyVerification: keyChecker ? apiKeyVerificationHealth(keyChecker) : { mode: "off" },
@@ -834,7 +834,7 @@ async function gracefulShutdown(signal: string): Promise<void> {
   // exit path wins and we don't double-post / double-flush analytics.
   if (exiting) return;
   exiting = true;
-  // In memory, a restart drops the prepared swaps and bridges; Redis keeps them.
+  // In memory, a restart drops the prepared swaps, bridges and vault swaps; Redis keeps them.
   await notifyServerStopping(signal, ...lostOnRestart());
   await shutdownAnalytics();
   // A failing export or a Redis that doesn't answer rejects its close; the exit must still happen.

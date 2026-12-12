@@ -18,6 +18,7 @@ import { errorName, logger } from "./logger.js";
 import { callerKeyTag, getRequestContext, runWithRequestContext } from "./requestContext.js";
 import { SERVER_SIDE_CODES, type ToolFailure, classifyFailure, failureOf } from "./toolFailure.js";
 import { getToolModule, toolGroup } from "./toolRegistry.js";
+import { KEYED_TOOLSETS, type KeyedToolset } from "./toolsets.js";
 
 // ── Configuration ────────────────────────────────────────────────────
 const POSTHOG_API_KEY = process.env.POSTHOG_API_KEY || "";
@@ -137,7 +138,8 @@ const definedOnly = (fields: Record<string, string | undefined>) =>
   Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
 
 /** The groups whose results carry an action's status, ids and chains. */
-const isActionGroup = (group: string | undefined): group is "swap" | "bridge" => group === "swap" || group === "bridge";
+const isActionGroup = (group: string | undefined): group is KeyedToolset =>
+  (KEYED_TOOLSETS as readonly string[]).includes(group ?? "");
 
 function usdBucket(value: unknown): string | undefined {
   if (value === undefined) return undefined;

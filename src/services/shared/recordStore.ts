@@ -9,7 +9,7 @@
 
 import { randomUUID } from "node:crypto";
 import { callerKeyHash } from "../requestContext.js";
-import { ActionError, type Product } from "./errors.js";
+import { ActionError, NOUN, type Product } from "./errors.js";
 
 /**
  * A wait ends this long before its record does, so its last answer is a person's, never "not found" for a swap or
@@ -145,6 +145,7 @@ export class MemoryRecordBackend implements RecordBackend {
 const FULL: Record<Product, string> = {
   swap: "This server holds too many prepared swaps right now.",
   bridge: "This server holds too many prepared bridges right now.",
+  leverage: "This server holds too many prepared vault deposits and withdrawals right now.",
 };
 
 /** Every fact, with how its stored text reads back: the one list both backends go by. */
@@ -280,7 +281,7 @@ export class Records<T extends StoredRecord> {
     if (this.backend.kind !== "memory") return undefined;
     const { kept, until } = this.backend.countNow(Date.now()) ?? { kept: 0, until: 0 };
     if (kept === 0) return undefined;
-    return `${kept} prepared ${this.product}${kept === 1 ? "" : "s"} kept in memory until ${new Date(until).toISOString()}`;
+    return `${kept} prepared ${NOUN[this.product]}${kept === 1 ? "" : "s"} kept in memory until ${new Date(until).toISOString()}`;
   }
 
   async close(): Promise<void> {

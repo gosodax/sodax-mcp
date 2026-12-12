@@ -66,6 +66,9 @@ export const SODAX_SWAPS_BASE_URL = `${SODAX_API_ORIGIN}/v1/swaps`;
 // SODAX Bridge API Base URL
 export const SODAX_BRIDGE_BASE_URL = `${SODAX_API_ORIGIN}/v1/bridge`;
 
+// SODAX leverage-yield API Base URL: vault reads, and vault deposits and withdraws, which the swap service runs
+export const SODAX_LEVERAGE_BASE_URL = `${SODAX_API_ORIGIN}/v1/leverage-yield`;
+
 // Cache duration in milliseconds (2 minutes for live data)
 export const CACHE_DURATION_MS = 2 * 60 * 1000;
 
@@ -156,6 +159,8 @@ const helpWith = (what: string) =>
 export const SWAP_HELP = helpWith("a swap");
 /** In the bridge instructions. */
 export const BRIDGE_HELP = helpWith("a swap or a bridge");
+/** In the leverage instructions. */
+export const LEVERAGE_HELP = helpWith("a vault deposit or withdrawal");
 
 export const EVM_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
 export const ZERO_ADDRESS_PATTERN = /^0x0{40}$/i;

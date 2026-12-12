@@ -10,7 +10,7 @@
 import type { z } from "zod";
 import { SODAX_HELP_DESK } from "../../constants.js";
 import { logger } from "../../services/logger.js";
-import type { ActionError, Product } from "../../services/shared/errors.js";
+import { type ActionError, NOUN, type Product, SERVICE } from "../../services/shared/errors.js";
 import { type AskedField, type CallChange, recoveryOf } from "../../services/shared/recovery.js";
 import { screenSecrets } from "../../services/shared/secrets.js";
 import {
@@ -25,9 +25,8 @@ import {
   ongoing,
 } from "../nextAction.js";
 import { fieldsQuestion, helpFor, pickQuestion } from "./common.js";
+import { AFTER_SEND } from "./products.js";
 
-const TRACK = "sodax_swap_submit_and_track";
-const CANCEL = "sodax_swap_cancel";
 const BALANCE = "sodax_get_balance";
 
 // What a failure that names no wait is retried after, and the longest wait one may name (as a Retry-After is read).
@@ -40,6 +39,8 @@ export type ToolInputs = (tool: string) => z.ZodObject<z.ZodRawShape> | undefine
 /** Which call failed, the arguments it took, and what this connection serves. */
 export interface FailureContext {
   tool: ActionToolName;
+  /** The toolset the call was made for: a token tool's is its connection's, or the bridge's when `for` says so. */
+  product: Product;
   args: Record<string, unknown>;
   inputs: ToolInputs;
   /** How long the same call has kept failing in a way that is retried (ms, this server's clock): 0 the first time. */
@@ -52,12 +53,12 @@ export interface FailureContext {
  */
 export const RETRY_FOR_MS = { beforeSend: 3 * 60 * 1000, afterSend: 30 * 60 * 1000 } as const;
 
-/** Track and cancel are called once the user's wallet sent something. */
-const AFTER_SEND: readonly ActionToolName[] = [TRACK, CANCEL, "sodax_bridge_submit_and_track"];
 /** What a call after a send may name: what follows the transaction sent, and a read. Never a prepare or a send. */
 const AFTER_SEND_TARGETS: readonly string[] = [...AFTER_SEND, BALANCE];
 /** What a swap or a bridge is made of: nothing after a send may ask for or change them. */
 const ECONOMIC: readonly string[] = [
+  "vault",
+  "unit",
   "fromChain",
   "fromToken",
   "toChain",
@@ -80,13 +81,9 @@ type Resolved =
   | { kind: "end"; why: "over" | "kept_failing" };
 
 export function errorDecision(failure: ActionError, context: FailureContext): Decision {
-  const product = productOf(context);
+  const { product } = context;
   return render(failure, context, product, resolve(failure, context, product));
 }
-
-/** The token tools serve both toolsets: their `for` says which. */
-const productOf = ({ tool, args }: FailureContext): Product =>
-  tool.startsWith("sodax_bridge_") || args.for === "bridge" ? "bridge" : "swap";
 
 /** Whether one argument passes the screening every call starts with. */
 function passesScreen(name: string, value: unknown, product: Product): boolean {
@@ -200,13 +197,13 @@ function resolve(failure: ActionError, context: FailureContext, product: Product
 }
 
 const giveUp = (what: Product) =>
-  `tell the user this server can't follow the ${what} right now, that they must not send it again, and to give the ${what}'s transaction hash and this result's requestId to ${SODAX_HELP_DESK}.`;
+  `tell the user this server can't follow the ${NOUN[what]} right now, that they must not send it again, and to give the ${NOUN[what]}'s transaction hash and this result's requestId to ${SODAX_HELP_DESK}.`;
 
 /** What the user is told of a failure that kept coming before anything was sent. */
 const unavailable = (failure: ActionError, what: Product) =>
   failure.code === "CHAIN_UNAVAILABLE"
     ? "tell the user that chain can't be read right now (error.message names it) and to try again later."
-    : `tell the user the SODAX ${what} service is unavailable right now and to try again later.`;
+    : `tell the user the SODAX ${SERVICE[what]} service is unavailable right now and to try again later.`;
 
 /** A change to a call, in words: "with deadlineMinutes set to 15", "without cancelTxHash". */
 const changeText = ({ set = {}, omit = [] }: CallChange) =>
@@ -226,7 +223,7 @@ function render(
   const facts = failure.explain ? `${failure.message} ${failure.explain}` : failure.message;
   // After a send, every way on says the user must not send it again: but after the one that failed on chain, which
   // moved nothing. An end says it in its hand-off.
-  const noResend = sent && !failure.nothingSent ? ` The user must not send the ${what} again.` : "";
+  const noResend = sent && !failure.nothingSent ? ` The user must not send the ${NOUN[what]} again.` : "";
   // A bug: someone at SODAX should look, so the user is told where to ask, retried or not.
   const bugHelp = failure.code === "INTERNAL" ? ` ${helpFor(what)}` : "";
   switch (resolved.kind) {
@@ -242,7 +239,7 @@ function render(
       const also = optional.length > 0 ? ` (and ${optional.join(" and ")}, if they name one)` : "";
       return ongoing(
         `${facts} Ask the user for ${needed.join(" and ")}${also}, then call ${tool} again with ${them}.${noResend}`,
-        askAnswer(fieldsQuestion(resolved.fields), resolved.fields, resolved.call),
+        askAnswer(fieldsQuestion(resolved.fields, resolved.call), resolved.fields, resolved.call),
       );
     }
     case "pick":

@@ -43,6 +43,7 @@ const noSwapsApi: BuildCancel = () => {
 
 const swapOf = (chainKey: keyof typeof fixtures, to?: string): SwapToBuild =>
   ({
+    kind: "swap",
     request: { srcChainKey: chainKey, srcAddress: "user", inputToken: "token", inputAmount: 1000n },
     built: { intent: fixtures[chainKey].intent, relayData: { address: "0xc", payload: "0x01" }, tx: { to } },
     approved: true,

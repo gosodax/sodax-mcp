@@ -1,5 +1,5 @@
 /**
- * The contract every swap and bridge tool decision keeps, as violations for tests to assert empty. Each call an action
+ * The contract every swap, bridge and leverage tool decision keeps, as violations for tests to assert empty. Each call an action
  * names is checked against that tool's real input schema, with only the values the action says to add filled in: an
  * agent that follows the action as written makes a call the server accepts.
  */
@@ -50,6 +50,38 @@ export const TOOL_ARGS: Record<ActionToolName, Record<string, unknown>> = {
     fromAddress: WALLET,
   },
   sodax_bridge_submit_and_track: { txHash: TX, bridgeId: ID },
+  sodax_leverage_vaults: {},
+  sodax_leverage_position: { address: WALLET },
+  sodax_leverage_quote: {
+    action: "withdraw",
+    vault: "lsodaWEETH",
+    fromChain: "arbitrum",
+    amount: "1",
+    unit: "shares",
+    toChain: "base",
+    toToken: "USDC",
+  },
+  sodax_leverage_deposit_prepare: {
+    vault: "lsodaWEETH",
+    fromChain: "arbitrum",
+    fromToken: "USDC",
+    amount: "5",
+    fromAddress: WALLET,
+    slippageBps: 100,
+    deadlineMinutes: 15,
+  },
+  sodax_leverage_withdraw_prepare: {
+    vault: "lsodaWEETH",
+    fromChain: "arbitrum",
+    fromAddress: WALLET,
+    amount: "1",
+    toChain: "base",
+    toToken: "USDC",
+    slippageBps: 100,
+    deadlineMinutes: 15,
+  },
+  sodax_leverage_submit_and_track: { txHash: TX, quoteId: ID },
+  sodax_leverage_cancel: { txHash: TX, quoteId: ID },
 };
 
 /** The tools that are called once the user's wallet sent something. */
@@ -57,6 +89,8 @@ export const AFTER_SEND_TOOLS: readonly ActionToolName[] = [
   "sodax_swap_submit_and_track",
   "sodax_swap_cancel",
   "sodax_bridge_submit_and_track",
+  "sodax_leverage_submit_and_track",
+  "sodax_leverage_cancel",
 ];
 
 // What a user or a wallet would plausibly give for a field an action leaves open.
@@ -66,6 +100,7 @@ const PLACEHOLDERS: Record<string, unknown> = {
   quoteId: ID,
   bridgeId: ID,
   amount: "1",
+  unit: "shares",
   fromAddress: WALLET,
   toAddress: WALLET,
   address: WALLET,
@@ -188,4 +223,11 @@ export const TOOL_FIELD: Record<ActionToolName, string> = {
   sodax_bridge_preview: "amount",
   sodax_bridge_prepare: "amount",
   sodax_bridge_submit_and_track: "txHash",
+  sodax_leverage_vaults: "vault",
+  sodax_leverage_position: "address",
+  sodax_leverage_quote: "amount",
+  sodax_leverage_deposit_prepare: "amount",
+  sodax_leverage_withdraw_prepare: "amount",
+  sodax_leverage_submit_and_track: "txHash",
+  sodax_leverage_cancel: "txHash",
 };
