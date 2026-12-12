@@ -539,6 +539,12 @@ describe("parseRpcOverrides", () => {
       STELLAR: ["horizonRpcUrl", "sorobanRpcUrl"],
       INJECTIVE: ["rpcUrl"],
       EVM: ["rpcUrl"],
+      // MPC-relay spokes added in @sodax/sdk 2.4.0: each spoke service reads chainConfig.rpcUrl.
+      TRON: ["rpcUrl"],
+      XRP: ["rpcUrl"],
+      TON: ["rpcUrl"],
+      ZCASH: ["rpcUrl"],
+      CARDANO: ["rpcUrl"],
     };
     // rpc_url included: no packaged config has it, so no chain takes it.
     const fields = ["rpcUrl", "rpc_url", "grpc_url", "debugRpcUrl", "horizonRpcUrl", "sorobanRpcUrl"];

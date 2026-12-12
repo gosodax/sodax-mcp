@@ -57,11 +57,14 @@ importers:
         specifier: 1.6.0
         version: 1.6.0
       '@sodax/sdk':
-        specifier: 2.3.0-rc.4
-        version: 2.3.0-rc.4(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(google-protobuf@3.21.4)(libsodium-wrappers-sumo@0.7.16)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@3.25.76)
+        specifier: 2.5.0-rc.2
+        version: 2.5.0-rc.2(@ton/crypto@3.3.0)(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(google-protobuf@3.21.4)(libsodium-wrappers-sumo@0.7.16)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@3.25.76)
       '@sodax/types':
-        specifier: 2.3.0-rc.4
-        version: 2.3.0-rc.4
+        specifier: 2.5.0-rc.2
+        version: 2.5.0-rc.2
+      '@ton/crypto':
+        specifier: 3.3.0
+        version: 3.3.0
       express:
         specifier: 4.22.3
         version: 4.22.3
@@ -1100,12 +1103,12 @@ packages:
   '@scure/bip39@2.4.0':
     resolution: {integrity: sha512-82dxFbZUYboyOf0AXiydsQrFQ5Q4h9mX+O2UkE91ROYmsc0BKMGZLwDmy96Jpa2+vrtoxomjUhy1RPIgH/r2nA==}
 
-  '@sodax/bridge-api@2.3.0-rc.4':
-    resolution: {integrity: sha512-bp+idRSL3CIdnFdpKdrZ/b/cEH+3j6Y7dGQozemSE40G71mmJSYlbBXYiAxxaxiB3EhT7OgMv/6rsnjutSFrIQ==}
+  '@sodax/bridge-api@2.5.0-rc.2':
+    resolution: {integrity: sha512-+5Cp3KUvCqTZD1PWh31EASf2AiD24tCCqpYAiL5e0vEIhKsfcfTDOdFNcYJVrA0xa79Hquycgn9PGoe1ZUcMHA==}
     engines: {node: '>=22.12.0'}
 
-  '@sodax/libs@2.3.0-rc.4':
-    resolution: {integrity: sha512-dWRUA+jmxgBc6Tsxd/jEtTTRhHvO8xJTm8GHp4QVi/4AmlZr7ddySSlYYs2fhFjrJmIj4BEK7e537DoXq2o1oQ==}
+  '@sodax/libs@2.5.0-rc.2':
+    resolution: {integrity: sha512-6ZDopyVDEr3toEJfMuwA/971J0FSZmz/FC/TBFTLL6peflaHvS8+YI9rZ6w3h+3ZaUq7tqDR4jWNpnxQb+IDYg==}
     engines: {node: '>=22.12.0'}
     peerDependencies:
       libsodium-wrappers-sumo: ^0.7.11
@@ -1113,16 +1116,16 @@ packages:
       libsodium-wrappers-sumo:
         optional: true
 
-  '@sodax/sdk@2.3.0-rc.4':
-    resolution: {integrity: sha512-BLv4fWgvHbFUMDIxzjJxxivezyxFltdDITUAOym0TWRkxtWFl4wgS70bsz3vF0Y5vWtukRE/NCYuAtYOtKRv9g==}
+  '@sodax/sdk@2.5.0-rc.2':
+    resolution: {integrity: sha512-RUlQw9eGMUqdIAHL3JgHq/2AfZoLiytFP0obhZ4elppPlBlegU1lJ4kOUD6MPdVNAgKmOTm+o+YjGaenzoVhUA==}
     engines: {node: '>=22.12.0'}
 
-  '@sodax/swaps-api@2.3.0-rc.4':
-    resolution: {integrity: sha512-F2FVMCsrjeNqgP9qyrFJesp4ZhlfRq5D+mSdbHCH5LrKOw4scLa00GzNCxNo57GZIXhnB6W9Nim4O8Vz3e4HXg==}
+  '@sodax/swaps-api@2.5.0-rc.2':
+    resolution: {integrity: sha512-aYR9m6aT7/sXj42ogFbgwqghAj3WOCK2eWL+o6QYdeSm0nfO9uYEoGZ+YqZcA5DMxjs5kU2YNjEgTWq1EIYr4g==}
     engines: {node: '>=22.12.0'}
 
-  '@sodax/types@2.3.0-rc.4':
-    resolution: {integrity: sha512-zamp3UcOwHsy7b6Pu8I5Sc+YkUb1oB0SnPmsaAXlRPxXDpJw9q3+r1jrfPNgysrPgi7q/Cav7fN4URkzuRlA+A==}
+  '@sodax/types@2.5.0-rc.2':
+    resolution: {integrity: sha512-EZdh7MDiUsg4JkDn2X0yhj/0FSeZ7YFCdsXYqALMv6AVMvh2dod+MAShcjspd2euBo28S4H4bH9Ir+TZZ+d8jA==}
     engines: {node: '>=22.12.0'}
 
   '@solana/buffer-layout-utils@0.2.0':
@@ -1232,6 +1235,29 @@ packages:
 
   '@swc/helpers@0.5.23':
     resolution: {integrity: sha512-5lSsMOTXURePglDfvuAQUqkGek9Hg2kksOYay2m0+XR++b2NWYL/4sWyuvVBIs8oKnJaxkdi9whaL/sqN13afw==}
+
+  '@ton/core@0.63.1':
+    resolution: {integrity: sha512-hDWMjlKzc18W2E4OeV3hUP8ohRJNHPD4Wd1+AQJj8zshZyCRT0usrvnExgbNUTo/vntDqCGMzgYWbXxyaA+L4g==}
+    peerDependencies:
+      '@ton/crypto': '>=3.2.0'
+
+  '@ton/crypto-primitives@2.1.0':
+    resolution: {integrity: sha512-PQesoyPgqyI6vzYtCXw4/ZzevePc4VGcJtFwf08v10OevVJHVfW238KBdpj1kEDQkxWLeuNHEpTECNFKnP6tow==}
+
+  '@ton/crypto@3.3.0':
+    resolution: {integrity: sha512-/A6CYGgA/H36OZ9BbTaGerKtzWp50rg67ZCH2oIjV1NcrBaCK9Z343M+CxedvM7Haf3f/Ee9EhxyeTp0GKMUpA==}
+
+  '@tonconnect/isomorphic-eventsource@0.0.2':
+    resolution: {integrity: sha512-B4UoIjPi0QkvIzZH5fV3BQLWrqSYABdrzZQSI9sJA9aA+iC0ohOzFwVVGXanlxeDAy1bcvPbb29f6sVUk0UnnQ==}
+
+  '@tonconnect/isomorphic-fetch@0.0.3':
+    resolution: {integrity: sha512-jIg5nTrDwnite4fXao3dD83eCpTvInTjZon/rZZrIftIegh4XxyVb5G2mpMqXrVGk1e8SVXm3Kj5OtfMplQs0w==}
+
+  '@tonconnect/protocol@2.4.0':
+    resolution: {integrity: sha512-3xg6sMWIrSgW7/f7iPgOb2BI3LaMScjDMqfu20fcEMbOVvNFk3TGAUKK5cJ3pfvUINsyLgPoylcIbPap37jXiA==}
+
+  '@tonconnect/sdk@3.4.1':
+    resolution: {integrity: sha512-eVH8erAFout89gXYHXua/es+mmLPiW1r7ng9hgHKYQv85HLq8/zzQEkbJpbTlnIuQ6CJ/QKchjMsIgYz3BYCUQ==}
 
   '@types/body-parser@1.19.6':
     resolution: {integrity: sha512-HLFeCYgz89uk22N5Qg3dvGvsv46B8GLvKKo1zKG4NybA8U2DiEO3w9lqGg29t/tfLRJpJ6iQxnVw4OnB7MoM9g==}
@@ -2127,10 +2153,6 @@ packages:
   hash.js@1.1.7:
     resolution: {integrity: sha512-taOaskGt4z4SOANNseOviYDvjEJinIkRgmp7LbKP2YTTmVxWBl87s/uzK9r+44BclBSp2X7K1hqeNfz9JbBeXA==}
 
-  hasown@2.0.2:
-    resolution: {integrity: sha512-0hJU9SCPvmMzIBdZFqNPXWa6dqh7WdH0cII9y+CyS8rG3nL48Bclra9HmKhVVUHyPWNH5Y7xDwAB7bfgSjkUMQ==}
-    engines: {node: '>= 0.4'}
-
   hasown@2.0.4:
     resolution: {integrity: sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==}
     engines: {node: '>= 0.4'}
@@ -2340,6 +2362,9 @@ packages:
   jsonpointer@5.0.1:
     resolution: {integrity: sha512-p/nXbhSEcu3pZRdkW1OfJhpsVtW1gd4Wa1fnQc9YLiTfAjn0312eMKimbdIQzuZl9aa9xUGaRlP9T/CJE/ditQ==}
     engines: {node: '>=0.10.0'}
+
+  jssha@3.2.0:
+    resolution: {integrity: sha512-QuruyBENDWdN4tZwJbQq7/eAK85FqrI4oDbXjy5IBhYD+2pTJyBUWZe8ctWaCkrV0gy6AaelgOZZBMeswEa/6Q==}
 
   libsodium-sumo@0.7.16:
     resolution: {integrity: sha512-x6atrz2AdXCJg6G709x9W9TTJRI6/0NcL5dD0l5GGVqNE48UJmDsjO4RUWYTeyXXUpg+NXZ2SHECaZnFRYzwGA==}
@@ -3060,6 +3085,9 @@ packages:
     resolution: {integrity: sha512-5C1sg4USs1lfG0GFb2RLXsdpXqBSEhAaA/0kPL01wxzpMqLILNxIxIOKiILz+cdg/pLnOUxFYOR5yhHU666wbw==}
     engines: {node: '>=18.0.0'}
     hasBin: true
+
+  tweetnacl-util@0.15.1:
+    resolution: {integrity: sha512-RKJBIj8lySrShN4w6i/BonWp2Z/uxwC3h4y7xsRrpP59ZboCd0GpEVsOnMDYLMmKBpYhb5TgHzZXy7wTfYFBRw==}
 
   tweetnacl@1.0.3:
     resolution: {integrity: sha512-6rt+RN7aOi1nGMyC4Xa5DdYiukl2UWCbcJft7YhxReBGQD7OAM8Pbxw6YMo4r2diNEA8FEmu32YOn9rhaiE5yw==}
@@ -4390,34 +4418,38 @@ snapshots:
     dependencies:
       '@noble/hashes': 2.4.0
 
-  '@sodax/bridge-api@2.3.0-rc.4(typescript@5.9.3)':
+  '@sodax/bridge-api@2.5.0-rc.2(typescript@5.9.3)':
     dependencies:
-      '@sodax/types': 2.3.0-rc.4
+      '@sodax/types': 2.5.0-rc.2
       valibot: 1.4.2(typescript@5.9.3)
     transitivePeerDependencies:
       - typescript
 
-  '@sodax/libs@2.3.0-rc.4(libsodium-wrappers-sumo@0.7.16)':
+  '@sodax/libs@2.5.0-rc.2(libsodium-wrappers-sumo@0.7.16)':
     optionalDependencies:
       libsodium-wrappers-sumo: 0.7.16
 
-  '@sodax/sdk@2.3.0-rc.4(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(google-protobuf@3.21.4)(libsodium-wrappers-sumo@0.7.16)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@3.25.76)':
+  '@sodax/sdk@2.5.0-rc.2(@ton/crypto@3.3.0)(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(google-protobuf@3.21.4)(libsodium-wrappers-sumo@0.7.16)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@3.25.76)':
     dependencies:
       '@bitcoinerlab/secp256k1': 1.2.0
       '@coral-xyz/anchor': 0.30.1(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)
       '@injectivelabs/networks': 1.18.14
       '@injectivelabs/sdk-ts': 1.18.14(bufferutil@4.1.0)(google-protobuf@3.21.4)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@3.25.76)
       '@mysten/sui': 2.23.2(typescript@5.9.3)
+      '@noble/hashes': 1.8.0
       '@pancakeswap/infinity-sdk': 1.0.8(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@3.25.76)
       '@pancakeswap/swap-sdk-core': 1.6.0(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)
       '@pancakeswap/v3-sdk': 3.10.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@3.25.76)
-      '@sodax/bridge-api': 2.3.0-rc.4(typescript@5.9.3)
-      '@sodax/libs': 2.3.0-rc.4(libsodium-wrappers-sumo@0.7.16)
-      '@sodax/swaps-api': 2.3.0-rc.4(typescript@5.9.3)
-      '@sodax/types': 2.3.0-rc.4
+      '@scure/base': 1.2.6
+      '@sodax/bridge-api': 2.5.0-rc.2(typescript@5.9.3)
+      '@sodax/libs': 2.5.0-rc.2(libsodium-wrappers-sumo@0.7.16)
+      '@sodax/swaps-api': 2.5.0-rc.2(typescript@5.9.3)
+      '@sodax/types': 2.5.0-rc.2
       '@solana/spl-token': 0.4.9(@solana/web3.js@1.98.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6)
       '@solana/web3.js': 1.98.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       '@stellar/stellar-sdk': 15.1.0
+      '@ton/core': 0.63.1(@ton/crypto@3.3.0)
+      '@tonconnect/sdk': 3.4.1
       bignumber.js: 9.3.1
       bitcoinjs-lib: 6.1.8
       bn.js: 5.2.5
@@ -4430,6 +4462,7 @@ snapshots:
     transitivePeerDependencies:
       - '@gql.tada/svelte-support'
       - '@gql.tada/vue-support'
+      - '@ton/crypto'
       - bufferutil
       - debug
       - encoding
@@ -4441,14 +4474,14 @@ snapshots:
       - utf-8-validate
       - zod
 
-  '@sodax/swaps-api@2.3.0-rc.4(typescript@5.9.3)':
+  '@sodax/swaps-api@2.5.0-rc.2(typescript@5.9.3)':
     dependencies:
-      '@sodax/types': 2.3.0-rc.4
+      '@sodax/types': 2.5.0-rc.2
       valibot: 1.4.2(typescript@5.9.3)
     transitivePeerDependencies:
       - typescript
 
-  '@sodax/types@2.3.0-rc.4': {}
+  '@sodax/types@2.5.0-rc.2': {}
 
   '@solana/buffer-layout-utils@0.2.0(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)':
     dependencies:
@@ -4675,6 +4708,43 @@ snapshots:
   '@swc/helpers@0.5.23':
     dependencies:
       tslib: 2.8.1
+
+  '@ton/core@0.63.1(@ton/crypto@3.3.0)':
+    dependencies:
+      '@ton/crypto': 3.3.0
+
+  '@ton/crypto-primitives@2.1.0':
+    dependencies:
+      jssha: 3.2.0
+
+  '@ton/crypto@3.3.0':
+    dependencies:
+      '@ton/crypto-primitives': 2.1.0
+      jssha: 3.2.0
+      tweetnacl: 1.0.3
+
+  '@tonconnect/isomorphic-eventsource@0.0.2':
+    dependencies:
+      eventsource: 2.0.2
+
+  '@tonconnect/isomorphic-fetch@0.0.3':
+    dependencies:
+      node-fetch: 2.7.0
+    transitivePeerDependencies:
+      - encoding
+
+  '@tonconnect/protocol@2.4.0':
+    dependencies:
+      tweetnacl: 1.0.3
+      tweetnacl-util: 0.15.1
+
+  '@tonconnect/sdk@3.4.1':
+    dependencies:
+      '@tonconnect/isomorphic-eventsource': 0.0.2
+      '@tonconnect/isomorphic-fetch': 0.0.3
+      '@tonconnect/protocol': 2.4.0
+    transitivePeerDependencies:
+      - encoding
 
   '@types/body-parser@1.19.6':
     dependencies:
@@ -5662,7 +5732,7 @@ snapshots:
       get-proto: 1.0.1
       gopd: 1.2.0
       has-symbols: 1.1.0
-      hasown: 2.0.2
+      hasown: 2.0.4
       math-intrinsics: 1.1.0
 
   get-proto@1.0.1:
@@ -5735,10 +5805,6 @@ snapshots:
     dependencies:
       inherits: 2.0.4
       minimalistic-assert: 1.0.1
-
-  hasown@2.0.2:
-    dependencies:
-      function-bind: 1.1.2
 
   hasown@2.0.4:
     dependencies:
@@ -5938,6 +6004,8 @@ snapshots:
   jsonparse@1.3.1: {}
 
   jsonpointer@5.0.1: {}
+
+  jssha@3.2.0: {}
 
   libsodium-sumo@0.7.16: {}
 
@@ -6737,6 +6805,8 @@ snapshots:
       get-tsconfig: 4.13.1
     optionalDependencies:
       fsevents: 2.3.3
+
+  tweetnacl-util@0.15.1: {}
 
   tweetnacl@1.0.3: {}
 
