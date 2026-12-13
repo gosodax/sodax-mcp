@@ -308,7 +308,7 @@ describe("trackBridge", () => {
       },
     );
 
-    it("waits for a failed one the service hasn't given up on: it retries it", async () => {
+    it("waits on a failed one until the service marks it given up on", async () => {
       const { id } = await prepare();
       vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "failed" });
       expect(await track(id)).toMatchObject({ status: "in_progress", stage: "relaying" });

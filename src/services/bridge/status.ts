@@ -32,7 +32,8 @@ export function bridgeState(record: BridgeRecord, row: BridgeTxStatus): FollowSt
   switch (row.status) {
     case "executed":
       return executed(record, deliveredIn);
-    // Retried by the service until it gives up on it (`abandonedAt`), which pages its operators.
+    // Past the service's retries; its `abandonedAt`, which pages its operators, can come a little later. Wait for it,
+    // bounded by the bridge's wait.
     case "failed":
       return { status: "in_progress", stage: "relaying", retryAfterSec: RETRY_AFTER_SEC };
     case "pending":
