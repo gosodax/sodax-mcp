@@ -23,7 +23,7 @@ import type {
   VolumeData,
   VolumeStats,
 } from "../types.js";
-import { TOOL_CONTRACT } from "./apiDriftCheck.js";
+import { TOOL_CONTRACT } from "./apiDriftContract.js";
 import { addRouteTemplates, fetchJson, fetchJsonOrNull } from "./http.js";
 import { evmChainIdFor, intentChainId, sdkChainKeys } from "./sodax.js";
 import { InputError } from "./toolFailure.js";

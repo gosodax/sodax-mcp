@@ -9,7 +9,7 @@ import {
   SODAX_SWAPS_BASE_URL,
   SODAX_SWAP_ORACLE_BASE_URL,
 } from "../constants.js";
-import { TOOL_CONTRACT } from "./apiDriftCheck.js";
+import { TOOL_CONTRACT } from "./apiDriftContract.js";
 import { BadResponseError, HttpError, fetchJson, fetchJsonOrNull, routeOf } from "./http.js";
 // Loads the client, which registers its routes.
 import "./sodaxApi.js";

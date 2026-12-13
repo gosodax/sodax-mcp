@@ -14,6 +14,9 @@
  *   5. Called routes       — every bridge/leverage-yield route the MCP calls
  *                             is in its API's spec and requires what it did
  *
+ * The endpoints and routes live in `apiDriftContract.ts`; a tool's params and
+ * required flags are read from its input schema.
+ *
  * The CLI entrypoint (`src/scripts/checkDrift.ts`) exits non-zero on drift or when a spec can't be read;
  * the startup call in `src/index.ts` is fire-and-forget and never throws.
  *
@@ -24,358 +27,22 @@
  * The notifier catches and logs its own errors — it never crashes the server.
  */
 
-import { SODAX_API_BASE_URL, SODAX_BRIDGE_BASE_URL, SODAX_LEVERAGE_BASE_URL } from "../constants.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { ZodRawShape } from "zod";
+import { SODAX_API_BASE_URL } from "../constants.js";
+import { registerSodaxApiTools } from "../tools/sodaxApi.js";
 import { type OpenApiSchema, diff, requiredFields, resolveResponseFields } from "./apiDriftCheckUtils.js";
+import { CALLED_ROUTES, type ContractEntry, type EndpointKey, TOOL_CONTRACT } from "./apiDriftContract.js";
 import { DISCORD_CONTENT_LIMIT, postToDiscord } from "./discord.js";
 import { fetchJson } from "./http.js";
 import { logger } from "./logger.js";
 
-type EndpointKey = string; // e.g. "GET /solver/orderbook"
-
-interface ToolContract {
-  tool: string;
+interface ToolContract extends ContractEntry {
   /** Query + path param names declared by the tool (excl. MCP-only `format`). */
   params: string[];
-  /** Subset of `params` the tool marks non-optional. */
+  /** The tool's non-optional params plus the path's, unless the entry sets them. */
   requiredParams: string[];
-  /**
-   * Params the tool accepts that are NOT query/path params on THIS endpoint —
-   * used when a single tool wraps multiple endpoint variants and the extra
-   * param is a routing switch between them. Suppresses the "tool declares
-   * param X not in spec" warning for the listed names on this endpoint only.
-   */
-  allowToolExtra?: string[];
-  /**
-   * Expected top-level property names in the 200 response schema.
-   * Omit when the endpoint returns a primitive, a dynamic map, or when the
-   * spec provides no object schema — those are reported as "uncovered".
-   */
-  responseFields?: string[];
 }
-
-/**
- * Known API paths that are intentionally NOT exposed as MCP tools.
- * Add paths here with a reason to suppress drift warnings.
- */
-const IGNORED_PATHS: Record<EndpointKey, string> = {
-  // No ignored paths yet — all API endpoints should be exposed.
-};
-
-/**
- * The drift-check contract: what each endpoint's corresponding MCP tool
- * currently exposes. Seeded from the tool's Zod schema (params + required)
- * and the spec as of first-write (responseFields). When upstream drifts,
- * the check flags the diff so a human updates either the tool or this map.
- */
-export const TOOL_CONTRACT: Record<EndpointKey, ToolContract> = {
-  "GET /config/all": {
-    tool: "sodax_get_all_config",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /config/relay/chain-id-map": {
-    tool: "sodax_get_relay_chain_id_map",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /config/spoke/chains": {
-    tool: "sodax_get_supported_chains",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /config/spoke/all-chains-configs": {
-    tool: "sodax_get_all_chains_configs",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /config/hub/assets": {
-    tool: "sodax_get_hub_assets",
-    params: ["chainId"],
-    requiredParams: [],
-    allowToolExtra: ["chainId"],
-  },
-  "GET /config/hub/:chainId/assets": {
-    tool: "sodax_get_hub_assets",
-    params: ["chainId"],
-    requiredParams: ["chainId"],
-  },
-  "GET /config/swap/tokens": {
-    tool: "sodax_get_swap_tokens",
-    params: ["chainId"],
-    requiredParams: [],
-    allowToolExtra: ["chainId"],
-  },
-  "GET /config/swap/:chainId/tokens": {
-    tool: "sodax_get_swap_tokens",
-    params: ["chainId"],
-    requiredParams: ["chainId"],
-    responseFields: ["symbol", "name", "address", "decimals"],
-  },
-  "GET /config/money-market/tokens": {
-    tool: "sodax_get_money_market_tokens",
-    params: ["chainId"],
-    requiredParams: [],
-    allowToolExtra: ["chainId"],
-  },
-  "GET /config/money-market/reserve-assets": {
-    tool: "sodax_get_money_market_reserve_assets",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /config/money-market/:chainId/tokens": {
-    tool: "sodax_get_money_market_tokens",
-    params: ["chainId"],
-    requiredParams: ["chainId"],
-    responseFields: ["symbol", "name", "address", "decimals"],
-  },
-  "GET /amm/nft-positions": {
-    tool: "sodax_get_amm_positions",
-    params: ["owner", "offset", "limit"],
-    requiredParams: [],
-    responseFields: ["items", "pagination"],
-  },
-  "GET /amm/pools/:chainId/:poolId/candles": {
-    tool: "sodax_get_amm_pool_candles",
-    params: ["chainId", "poolId", "interval", "from", "to"],
-    requiredParams: ["chainId", "poolId", "interval", "from", "to"],
-    responseFields: ["poolId", "chainId", "interval", "from", "to", "candles"],
-  },
-  "GET /intent/tx/:txHash": {
-    tool: "sodax_get_transaction",
-    params: ["txHash"],
-    requiredParams: ["txHash"],
-    responseFields: [
-      "intentHash",
-      "txHash",
-      "logIndex",
-      "chainId",
-      "blockNumber",
-      "open",
-      "intent",
-      "events",
-      "packetData",
-    ],
-  },
-  "GET /intent/user/:userAddress": {
-    tool: "sodax_get_user_transactions",
-    params: ["userAddress", "limit", "offset", "fromBlock", "toBlock"],
-    requiredParams: ["userAddress"],
-    responseFields: ["items", "total", "offset", "limit"],
-  },
-  "GET /intent/:intentHash": {
-    tool: "sodax_get_intent",
-    params: ["intentHash"],
-    requiredParams: ["intentHash"],
-    responseFields: [
-      "intentHash",
-      "txHash",
-      "logIndex",
-      "chainId",
-      "blockNumber",
-      "open",
-      "intent",
-      "events",
-      "packetData",
-    ],
-  },
-  "GET /solver/orderbook": {
-    tool: "sodax_get_orderbook",
-    params: [
-      "limit",
-      "offset",
-      "srcChain",
-      "dstChain",
-      "inputToken",
-      "outputToken",
-      "creator",
-      "deadlineBefore",
-      "deadlineAfter",
-      "excludeZeroDeadline",
-    ],
-    requiredParams: [],
-    responseFields: ["total", "data"],
-  },
-  "GET /solver/volume": {
-    tool: "sodax_get_volume",
-    params: [
-      "inputToken",
-      "outputToken",
-      "chainId",
-      "solver",
-      "fromBlock",
-      "toBlock",
-      "since",
-      "until",
-      "fromTs",
-      "toTs",
-      "sort",
-      "limit",
-      "includeData",
-      "cursor",
-    ],
-    requiredParams: [],
-    responseFields: ["items", "nextCursor", "hasMore"],
-  },
-  "GET /solver/volume/stats": {
-    tool: "sodax_get_volume_stats",
-    params: [],
-    requiredParams: [],
-    responseFields: ["filledCount"],
-  },
-  "GET /solver/intents/:intentHash": {
-    tool: "sodax_get_solver_intent",
-    params: ["intentHash", "includeAll"],
-    requiredParams: ["intentHash"],
-  },
-  "GET /moneymarket/position/:userAddress": {
-    tool: "sodax_get_user_position",
-    params: ["userAddress"],
-    requiredParams: ["userAddress"],
-    responseFields: ["userAddress", "positions"],
-  },
-  "GET /moneymarket/asset/all": {
-    tool: "sodax_get_money_market_assets",
-    params: [],
-    requiredParams: [],
-    responseFields: [
-      "reserveAddress",
-      "aTokenAddress",
-      "variableDebtTokenAddress",
-      "totalATokenBalance",
-      "totalVariableDebtTokenBalance",
-      "totalBorrowers",
-      "totalSuppliers",
-      "liquidityRate",
-      "variableBorrowRate",
-      "stableBorrowRate",
-      "liquidityIndex",
-      "variableBorrowIndex",
-      "blockNumber",
-      "symbol",
-    ],
-  },
-  "GET /moneymarket/asset/:reserveAddress": {
-    tool: "sodax_get_money_market_asset",
-    params: ["reserveAddress"],
-    requiredParams: ["reserveAddress"],
-    responseFields: [
-      "reserveAddress",
-      "aTokenAddress",
-      "variableDebtTokenAddress",
-      "totalATokenBalance",
-      "totalVariableDebtTokenBalance",
-      "totalBorrowers",
-      "totalSuppliers",
-      "liquidityRate",
-      "variableBorrowRate",
-      "stableBorrowRate",
-      "liquidityIndex",
-      "variableBorrowIndex",
-      "blockNumber",
-      "symbol",
-    ],
-  },
-  "GET /moneymarket/asset/:reserveAddress/borrowers": {
-    tool: "sodax_get_asset_borrowers",
-    params: ["reserveAddress", "offset", "limit"],
-    requiredParams: ["reserveAddress"],
-    responseFields: ["borrowers", "total", "offset", "limit"],
-  },
-  "GET /moneymarket/asset/:reserveAddress/suppliers": {
-    tool: "sodax_get_asset_suppliers",
-    params: ["reserveAddress", "offset", "limit"],
-    requiredParams: ["reserveAddress"],
-    responseFields: ["suppliers", "total", "offset", "limit"],
-  },
-  "GET /moneymarket/borrowers": {
-    tool: "sodax_get_all_borrowers",
-    params: ["offset", "limit"],
-    requiredParams: [],
-    responseFields: ["borrowers", "total", "offset", "limit"],
-  },
-  "GET /partners": {
-    tool: "sodax_get_partners",
-    params: ["chainId"],
-    requiredParams: [],
-    responseFields: ["partners"],
-  },
-  "GET /partners/:receiver/summary": {
-    tool: "sodax_get_partner_summary",
-    params: ["receiver", "chainId"],
-    requiredParams: ["receiver"],
-    responseFields: ["receiver", "chainId", "feeByInputToken", "volumeByOutputToken"],
-  },
-  "GET /sodax/total_supply": {
-    tool: "sodax_get_total_supply",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /sodax/circulating_supply": {
-    tool: "sodax_get_circulating_supply",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /sodax/supply": {
-    tool: "sodax_get_token_supply",
-    params: [],
-    requiredParams: [],
-    responseFields: [],
-  },
-};
-
-const BRIDGE_INTENT = [
-  "srcChainKey",
-  "dstChainKey",
-  "inputToken",
-  "outputToken",
-  "inputAmount",
-  "srcAddress",
-  "dstAddress",
-];
-const LEVERAGE_DEPOSIT = ["vault", "srcChainKey", "srcAddress", "inputToken", "inputAmount", "minOutputAmount"];
-
-/** The bridge and leverage-yield routes the MCP calls, as each API's spec spells them, and the inputs each requires. */
-export const CALLED_ROUTES: Record<string, Record<EndpointKey, string[]>> = {
-  [SODAX_BRIDGE_BASE_URL]: {
-    "POST /bridge/allowance/check": BRIDGE_INTENT,
-    "POST /bridge/approve": BRIDGE_INTENT,
-    "POST /bridge/intents": BRIDGE_INTENT,
-    "POST /bridge/submit-tx": ["txHash", "srcChainKey", "walletAddress", "relayData"],
-    "GET /bridge/submit-tx/status": ["txHash", "srcChainKey"],
-  },
-  [SODAX_LEVERAGE_BASE_URL]: {
-    "GET /leverage-yield/apr/effective": ["vault"],
-    "GET /leverage-yield/total-assets": ["vault"],
-    "GET /leverage-yield/preview/redeem": ["vault", "shares"],
-    "GET /leverage-yield/preview/withdraw": ["vault", "assets"],
-    "POST /leverage-yield/quote/deposit": ["vault", "tokenSrc", "tokenSrcChainKey", "amount", "quoteType"],
-    "POST /leverage-yield/quote/withdraw": [
-      "vault",
-      "srcChainKey",
-      "tokenDst",
-      "tokenDstChainKey",
-      "amount",
-      "quoteType",
-    ],
-    "POST /leverage-yield/allowance/check": LEVERAGE_DEPOSIT,
-    "POST /leverage-yield/approve": LEVERAGE_DEPOSIT,
-    "POST /leverage-yield/intents/deposit": LEVERAGE_DEPOSIT,
-    "POST /leverage-yield/intents/withdraw": [
-      "vault",
-      "srcChainKey",
-      "srcAddress",
-      "dstChainKey",
-      "outputToken",
-      "inputAmount",
-      "minOutputAmount",
-    ],
-    "GET /leverage-yield/deadline": [],
-    "POST /leverage-yield/submit-tx": ["txHash", "srcChainKey", "walletAddress", "intent", "relayData", "operation"],
-    "GET /leverage-yield/submit-tx/status": ["txHash", "srcChainKey"],
-    "POST /leverage-yield/intents/packet": ["chainId", "fillTxHash"],
-    "POST /leverage-yield/intents/submit": ["chainId", "txHash"],
-  },
-};
 
 interface OpenApiParameter {
   name: string;
@@ -442,6 +109,26 @@ function normalizePath(path: string): string {
   return path.replace(/\{([^}]+)\}/g, ":$1");
 }
 
+/** TOOL_CONTRACT with each tool's params read from its input schema; a path param is always required. */
+function toolContracts(): Record<EndpointKey, ToolContract> {
+  const shapes = new Map<string, ZodRawShape>();
+  registerSodaxApiTools({
+    tool: (name: string, _description: string, shape: ZodRawShape) => shapes.set(name, shape),
+    registerTool: (name: string, config: { inputSchema: ZodRawShape }) => shapes.set(name, config.inputSchema),
+  } as unknown as McpServer);
+  return Object.fromEntries(
+    Object.entries(TOOL_CONTRACT).map(([key, entry]) => {
+      const shape = shapes.get(entry.tool) ?? {};
+      const params = Object.keys(shape).filter(name => name !== "format");
+      const pathParams = [...key.matchAll(/:(\w+)/g)].map(([, name]) => name);
+      const requiredParams = entry.requiredParams ?? [
+        ...new Set([...params.filter(name => !shape[name].isOptional()), ...pathParams]),
+      ];
+      return [key, { ...entry, params, requiredParams }];
+    }),
+  );
+}
+
 /**
  * Run all drift sub-checks. Logs to stderr; returns a structured report
  * so callers (CLI vs. startup) can decide how to react.
@@ -473,6 +160,7 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
   const [spec, ...calledSpecs] = specs;
 
   const components = spec.components?.schemas;
+  const contracts = toolContracts();
 
   // ── 1. Endpoint coverage ──────────────────────────────────────────────
   const endpointGaps: EndpointKey[] = [];
@@ -481,8 +169,7 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
   for (const [path, methods] of Object.entries(spec.paths)) {
     for (const method of Object.keys(methods)) {
       const key: EndpointKey = `${method.toUpperCase()} ${normalizePath(path)}`;
-      if (IGNORED_PATHS[key]) continue;
-      if (TOOL_CONTRACT[key]) coveredKeys.push(key);
+      if (contracts[key]) coveredKeys.push(key);
       else endpointGaps.push(key);
     }
   }
@@ -498,7 +185,7 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
     const op = spec.paths[restoreOpenApiPath(path, spec.paths)]?.[method.toLowerCase()];
     if (!op) continue;
 
-    const contract = TOOL_CONTRACT[key];
+    const contract = contracts[key];
     const specParams = (op.parameters ?? []).filter(p => p.in === "query" || p.in === "path");
     const specParamNames = specParams.map(p => p.name);
     const specRequiredNames = specParams.filter(p => p.required === true).map(p => p.name);
@@ -695,12 +382,14 @@ function buildDriftReportText(
   if (endpointGaps.length > 0) {
     lines.push(`Endpoint coverage — ${endpointGaps.length} endpoint(s) have no MCP tool:`);
     for (const key of endpointGaps) lines.push(`  - ${key}`);
-    lines.push("  → Add a tool in src/tools/sodaxApi.ts and a contract entry in src/services/apiDriftCheck.ts");
+    lines.push("  → Add a tool in src/tools/sodaxApi.ts and a contract entry in src/services/apiDriftContract.ts");
   }
   if (routeGaps.length > 0) {
     lines.push(`Called routes — ${routeGaps.length} route(s) the MCP calls are not in their API's spec:`);
     for (const key of routeGaps) lines.push(`  - ${key}`);
-    lines.push("  → Fix the client in src/services/{bridge,leverage,shared/intent} and its CALLED_ROUTES entry");
+    lines.push(
+      "  → Fix the client in src/services/{bridge,leverage,shared/intent} and CALLED_ROUTES in apiDriftContract.ts",
+    );
   }
   if (paramIssues.length > 0) {
     lines.push(`Param drift — ${paramIssues.length} issue(s):`);

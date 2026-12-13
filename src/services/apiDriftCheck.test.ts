@@ -1,13 +1,16 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("./http.js", () => ({
+// Partial: loading the tools loads the API client, which registers its route templates.
+vi.mock("./http.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("./http.js")>()),
   fetchJson: vi.fn(),
 }));
 
 import { SODAX_API_BASE_URL, SODAX_BRIDGE_BASE_URL, SODAX_LEVERAGE_BASE_URL } from "../constants.js";
-import { CALLED_ROUTES, checkApiDrift } from "./apiDriftCheck.js";
+import { checkApiDrift } from "./apiDriftCheck.js";
 import { diff, requiredFields, resolveResponseFields } from "./apiDriftCheckUtils.js";
+import { CALLED_ROUTES } from "./apiDriftContract.js";
 import { fetchJson } from "./http.js";
 import { logger } from "./logger.js";
 
@@ -225,6 +228,57 @@ describe("checkApiDrift", () => {
 
     expect(report.hasDrift).toBe(true);
     expect(report.summary.paramGaps).toBeGreaterThanOrEqual(1);
+  });
+
+  describe("params read from the tool schemas", () => {
+    const param = (name: string, where: "query" | "path", required: boolean) => ({ name, in: where, required });
+
+    it("reads a tool's params and required flags from its input schema", async () => {
+      serve({
+        paths: {
+          "/intent/tx/{txHash}": { get: { parameters: [param("txHash", "path", true)] } },
+          "/solver/intents/{intentHash}": {
+            get: { parameters: [param("intentHash", "path", true), param("includeAll", "query", false)] },
+          },
+        },
+      });
+
+      const report = await checkApiDrift();
+
+      expect(report.summary.paramGaps).toBe(0);
+      expect(report.summary.requiredGaps).toBe(0);
+    });
+
+    it("flags a param the tool requires but the spec marks optional", async () => {
+      const optional = ["limit", "offset", "fromBlock", "toBlock"].map(name => param(name, "query", false));
+      serve({
+        paths: {
+          "/intent/user/{userAddress}": { get: { parameters: [param("userAddress", "path", false), ...optional] } },
+        },
+      });
+
+      const report = await checkApiDrift();
+
+      expect(report.summary.paramGaps).toBe(0);
+      expect(report.summary.requiredGaps).toBe(1);
+      expect(report.details).toContain(
+        'GET /intent/user/:userAddress: tool "sodax_get_user_transactions" requires "userAddress" but spec marks it optional',
+      );
+    });
+
+    it("keeps /solver/volume's required override", async () => {
+      serve({
+        paths: {
+          "/solver/volume": {
+            get: { parameters: [param("inputToken", "query", false), param("outputToken", "query", false)] },
+          },
+        },
+      });
+
+      const report = await checkApiDrift();
+
+      expect(report.summary.requiredGaps).toBe(0);
+    });
   });
 
   describe("called routes", () => {

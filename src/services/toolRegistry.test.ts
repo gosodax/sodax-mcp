@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { seedToolRegistry } from "../server.js";
-import { TOOL_CONTRACT } from "./apiDriftCheck.js";
+import { TOOL_CONTRACT } from "./apiDriftContract.js";
 import { renderLandingPage } from "./landingPage.js";
 import { getRegisteredTools, getToolCounts, getToolNamesByModule } from "./toolRegistry.js";
 
