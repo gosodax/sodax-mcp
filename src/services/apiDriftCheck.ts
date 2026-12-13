@@ -27,8 +27,6 @@
  * The notifier catches and logs its own errors — it never crashes the server.
  */
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { ZodRawShape } from "zod";
 import { SODAX_API_BASE_URL } from "../constants.js";
 import { registerSodaxApiTools } from "../tools/sodaxApi.js";
 import { type OpenApiSchema, diff, requiredFields, resolveResponseFields } from "./apiDriftCheckUtils.js";
@@ -36,6 +34,7 @@ import { CALLED_ROUTES, type ContractEntry, type EndpointKey, TOOL_CONTRACT } fr
 import { DISCORD_CONTENT_LIMIT, postToDiscord } from "./discord.js";
 import { fetchJson } from "./http.js";
 import { logger } from "./logger.js";
+import { recordTools } from "./toolRegistry.js";
 
 interface ToolContract extends ContractEntry {
   /** Query + path param names declared by the tool (excl. MCP-only `format`). */
@@ -111,14 +110,10 @@ function normalizePath(path: string): string {
 
 /** TOOL_CONTRACT with each tool's params read from its input schema; a path param is always required. */
 function toolContracts(): Record<EndpointKey, ToolContract> {
-  const shapes = new Map<string, ZodRawShape>();
-  registerSodaxApiTools({
-    tool: (name: string, _description: string, shape: ZodRawShape) => shapes.set(name, shape),
-    registerTool: (name: string, config: { inputSchema: ZodRawShape }) => shapes.set(name, config.inputSchema),
-  } as unknown as McpServer);
+  const shapes = recordTools([registerSodaxApiTools]);
   return Object.fromEntries(
     Object.entries(TOOL_CONTRACT).map(([key, entry]) => {
-      const shape = shapes.get(entry.tool) ?? {};
+      const shape = shapes[entry.tool] ?? {};
       const params = Object.keys(shape).filter(name => name !== "format");
       const pathParams = [...key.matchAll(/:(\w+)/g)].map(([, name]) => name);
       const requiredParams = entry.requiredParams ?? [

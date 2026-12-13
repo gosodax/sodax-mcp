@@ -12,6 +12,7 @@
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { AnySchema, ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import type { ZodRawShape } from "zod";
 import { KEYED_TOOLSETS, type KeyedToolset, TOOLSETS } from "./toolsets.js";
 
 // The builder's data modules, in the order `/api` lists them; the keyed toolsets' modules follow, the docs tools last.
@@ -72,6 +73,25 @@ export function registerAppTool<Args extends ZodRawShapeCompat>(
   } else {
     server.tool(name, description, paramsSchema, annotations, cb);
   }
+}
+
+/**
+ * Each tool's input shape as `registrars` register it, on a recorder: nothing is served, but the tools land in the
+ * registry as on a real server.
+ */
+export function recordTools(registrars: readonly ((server: McpServer) => void)[]): Record<string, ZodRawShape> {
+  const inputs: Record<string, ZodRawShape> = {};
+  // Both overloads registerAppTool uses: one with an output schema goes through registerTool.
+  const recorder = {
+    tool: (name: string, _description: string, inputSchema: ZodRawShape) => {
+      inputs[name] = inputSchema;
+    },
+    registerTool: (name: string, config: { inputSchema: ZodRawShape }) => {
+      inputs[name] = config.inputSchema;
+    },
+  } as unknown as McpServer;
+  for (const register of registrars) register(recorder);
+  return inputs;
 }
 
 /** Snapshot of every registered tool — entries are cloned, so

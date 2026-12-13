@@ -18,6 +18,7 @@ import { MM_NON_EVM_CHAINS } from "./services/moneyMarket/sources.js";
 import type { ToolSelection, Toolsets } from "./services/profiles.js";
 import type { Records, StoredRecord } from "./services/shared/recordStore.js";
 import { swapRecords } from "./services/swap/flow.js";
+import { recordTools } from "./services/toolRegistry.js";
 import {
   KEYED_TOOLSETS,
   type KeyedToolset,
@@ -343,16 +344,9 @@ function registerNextActionContract(server: McpServer, toolsets: Toolsets): void
 }
 
 /**
- * Seed the module-level tool registry that `/health`, `/api`, and the landing
- * page read their counts from.
- *
- * `registerAppTool()` records `{name, module, description}` in the registry as a
- * side effect, so a no-op recording server (whose `tool()` does nothing) is
- * enough — no real `McpServer` is built and no MCP registration runs here; that
- * only happens on the per-request servers.
+ * Seed the module-level tool registry that `/health`, `/api`, and the landing page read their counts from. No real
+ * `McpServer` is built here; that only happens on the per-request servers.
  */
 export function seedToolRegistry(toolsets: Toolsets): void {
-  // Both overloads registerAppTool uses: one with an output schema goes through registerTool.
-  const recordingServer = { tool: () => ({}), registerTool: () => ({}) } as unknown as McpServer;
-  for (const register of registrarsFor(toolsets)) register(recordingServer);
+  recordTools(registrarsFor(toolsets));
 }
