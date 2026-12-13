@@ -165,7 +165,7 @@ describe("the leverage flow", () => {
     const { id } = await prepare("withdraw");
     const record = await asKey(() => leverageRecords.get(id));
     if (!record || record === "key_mismatch") throw new Error("no record");
-    await expect(LEVERAGE.cancelStep(sourceOf(record), record)).rejects.toMatchObject({
+    expect(LEVERAGE.cancelRefusal?.(sourceOf(record), record)).toMatchObject({
       code: "UNSUPPORTED_SOURCE",
       explain: expect.stringContaining("its shares go back to the user's SODAX account"),
     });

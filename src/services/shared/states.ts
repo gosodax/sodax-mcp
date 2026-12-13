@@ -35,8 +35,8 @@ export type NeedsSupport =
   | "stalled";
 
 /**
- * Where an in-progress action is: a service's own step, a sent cancel, a refund past the deadline, or a step not known
- * here.
+ * Where an in-progress action is: a service's own step, a sent cancel, a refund on its way (past the deadline, or for one
+ * whose cancel isn't served), or a step not known here.
  */
 export const STAGES = [
   "relaying",

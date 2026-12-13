@@ -294,8 +294,8 @@ async function upstream(input: string | URL | Request, init?: RequestInit): Prom
   if (url.pathname !== "/mcp") requests.push([init?.method ?? "GET", url.href, body].filter(Boolean).join(" "));
   if (down) return status(503, "Service Unavailable", { message: "Service temporarily unavailable" })();
   if (url.pathname === "/mcp") return docsMcp().fetch(input, init);
-  const { action, method } = body ? JSON.parse(body) : {};
-  const key = [url.pathname, action ?? method].filter(Boolean).join(" ");
+  const { action } = body ? JSON.parse(body) : {};
+  const key = [url.pathname, action].filter(Boolean).join(" ");
   const answer = key in served ? served[key] : UPSTREAM[key];
   if (answer === undefined) return new Response("Not Found", { status: 404, statusText: "Not Found" });
   return typeof answer === "function" ? (answer as () => Response)() : Response.json(answer);

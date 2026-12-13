@@ -8,11 +8,8 @@ import { relayPackets } from "../relay.js";
 import { intentChainId, isHubChain } from "../sodax.js";
 import { TtlCache } from "../ttlCache.js";
 import { ActionError } from "./errors.js";
-import { HUB_RELAY_ID } from "./sourceTx.js";
+import { HUB_ID } from "./sourceTx.js";
 import { type FollowState, RETRY_AFTER_SEC, executedOnSend } from "./states.js";
-
-/** The hub's chain id, as the relay names it. */
-export const HUB_ID = HUB_RELAY_ID.toString();
 
 /** How long the hub's packet to the destination chain is waited for, from the first call that saw the hub run. */
 export const LAST_HOP_WAIT_MS = 3 * 60 * 1000;
