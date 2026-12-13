@@ -56,19 +56,15 @@ export async function arrival({ dstChainKey }: PaidOut, state: FollowState, now:
   );
 }
 
-// The relay's states of a packet still to run. Any other is no packet on its way.
-const ON_ITS_WAY = new Set(["pending", "validating", "executing"]);
-
 /**
  * The relay's packet `txHash` sent from chain `chainId` to chain `dstChainId`: `ranIn`, the transaction on that chain
- * once it executed there, and `onItsWay` while one is still to run. A relay that can't be read throws, to be retried:
- * it says nothing either way.
+ * once it executed there. A relay that can't be read throws, to be retried: it says nothing either way.
  */
 export async function packetTo(
   chainId: string,
   txHash: string,
   dstChainId: string,
-): Promise<{ ranIn: string | undefined; onItsWay: boolean }> {
+): Promise<{ ranIn: string | undefined }> {
   const packets = await bounded({ label: "relay packets", timeoutMs: PACKET_READ_MS }, () =>
     getRelayTransactionPackets({ chain_id: chainId, tx_hash: txHash }),
   ).catch(() => {
@@ -83,8 +79,5 @@ export async function packetTo(
       : [],
   );
   // One deposit, one message: more than one is nothing a payout can be told by.
-  return {
-    ranIn: ran.length === 1 ? ran[0] : undefined,
-    onItsWay: toDst.some(packet => ON_ITS_WAY.has(packet.status)),
-  };
+  return { ranIn: ran.length === 1 ? ran[0] : undefined };
 }

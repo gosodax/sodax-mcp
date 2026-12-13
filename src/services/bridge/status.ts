@@ -21,7 +21,7 @@ export function executed(record: BridgeRecord, deliveredIn: string | undefined):
 
 /**
  * A row the service failed or gave up on is stale, not a verdict (the SDK's rule, `getDetailedStatus`): the relay may
- * have carried the bridge anyway, late or by hand, so `track.ts` asks it before this row's word is taken.
+ * have carried the bridge anyway, late or by hand, so `track.ts` asks it first, then takes this row's word.
  */
 export const isStale = (row: BridgeTxStatus) => row.status === "failed" || Boolean(row.abandonedAt);
 
@@ -32,8 +32,9 @@ export function bridgeState(record: BridgeRecord, row: BridgeTxStatus): FollowSt
   switch (row.status) {
     case "executed":
       return executed(record, deliveredIn);
+    // Retried by the service until it gives up on it (`abandonedAt`), which pages its operators.
     case "failed":
-      return { status: "needs_support", reason: "failed", alerted: false };
+      return { status: "in_progress", stage: "relaying", retryAfterSec: RETRY_AFTER_SEC };
     case "pending":
       return { status: "pending", reason: "queued", retryAfterSec: RETRY_AFTER_SEC };
     default:

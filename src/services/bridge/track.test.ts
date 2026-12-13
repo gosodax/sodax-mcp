@@ -294,10 +294,10 @@ describe("trackBridge", () => {
       },
     );
 
-    it("hands a failed one the relay didn't carry to a person, with the operator alerted", async () => {
+    it("waits for a failed one the service hasn't given up on: it retries it", async () => {
       const { id } = await prepare();
       vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "failed" });
-      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "failed", alerted: true });
+      expect(await track(id)).toMatchObject({ status: "in_progress", stage: "relaying" });
     });
 
     describe("whose deposit's packet is still on the relay", () => {
@@ -323,7 +323,6 @@ describe("trackBridge", () => {
         },
       );
 
-      // The relay has no failed state: a packet it can't run stays on its way for good.
       it("hands a failed one to a person once the bridge's wait is over, with the operator alerted", async () => {
         const { id } = await prepare();
         vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "failed" });
@@ -332,7 +331,7 @@ describe("trackBridge", () => {
         vi.setSystemTime(NOW + BRIDGE_WAIT_MS - 1);
         expect(await track(id)).toMatchObject({ status: "in_progress" });
         vi.setSystemTime(NOW + BRIDGE_WAIT_MS);
-        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "failed", alerted: true });
+        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
       });
 
       it("alerts on a failed one first tracked in its build's last minutes, where the wait it starts is over", async () => {
@@ -340,14 +339,7 @@ describe("trackBridge", () => {
         vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "failed" });
         relayHas("executing");
         vi.setSystemTime(NOW + BRIDGE_KEEP_MS - LAST_ANSWER_MS);
-        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "failed", alerted: true });
-      });
-
-      it("takes a state the relay doesn't list as no packet on its way", async () => {
-        const { id } = await prepare();
-        vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "failed" });
-        relayHas("dropped");
-        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "failed", alerted: true });
+        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
       });
 
       it("leaves one given up on to the service, which paged its operators", async () => {
@@ -377,7 +369,7 @@ describe("trackBridge", () => {
       vi.mocked(getRelayTransactionPackets).mockRejectedValue(new Error("down"));
       await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE", retryable: true });
       vi.setSystemTime(NOW + BRIDGE_WAIT_MS);
-      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "failed", alerted: true });
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
     });
 
     it("asks the relay for a bridge from Sonic's packet to its destination", async () => {

@@ -27,7 +27,7 @@ describe("bridgeState", () => {
     ["relaying", { status: "relaying" }, waiting("relaying")],
     ["second leg running", { status: "relayed", result: { dstIntentTxHash: HUB_TX } }, waiting("relayed")],
     ["a status added upstream", { status: "settling" }, waiting("unknown")],
-    ["failed", { status: "failed" }, { status: "needs_support", reason: "failed", alerted: false }],
+    ["failed, retried by the service", { status: "failed" }, waiting("relaying")],
     [
       "given up while relaying",
       { status: "relaying", abandonedAt: "t" },
