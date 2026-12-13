@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { postToDiscord } from "../discord.js";
 import { fetchJsonOrNull } from "../http.js";
 import { runWithRequestContext } from "../requestContext.js";
 import { NOT_FOUND, answerRelay, relayReads } from "../shared/__fixtures__/relay.js";
@@ -14,7 +15,7 @@ import { getBridgeTxStatus, submitBridgeTx } from "./bridgeApi.js";
 import { BRIDGE_KEEP_MS, BRIDGE_WAIT_MS, bridgeRecords } from "./records.js";
 import { trackBridge } from "./track.js";
 
-// Discord takes every alert, so a result says the operator was alerted.
+// Discord takes every alert.
 vi.mock("../discord.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../discord.js")>()),
   postToDiscord: vi.fn(async () => true),
@@ -88,7 +89,7 @@ describe("trackBridge", () => {
   it("submits the transaction with the relay data kept at prepare", async () => {
     const { id } = await prepare();
     const result = await track(id);
-    expect(result).toMatchObject({ status: "pending", reason: "submitted", txHash: TX, bridgeId: id });
+    expect(result).toMatchObject({ status: "pending", reason: "queued", txHash: TX, bridgeId: id });
     expect(result.chain?.key).toBe("0xa4b1.arbitrum");
     expect(result.toChain?.key).toBe("0x2105.base");
     expect(checkSent).toHaveBeenCalledWith(expect.anything(), TX, "bridge", RELAY_DATA.payload);
@@ -226,7 +227,8 @@ describe("trackBridge", () => {
     vi.mocked(submitBridgeTx).mockRejectedValue(
       new ActionError("BRIDGE_REJECTED", "conflict", { details: { reason: "submitted_differently" } }),
     );
-    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "submitted_differently", alerted: true });
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "submitted_differently" });
+    expect(postToDiscord).toHaveBeenCalled();
   });
 
   it("hands a bridge still relaying 45 minutes after its first track call to a person", async () => {
@@ -236,7 +238,8 @@ describe("trackBridge", () => {
     vi.setSystemTime(NOW + BRIDGE_WAIT_MS - 1);
     expect(await track(id)).toMatchObject({ status: "in_progress" });
     vi.setSystemTime(NOW + BRIDGE_WAIT_MS);
-    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
+    expect(postToDiscord).toHaveBeenCalled();
   });
 
   // Sent at the very end of its sign window and grace, a bridge is still followed for the whole wait.
@@ -267,7 +270,8 @@ describe("trackBridge", () => {
 
     it.each(["0x2105.base", "sonic"])("is held on the hub for a person, never on its way to %s", async dstChainKey => {
       const { id } = await prepare("0xa4b1.arbitrum", dstChainKey);
-      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "held_on_hub", alerted: true });
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "held_on_hub" });
+      expect(postToDiscord).toHaveBeenCalled();
       expect(hookFailedIn).toHaveBeenCalledWith(HUB_TX);
       expect(relayReads()).toEqual([]);
     });
@@ -336,7 +340,8 @@ describe("trackBridge", () => {
         vi.setSystemTime(NOW + BRIDGE_WAIT_MS - 1);
         expect(await track(id)).toMatchObject({ status: "in_progress" });
         vi.setSystemTime(NOW + BRIDGE_WAIT_MS);
-        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
+        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
+        expect(postToDiscord).toHaveBeenCalled();
       });
 
       it("alerts on a failed one first tracked in its build's last minutes, where the wait it starts is over", async () => {
@@ -344,7 +349,8 @@ describe("trackBridge", () => {
         vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "failed" });
         relayHas("executing");
         vi.setSystemTime(NOW + BRIDGE_KEEP_MS - LAST_ANSWER_MS);
-        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
+        expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
+        expect(postToDiscord).toHaveBeenCalled();
       });
 
       it("leaves one given up on to the service, which paged its operators", async () => {
@@ -358,7 +364,7 @@ describe("trackBridge", () => {
     it("says one given up on and not carried was flagged by the service itself", async () => {
       const { id } = await prepare();
       vi.mocked(getBridgeTxStatus).mockResolvedValue({ status: "relaying", abandonedAt: "2026-12-01T12:30:00Z" });
-      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "abandoned", alerted: false });
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "abandoned" });
     });
 
     it("is asked again while the relay can't be read: that says nothing either way", async () => {
@@ -378,7 +384,8 @@ describe("trackBridge", () => {
       });
       await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE", retryable: true });
       vi.setSystemTime(NOW + BRIDGE_WAIT_MS);
-      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
+      expect(postToDiscord).toHaveBeenCalled();
     });
 
     it("asks the relay for a bridge from Sonic's packet to its destination", async () => {

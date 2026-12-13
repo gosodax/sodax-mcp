@@ -188,7 +188,7 @@ every transaction; the server never signs.
    | `status` | Meaning |
    |---|---|
    | `not_found` | No quote with that `quoteId` here: it expired, or the server restarted without Redis. |
-   | `pending` | Not mined yet (`reason: "not_mined"`), or with the swap service and not started. |
+   | `pending` | Not mined yet (`reason: "not_mined"`), or with the swap service and not started (`reason: "queued"`). |
    | `in_progress` | The swap service is working on it (`stage`), a cancel is on its way (`stage: "cancelling"`), or, unfilled past its deadline, its refund is (`stage: "refunding"`). |
    | `delivered` | Filled. `arrival` is `confirmed` once the tokens are known to be at the recipient (`dstTxHash`), else `final_hop`: on their way from the hub. |
    | `failed` | It won't complete. `funds` says where they are: `returned` (cancelled), `returning` (being refunded) or `cancel_to_recover` (in the swap's open intent: refunded on its own after the deadline, sooner by cancelling it). |

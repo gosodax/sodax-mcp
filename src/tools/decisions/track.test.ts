@@ -107,14 +107,14 @@ describe("what follows a tracked swap", () => {
   });
 
   it("sends a swap a person must look at to the help desk, and ends the calls", () => {
-    const held = swap({ status: "needs_support", reason: "failed", alerted: false });
+    const held = swap({ status: "needs_support", reason: "failed" });
     expect(held).toMatchObject({ terminal: true, outcome: "held", nextAction: { type: "done" } });
     expect(held.nextStep).toContain(`give the transaction hash ${TX} and this result's requestId to`);
-    expect(swap({ status: "needs_support", reason: "submit_refused", alerted: true })).toMatchObject({
+    expect(swap({ status: "needs_support", reason: "submit_refused" })).toMatchObject({
       outcome: "held",
       nextAction: { type: "done" },
     });
-    expect(swap({ status: "needs_support", reason: "stalled", alerted: false })).toMatchObject({ outcome: "unknown" });
+    expect(swap({ status: "needs_support", reason: "stalled" })).toMatchObject({ outcome: "unknown" });
   });
 
   it("asks for the quoteId when the record is gone, keeping the hash", () => {
@@ -129,7 +129,7 @@ describe("what follows a tracked swap", () => {
   });
 
   it("says the operators were alerted when a swap stalls", () => {
-    const stalled = swap({ status: "needs_support", reason: "stalled", alerted: true });
+    const stalled = swap({ status: "needs_support", reason: "stalled" });
     expect(stalled).toMatchObject({ terminal: true, outcome: "unknown" });
     expect(stalled.nextStep).toContain("SODAX's operators were alerted");
   });

@@ -28,7 +28,6 @@ const SUPPORT = Object.keys({
 export const STATES: FollowState[] = [
   { status: "not_found" },
   { status: "pending", reason: "not_mined", retryAfterSec: 15 },
-  { status: "pending", reason: "submitted", retryAfterSec: 15 },
   { status: "pending", reason: "queued", retryAfterSec: 15 },
   ...STAGES.map(stage => ({ status: "in_progress" as const, stage, retryAfterSec: 15 })),
   { status: "delivered", arrival: "confirmed", dstTxHash: "0xdd" },
@@ -37,7 +36,7 @@ export const STATES: FollowState[] = [
   { status: "failed", funds: "returned" },
   { status: "failed", funds: "returning" },
   { status: "failed", funds: "cancel_to_recover" },
-  ...SUPPORT.flatMap(reason => [true, false].map(alerted => ({ status: "needs_support" as const, reason, alerted }))),
+  ...SUPPORT.map(reason => ({ status: "needs_support" as const, reason })),
 ];
 
 export const trackedSwap = (state: FollowState) =>

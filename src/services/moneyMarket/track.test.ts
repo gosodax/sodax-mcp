@@ -145,14 +145,14 @@ describe("trackMoneyMarket", () => {
     it("submits a transaction that is the record's own to the relay, once", async () => {
       const { id } = await prepare("supply");
       const result = await track(id);
-      expect(result).toMatchObject({ status: "pending", reason: "submitted", txHash: TX, actionId: id });
+      expect(result).toMatchObject({ status: "pending", reason: "queued", txHash: TX, actionId: id });
       expect(result).toMatchObject({ action: "supply", chain: { key: ARBITRUM } });
       expect(result).not.toHaveProperty("toChain");
       expect(checkSent).toHaveBeenCalledWith(expect.anything(), TX, "moneyMarket", PAYLOAD);
       expect(relayReads()).toContainEqual({ chain_id: "23", tx_hash: TX });
       // An EVM message carries its payload, so the relay is given none.
       expect(submitRelayTx).toHaveBeenCalledExactlyOnceWith({ chain_id: "23", tx_hash: TX });
-      expect(await track(id)).toMatchObject({ status: "pending", reason: "submitted" });
+      expect(await track(id)).toMatchObject({ status: "pending", reason: "queued" });
       expect(submitRelayTx).toHaveBeenCalledTimes(1);
     });
 
@@ -161,7 +161,7 @@ describe("trackMoneyMarket", () => {
       expect(solana?.adapter.commitsHash).toBe(true);
       const { id, relayData } = await prepare("supply", { srcChainKey: "solana" });
       const signature = "5oDnt8sXEgYfMBy8UvtTgKh2LRxSxrjvqNLfiR8dsrsBbCk68VxgUJaZSrxpXPf21RYJB56bkmrfV9To8zFVBys3";
-      expect(await track(id, signature)).toMatchObject({ status: "pending", reason: "submitted" });
+      expect(await track(id, signature)).toMatchObject({ status: "pending", reason: "queued" });
       expect(submitRelayTx).toHaveBeenCalledExactlyOnceWith({ chain_id: "1", tx_hash: signature, data: relayData });
     });
 
@@ -177,7 +177,7 @@ describe("trackMoneyMarket", () => {
     it("takes a packet to another chain for none", async () => {
       const { id } = await prepare("supply");
       relayHas(packet("executed", 30));
-      expect(await track(id)).toMatchObject({ status: "pending", reason: "submitted" });
+      expect(await track(id)).toMatchObject({ status: "pending", reason: "queued" });
       expect(getEvmReceipt).not.toHaveBeenCalled();
     });
 
@@ -203,7 +203,7 @@ describe("trackMoneyMarket", () => {
       vi.mocked(submitRelayTx).mockResolvedValue({ success: false, message: "tx not found" });
       await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE", retryable: true });
       vi.mocked(submitRelayTx).mockResolvedValue({ success: true, message: "ok" });
-      expect(await track(id)).toMatchObject({ status: "pending", reason: "submitted" });
+      expect(await track(id)).toMatchObject({ status: "pending", reason: "queued" });
     });
   });
 
@@ -384,8 +384,7 @@ describe("trackMoneyMarket", () => {
         async action => {
           const { id, hubWallet } = await prepare(action);
           const result = await track(id);
-          // No webhook here: the alert is only logged, so no one was alerted.
-          expect(result).toMatchObject({ status: "needs_support", reason: "held_on_hub", alerted: false });
+          expect(result).toMatchObject({ status: "needs_support", reason: "held_on_hub" });
           expect(result.stranded).toEqual({ amount: "1.5", symbol: "USDC", hubWallet });
           expect(hubBalances).toHaveBeenCalledExactlyOnceWith([hubWallet], [USDC_HUB_ASSET]);
         },
@@ -396,8 +395,7 @@ describe("trackMoneyMarket", () => {
         async action => {
           const { id } = await prepare(action);
           const result = await track(id);
-          // No webhook here: the alert is only logged, so no one was alerted.
-          expect(result).toMatchObject({ status: "needs_support", reason: "failed", alerted: false });
+          expect(result).toMatchObject({ status: "needs_support", reason: "failed" });
           expect(result).not.toHaveProperty("stranded");
           expect(hubBalances).not.toHaveBeenCalled();
           expect(relayReads()).toHaveLength(1);
@@ -417,7 +415,7 @@ describe("trackMoneyMarket", () => {
         const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
         const { id } = await prepare("supply");
         for (let call = 0; call < 3; call++) {
-          expect(await track(id)).toMatchObject({ reason: "held_on_hub", alerted: true });
+          expect(await track(id)).toMatchObject({ reason: "held_on_hub" });
         }
         expect(logger.error).toHaveBeenCalledTimes(1);
         expect(fetch).toHaveBeenCalledTimes(1);
@@ -444,9 +442,7 @@ describe("trackMoneyMarket", () => {
       vi.setSystemTime(NOW + MM_WAIT_MS - 1);
       expect(await track(id)).toMatchObject({ status: "in_progress" });
       vi.setSystemTime(NOW + MM_WAIT_MS);
-      expect(await track(id)).toEqual(
-        expect.objectContaining({ status: "needs_support", reason: "stalled", alerted: false }),
-      );
+      expect(await track(id)).toEqual(expect.objectContaining({ status: "needs_support", reason: "stalled" }));
       // No backend follows it: the operator is alerted (logged here, with no webhook).
       expect(logger.error).toHaveBeenCalledWith(
         expect.objectContaining({ alert: "funds_stuck", reason: "stalled", "record.id": id }),
@@ -475,12 +471,12 @@ describe("trackMoneyMarket", () => {
 
     it("hands one the relay can't be asked about past the limit to a person, not to another retry", async () => {
       const { id } = await prepare("borrow");
-      expect(await track(id)).toMatchObject({ status: "pending", reason: "submitted" });
+      expect(await track(id)).toMatchObject({ status: "pending", reason: "queued" });
       vi.setSystemTime(NOW + MM_WAIT_MS);
       answerRelay(() => {
         throw new Error("down");
       });
-      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: false });
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
     });
 
     it("hands one first tracked late to a person before its build goes, never not_found", async () => {
@@ -521,7 +517,7 @@ describe("trackMoneyMarket", () => {
     it("submits the one that carries the payload", async () => {
       const { id } = await prepare("supply");
       vi.mocked(getEvmReceipt).mockResolvedValue(message(PAYLOAD));
-      expect(await track(id)).toMatchObject({ status: "pending", reason: "submitted" });
+      expect(await track(id)).toMatchObject({ status: "pending", reason: "queued" });
       expect(getEvmReceipt).toHaveBeenCalledWith(ARBITRUM, TX);
       expect(submitRelayTx).toHaveBeenCalledTimes(1);
     });
@@ -562,7 +558,7 @@ describe("trackMoneyMarket from Solana, by the transaction read there", () => {
   it("submits the one that carries the keccak of the payload, with the payload", async () => {
     const { id, relayData } = await fromSolana();
     vi.mocked(getSolanaTx).mockResolvedValue(message.tx);
-    expect(await track(id, message.signature)).toMatchObject({ status: "pending", reason: "submitted" });
+    expect(await track(id, message.signature)).toMatchObject({ status: "pending", reason: "queued" });
     expect(getSolanaTx).toHaveBeenCalledWith(message.signature);
     expect(submitRelayTx).toHaveBeenCalledExactlyOnceWith({
       chain_id: "1",
@@ -729,8 +725,8 @@ describe("from Sonic, where the wallet's transaction is the hub's own", () => {
       vi.mocked(submitRelayTx).mockResolvedValue({ success: false, message: "no" });
       await expect(track(id)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
       vi.setSystemTime(NOW + MM_WAIT_MS);
-      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
-      expect(await track(id)).toMatchObject({ reason: "stalled", alerted: true });
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
+      expect(await track(id)).toMatchObject({ reason: "stalled" });
       expect(posts).toHaveBeenCalledOnce();
       expect(String(posts.mock.calls[0][1]?.body)).toContain(TX);
     } finally {

@@ -551,7 +551,7 @@ describe("a vault deposit", () => {
     const calls = stubLeverage();
     const { quoteId } = await call("sodax_leverage_deposit_prepare", { ...DEPOSIT, fromAddress: USER });
     const out = await call("sodax_leverage_submit_and_track", { txHash: TX, quoteId });
-    expect(out).toMatchObject({ status: "pending", reason: "submitted", operation: "deposit", terminal: false });
+    expect(out).toMatchObject({ status: "pending", reason: "queued", operation: "deposit", terminal: false });
     expect(calls.find(({ path }) => path === "/submit-tx")?.body).toMatchObject({
       txHash: TX,
       srcChainKey: "0xa4b1.arbitrum",

@@ -57,11 +57,11 @@ describe("intentState", () => {
       { status: "failed", abandonedAt: "t", result: { dstIntentTxHash: HUB_TX } },
       { status: "failed", funds: "cancel_to_recover" },
     ],
-    ["failed before the hub", { status: "failed" }, { status: "needs_support", reason: "failed", alerted: false }],
+    ["failed before the hub", { status: "failed" }, { status: "needs_support", reason: "failed" }],
     [
       "given up before the hub",
       { status: "failed", abandonedAt: "t" },
-      { status: "needs_support", reason: "abandoned", alerted: false },
+      { status: "needs_support", reason: "abandoned" },
     ],
   ])("%s", (_name, r, expected) => {
     expect(state(r)).toEqual(expected);

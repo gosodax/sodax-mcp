@@ -27,7 +27,7 @@ export const isStale = (row: BridgeTxStatus) => row.status === "failed" || Boole
 
 export function bridgeState(record: BridgeRecord, row: BridgeTxStatus): FollowState {
   // Given up on, whatever step it stopped at: its operators were paged.
-  if (row.abandonedAt) return { status: "needs_support", reason: "abandoned", alerted: false };
+  if (row.abandonedAt) return { status: "needs_support", reason: "abandoned" };
   const deliveredIn = row.result?.dstIntentTxHash;
   switch (row.status) {
     case "executed":

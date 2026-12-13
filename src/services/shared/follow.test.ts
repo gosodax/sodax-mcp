@@ -12,7 +12,7 @@ import { pinnedSourceOf } from "./sources/index.js";
 import type { Source } from "./sources/types.js";
 import type { FollowState } from "./states.js";
 
-// Discord takes every alert, so a result says the operator was alerted.
+// Discord takes every alert.
 vi.mock("../discord.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../discord.js")>()),
   postToDiscord: vi.fn(async () => true),
@@ -79,7 +79,7 @@ afterEach(() => vi.useRealTimers());
 
 describe("follow", () => {
   it("submits a transaction the backend doesn't have, once it looks sent", async () => {
-    expect(await run()).toEqual({ status: "pending", reason: "submitted", retryAfterSec: 15 });
+    expect(await run()).toEqual({ status: "pending", reason: "queued", retryAfterSec: 15 });
     expect(checkSent).toHaveBeenCalledWith(SOURCE, TX, "swap", "0xabcd");
     expect(submit).toHaveBeenCalledTimes(1);
   });
@@ -92,7 +92,7 @@ describe("follow", () => {
 
   it("doesn't submit again within a minute while the row isn't readable yet, then does", async () => {
     await run();
-    expect(await run()).toMatchObject({ status: "pending", reason: "submitted" });
+    expect(await run()).toMatchObject({ status: "pending", reason: "queued" });
     expect(submit).toHaveBeenCalledTimes(1);
     vi.setSystemTime(NOW + MINUTE + 1);
     await run();
@@ -118,12 +118,13 @@ describe("follow", () => {
     expect(error.explain).toContain("the same hash works once it shows");
     expect(submit).not.toHaveBeenCalled();
     vi.mocked(checkSent).mockResolvedValue("ok");
-    expect(await run()).toEqual({ status: "pending", reason: "submitted", retryAfterSec: 15 });
+    expect(await run()).toEqual({ status: "pending", reason: "queued", retryAfterSec: 15 });
   });
 
   it("submits nothing of a transaction that sends more than one deposit, and hands it to a person", async () => {
     vi.mocked(checkSent).mockResolvedValue("multiple");
-    expect(await run()).toEqual({ status: "needs_support", reason: "multiple_messages", alerted: true });
+    expect(await run()).toEqual({ status: "needs_support", reason: "multiple_messages" });
+    expect(postToDiscord).toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
   });
 
@@ -213,7 +214,8 @@ describe("follow", () => {
       async says => {
         vi.mocked(checkSent).mockResolvedValue("multiple");
         const of = { ...OF, belongs: () => says };
-        expect(await tracked(of)).toEqual({ status: "needs_support", reason: "multiple_messages", alerted: true });
+        expect(await tracked(of)).toEqual({ status: "needs_support", reason: "multiple_messages" });
+        expect(postToDiscord).toHaveBeenCalled();
         expect(submit).not.toHaveBeenCalled();
         const record = (await asKey(() => records.get(kept.id))) as StoredRecord;
         await expect(asKey(() => ownRow(of, { record, source: SOURCE, txHash: TX }))).rejects.toMatchObject({
@@ -236,31 +238,24 @@ describe("follow", () => {
       // Past the wait, a chain that still can't show it hands the swap to a person, never to the row's word.
       vi.mocked(checkSent).mockRejectedValue(new ActionError("CHAIN_UNAVAILABLE", "rpc"));
       vi.setSystemTime(NOW + WAIT_MS);
-      expect(await tracked()).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
+      expect(await tracked()).toMatchObject({ status: "needs_support", reason: "stalled" });
+      expect(postToDiscord).toHaveBeenCalled();
       vi.mocked(checkSent).mockResolvedValue("ok");
       expect(await tracked()).toEqual(delivered);
     });
   });
 
-  it("says no one was alerted when Discord didn't take the alert", async () => {
-    vi.mocked(postToDiscord).mockResolvedValueOnce(false);
-    submit.mockRejectedValue(new ActionError("SWAP_REJECTED", "refused", { details: { reason: "rejected" } }));
-    expect(await run()).toEqual({ status: "needs_support", reason: "submit_refused", alerted: false });
-  });
-
   it("hands a refused submit to a person, with an alert", async () => {
     submit.mockRejectedValue(new ActionError("SWAP_REJECTED", "refused", { details: { reason: "rejected" } }));
-    expect(await run()).toEqual({ status: "needs_support", reason: "submit_refused", alerted: true });
+    expect(await run()).toEqual({ status: "needs_support", reason: "submit_refused" });
+    expect(postToDiscord).toHaveBeenCalledOnce();
     submit.mockRejectedValue(
       new ActionError("SWAP_REJECTED", "conflict", { details: { reason: "submitted_differently" } }),
     );
     // The backend holds it already: the product's way on (a refund relay) isn't taken.
     refused.mockResolvedValue({ status: "failed", funds: "returning" });
-    expect(await run(`0x${"b".repeat(64)}`)).toEqual({
-      status: "needs_support",
-      reason: "submitted_differently",
-      alerted: true,
-    });
+    expect(await run(`0x${"b".repeat(64)}`)).toEqual({ status: "needs_support", reason: "submitted_differently" });
+    expect(postToDiscord).toHaveBeenCalledTimes(2);
     expect(refused).toHaveBeenCalledTimes(1);
   });
 
@@ -292,7 +287,7 @@ describe("follow", () => {
     vi.setSystemTime(NOW + WAIT_MS - 1);
     expect(await run()).toEqual(PENDING);
     vi.setSystemTime(NOW + WAIT_MS);
-    const stalled = { status: "needs_support", reason: "stalled", alerted: true };
+    const stalled = { status: "needs_support", reason: "stalled" };
     expect(await run()).toEqual(stalled);
     expect(await run()).toEqual(stalled);
     expect(postToDiscord).toHaveBeenCalledOnce();

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SODAX_SWAPS_BASE_URL } from "../../../constants.js";
+import { postToDiscord } from "../../discord.js";
 import { runWithRequestContext } from "../../requestContext.js";
 import { intentChainId, intentHash } from "../../sodax.js";
 import { initSodax } from "../../sodax.js";
@@ -17,7 +18,7 @@ import { INTENT_GRACE_MS, INTENT_KEEP_MS } from "./state.js";
 import { trackIntent } from "./track.js";
 import type { BuiltIntent } from "./types.js";
 
-// Discord takes every alert, so a result says the operator was alerted.
+// Discord takes every alert.
 vi.mock("../../discord.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../../discord.js")>()),
   postToDiscord: vi.fn(async () => true),
@@ -90,7 +91,7 @@ describe("trackIntent", () => {
   it("submits the transaction with the intent and relay payload kept at prepare", async () => {
     const { id } = await prepare();
     const result = await track(id, TX.toUpperCase().replace("0X", "0x"));
-    expect(result).toMatchObject({ status: "pending", reason: "submitted", txHash: TX, quoteId: id });
+    expect(result).toMatchObject({ status: "pending", reason: "queued", txHash: TX, quoteId: id });
     expect(result.chain?.key).toBe("0xa4b1.arbitrum");
     expect(result.minimumReceived).toEqual(MINIMUM);
     expect(submitTx).toHaveBeenCalledExactlyOnceWith(SODAX_SWAPS_BASE_URL, {
@@ -135,7 +136,8 @@ describe("trackIntent", () => {
   it("hands a submit refused before the deadline to a person: no relay would help", async () => {
     const { id } = await prepare();
     vi.mocked(submitTx).mockRejectedValue(refused());
-    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "submit_refused", alerted: true });
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "submit_refused" });
+    expect(postToDiscord).toHaveBeenCalled();
     expect(relaySpokeTx).not.toHaveBeenCalled();
   });
 
@@ -176,11 +178,8 @@ describe("trackIntent", () => {
       const { id } = await prepare();
       const second = `0x${"b".repeat(64)}`;
       expect(await track(id)).toMatchObject({ status: "failed", funds: "returning" });
-      expect(await track(id, second)).toMatchObject({
-        status: "needs_support",
-        reason: "submit_refused",
-        alerted: true,
-      });
+      expect(await track(id, second)).toMatchObject({ status: "needs_support", reason: "submit_refused" });
+      expect(postToDiscord).toHaveBeenCalled();
       expect(relaySpokeTx).toHaveBeenCalledExactlyOnceWith(
         SODAX_SWAPS_BASE_URL,
         FROM_SPOKE.intent.srcChain,
@@ -230,7 +229,8 @@ describe("trackIntent", () => {
     it("hands a relay that refuses the deposit to a person, with the operator alerted", async () => {
       const { id } = await prepare();
       vi.mocked(relaySpokeTx).mockRejectedValue(new ActionError("SWAP_REJECTED", "No."));
-      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "submit_refused", alerted: true });
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "submit_refused" });
+      expect(postToDiscord).toHaveBeenCalled();
     });
 
     it("relays nothing from the hub, where the expired intent is refunded as it is", async () => {
@@ -324,7 +324,8 @@ describe("trackIntent", () => {
     vi.setSystemTime(DEADLINE + INTENT_GRACE_MS - 1);
     expect(await track(id)).toMatchObject({ status: "in_progress" });
     vi.setSystemTime(DEADLINE + INTENT_GRACE_MS);
-    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
+    expect(postToDiscord).toHaveBeenCalled();
   });
 
   it("refuses a transaction the swap service followed for another intent, and one it followed for this one passes", async () => {
@@ -345,7 +346,8 @@ describe("trackIntent", () => {
     const row = { status: "relayed", result: { dstIntentTxHash: HUB_TX, intent_hash: `0x${"e".repeat(64)}` } };
     vi.mocked(getSubmitTxStatus).mockResolvedValue(row);
     vi.mocked(checkSent).mockResolvedValue("multiple");
-    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "multiple_messages", alerted: true });
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "multiple_messages" });
+    expect(postToDiscord).toHaveBeenCalled();
     expect(submitTx).not.toHaveBeenCalled();
   });
 
@@ -374,7 +376,8 @@ describe("trackIntent", () => {
       vi.setSystemTime(DEADLINE + INTENT_GRACE_MS - 1);
       expect(await track(kept.id)).toMatchObject({ status: "in_progress", stage: "cancelling" });
       vi.setSystemTime(DEADLINE + INTENT_GRACE_MS);
-      expect(await track(kept.id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
+      expect(await track(kept.id)).toMatchObject({ status: "needs_support", reason: "stalled" });
+      expect(postToDiscord).toHaveBeenCalled();
       vi.mocked(getSubmitTxStatus).mockResolvedValue({ ...FAILED, intentCancelled: true });
       expect(await track(kept.id)).toMatchObject({ status: "failed", funds: "returned" });
     });
@@ -385,7 +388,8 @@ describe("trackIntent", () => {
       vi.setSystemTime(DEADLINE);
       expect(await track(id)).toMatchObject({ status: "in_progress", stage: "refunding" });
       vi.setSystemTime(DEADLINE + INTENT_GRACE_MS);
-      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
+      expect(postToDiscord).toHaveBeenCalled();
       vi.mocked(getSubmitTxStatus).mockResolvedValue({ ...FAILED, relayedForRefundAt: "t" });
       expect(await track(id)).toMatchObject({ status: "failed", funds: "returning" });
     });
@@ -394,7 +398,8 @@ describe("trackIntent", () => {
       const { id } = await prepare();
       vi.mocked(createdIntentIn).mockResolvedValue(false);
       vi.setSystemTime(DEADLINE);
-      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "held_on_hub", alerted: true });
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "held_on_hub" });
+      expect(postToDiscord).toHaveBeenCalled();
     });
   });
 
@@ -409,11 +414,8 @@ describe("trackIntent", () => {
     expect(createdIntentIn).toHaveBeenCalledWith(HUB_TX, intentHash(FROM_SPOKE.intent));
     // The swap step signed twice: the hub ran the second deposit, but the quote's intent is the first's, still open.
     vi.mocked(createdIntentIn).mockResolvedValue(false);
-    expect(await track(id, `0x${"b".repeat(64)}`)).toMatchObject({
-      status: "needs_support",
-      reason: "held_on_hub",
-      alerted: true,
-    });
+    expect(await track(id, `0x${"b".repeat(64)}`)).toMatchObject({ status: "needs_support", reason: "held_on_hub" });
+    expect(postToDiscord).toHaveBeenCalled();
   });
 
   it("answers two calls at once for one transaction with one check", async () => {

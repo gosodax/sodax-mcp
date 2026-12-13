@@ -327,13 +327,13 @@ describe("what follows a tracked money market action", () => {
     const unmined = tracked(action, { status: "pending", reason: "not_mined", retryAfterSec: 15 });
     expect(unmined).toMatchObject(again);
     expect(unmined.nextStep).toContain(`The ${action} transaction isn't mined on Arbitrum yet`);
-    const submitted = tracked(action, { status: "pending", reason: "submitted", retryAfterSec: 15 });
-    expect(submitted).toMatchObject(again);
-    expect(submitted.nextStep).toContain(`The ${action} is with the SODAX relay service, waiting to be processed`);
+    const queued = tracked(action, { status: "pending", reason: "queued", retryAfterSec: 15 });
+    expect(queued).toMatchObject(again);
+    expect(queued.nextStep).toContain(`The ${action} is with the SODAX relay service, waiting to be processed`);
     const relaying = tracked(action, { status: "in_progress", stage: "relaying", retryAfterSec: 15 });
     expect(relaying).toMatchObject(again);
     expect(relaying.nextStep).toContain(`The ${action} is being processed (relaying)`);
-    for (const { nextStep } of [unmined, submitted, relaying]) expect(nextStep).toContain(NO_RESEND(action));
+    for (const { nextStep } of [unmined, queued, relaying]) expect(nextStep).toContain(NO_RESEND(action));
   });
 
   it("ends a supply at the position, which shows it where the wallet won't", () => {
@@ -403,7 +403,7 @@ describe("what follows a tracked money market action", () => {
   describe("when the hub ran it and the pool didn't", () => {
     const REASON = { supply: "held_on_hub", repay: "held_on_hub", borrow: "failed", withdraw: "failed" } as const;
     const result = (action: MmAction, more: Partial<MmTrack> = {}): MmTrack => {
-      const refused: FollowState = { status: "needs_support", reason: REASON[action], alerted: true };
+      const refused: FollowState = { status: "needs_support", reason: REASON[action] };
       return { ...ARGS, action, chain: TRACKED_CHAIN, ...refused, ...more } as MmTrack;
     };
     const stranded = { amount: "1.5", symbol: "USDC", hubWallet: `0x${"9".repeat(40)}` };
@@ -442,7 +442,7 @@ describe("what follows a tracked money market action", () => {
   });
 
   it("sends one that waited too long to the help desk, without saying where it stands", () => {
-    const stalled = tracked("supply", { status: "needs_support", reason: "stalled", alerted: false });
+    const stalled = tracked("supply", { status: "needs_support", reason: "stalled" });
     expect(stalled).toMatchObject({ terminal: true, outcome: "unknown" });
     expect(stalled.nextStep).toContain("This supply is taking far longer than it should");
     expect(stalled.nextStep).toContain(`give the transaction hash ${TX}`);

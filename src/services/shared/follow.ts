@@ -183,7 +183,8 @@ export async function stuck<T extends StoredRecord>(
   reason: "multiple_messages" | "held_on_hub" | "failed" | "stalled",
 ): Promise<FollowState> {
   const fields = { product, chainKey: source.chain.key, txHash, id: record.id, reason };
-  return { status: "needs_support", reason, alerted: await alertOperator("funds_stuck", fields) };
+  await alertOperator("funds_stuck", fields);
+  return { status: "needs_support", reason };
 }
 
 /** The backend's row for the transaction, or `null` while it has none. */
@@ -279,7 +280,7 @@ async function read<T extends StoredRecord, Row>(
   const bounded = async (state: FollowState): Promise<FollowState> =>
     isWaiting(state) && now >= clock.until() ? stuck(product, sent, "stalled") : state;
   const memo = memoOf(sent);
-  const queued: FollowState = { status: "pending", reason: "submitted", retryAfterSec: RETRY_AFTER_SEC };
+  const queued: FollowState = { status: "pending", reason: "queued", retryAfterSec: RETRY_AFTER_SEC };
   if (!row && submitted.get<true>(memo)) return bounded(queued);
 
   const onChain = await shown(of, sent, row, memo);
@@ -306,14 +307,14 @@ async function read<T extends StoredRecord, Row>(
     const differently = error.details?.reason === "submitted_differently";
     const way = differently ? undefined : await of.refused?.(sent, now);
     if (way) return way;
-    const alerted = await alertOperator("submit_refused", {
+    await alertOperator("submit_refused", {
       product,
       chainKey: source.chain.key,
       txHash,
       id: record.id,
       reason: differently ? "submitted with other data" : undefined,
     });
-    return { status: "needs_support", reason: differently ? "submitted_differently" : "submit_refused", alerted };
+    return { status: "needs_support", reason: differently ? "submitted_differently" : "submit_refused" };
   }
   submitted.set(memo, true);
   return queued;

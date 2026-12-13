@@ -31,12 +31,12 @@ describe("bridgeState", () => {
     [
       "given up while relaying",
       { status: "relaying", abandonedAt: "t" },
-      { status: "needs_support", reason: "abandoned", alerted: false },
+      { status: "needs_support", reason: "abandoned" },
     ],
     [
       "given up wins over failed",
       { status: "failed", abandonedAt: "t" },
-      { status: "needs_support", reason: "abandoned", alerted: false },
+      { status: "needs_support", reason: "abandoned" },
     ],
   ])("%s", (_name, row, expected) => {
     expect(bridgeState(FROM_SPOKE, row)).toEqual(expected);

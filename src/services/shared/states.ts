@@ -56,7 +56,7 @@ export const stageOf = (status: string, steps: readonly Stage[]): Stage =>
 export type FollowState =
   /** No record for that id here: it expired, or this server restarted. */
   | { status: "not_found" }
-  | { status: "pending"; reason: "not_mined" | "submitted" | "queued"; retryAfterSec: number }
+  | { status: "pending"; reason: "not_mined" | "queued"; retryAfterSec: number }
   | { status: "in_progress"; stage: Stage; hubTxHash?: string; retryAfterSec: number }
   | {
       status: "delivered";
@@ -73,7 +73,7 @@ export type FollowState =
    * sooner by a cancel.
    */
   | { status: "failed"; funds: "returned" | "returning" | "cancel_to_recover" }
-  | { status: "needs_support"; reason: NeedsSupport; alerted: boolean };
+  | { status: "needs_support"; reason: NeedsSupport };
 
 export type Waiting = Extract<FollowState, { status: "pending" | "in_progress" }>;
 

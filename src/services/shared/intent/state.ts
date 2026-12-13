@@ -80,7 +80,7 @@ export function intentState(record: IntentRecord, row: SubmitTxStatus): FollowSt
       // On the hub its open intent holds the funds (`track.ts` checks it's this transaction's); before, a person looks.
       return hubTxHash
         ? { status: "failed", funds: "cancel_to_recover" }
-        : { status: "needs_support", reason: row.abandonedAt ? "abandoned" : "failed", alerted: false };
+        : { status: "needs_support", reason: row.abandonedAt ? "abandoned" : "failed" };
     case "pending":
       return { status: "pending", reason: "queued", retryAfterSec: RETRY_AFTER_SEC };
     default:
