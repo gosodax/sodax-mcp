@@ -78,7 +78,7 @@ interface DriftIssue {
 }
 
 export interface DriftReport {
-  /** False when an OpenAPI spec couldn't be fetched or parsed: nothing was compared. */
+  /** False when a spec couldn't be read: the data API's skips everything, a called API's only its routes. */
   checked: boolean;
   hasDrift: boolean;
   summary: {
@@ -91,7 +91,7 @@ export interface DriftReport {
     fieldGaps: number;
     uncovered: number;
   };
-  /** The issues, one per line; empty without drift. */
+  /** The specs that couldn't be read and the issues, one per line; empty when all is clean. */
   details: string;
 }
 
@@ -146,18 +146,19 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
       fieldGaps: 0,
       uncovered: 0,
     },
-    details: "",
+    details: `${SODAX_API_BASE_URL}/docs-json couldn't be read, so nothing was checked.`,
   };
 
+  // A called API's spec failing skips only its routes, not the data-API check.
   const bases = Object.keys(CALLED_ROUTES);
-  let specs: OpenApiSpec[];
+  const calledReads = Promise.allSettled(bases.map(readSpec));
+  let spec: OpenApiSpec;
   try {
-    specs = await Promise.all([SODAX_API_BASE_URL, ...bases].map(readSpec));
+    spec = await readSpec(SODAX_API_BASE_URL);
   } catch (error) {
-    logger.warn({ err: error }, "API drift check could not read an OpenAPI spec");
+    logger.warn({ err: error, "drift.base": SODAX_API_BASE_URL }, "API drift check could not read an OpenAPI spec");
     return emptyReport;
   }
-  const [spec, ...calledSpecs] = specs;
 
   const components = spec.components?.schemas;
   const contracts = toolContracts();
@@ -273,12 +274,25 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
   }
 
   // ── 5. Called routes ──────────────────────────────────────────────────
-  const called = bases.map((base, i) => checkCalledRoutes(calledSpecs[i], CALLED_ROUTES[base]));
-  const routeGaps = called.flatMap(c => c.routeGaps);
-  requiredIssues.push(...called.flatMap(c => c.requiredIssues));
+  const routeGaps: EndpointKey[] = [];
+  const unread: string[] = [];
+  let calledTotal = 0;
+  for (const [i, read] of (await calledReads).entries()) {
+    const base = bases[i];
+    if (read.status === "rejected") {
+      logger.warn({ err: read.reason, "drift.base": base }, "API drift check could not read an OpenAPI spec");
+      unread.push(base);
+      continue;
+    }
+    const called = checkCalledRoutes(read.value, CALLED_ROUTES[base]);
+    routeGaps.push(...called.routeGaps);
+    requiredIssues.push(...called.requiredIssues);
+    calledTotal += Object.keys(CALLED_ROUTES[base]).length;
+  }
 
   // ── Output ────────────────────────────────────────────────────────────
-  const total = coveredKeys.length + endpointGaps.length + Object.values(CALLED_ROUTES).flatMap(Object.keys).length;
+  const checked = unread.length === 0;
+  const total = coveredKeys.length + endpointGaps.length + calledTotal;
 
   const issueCount =
     endpointGaps.length + routeGaps.length + paramIssues.length + requiredIssues.length + fieldIssues.length;
@@ -294,12 +308,12 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
     uncovered: uncovered.length,
   };
 
-  const details = buildDriftReportText(endpointGaps, routeGaps, paramIssues, requiredIssues, fieldIssues);
-  if (!hasDrift) {
-    logger.info({ "drift.endpoints": total, "drift.uncovered": uncovered.length }, "API drift check passed");
-  } else {
+  const details = buildDriftReportText(unread, endpointGaps, routeGaps, paramIssues, requiredIssues, fieldIssues);
+  if (hasDrift) {
     // One record, the issues in it, so a boot with drift is one warning.
     logger.warn({ "drift.issues": issueCount, "drift.endpoints": total, details }, "API drift found");
+  } else if (checked) {
+    logger.info({ "drift.endpoints": total, "drift.uncovered": uncovered.length }, "API drift check passed");
   }
 
   if (uncovered.length > 0) {
@@ -319,7 +333,7 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
     if (delivered) logger.info("Posted the API drift summary to Discord");
   }
 
-  return { checked: true, hasDrift, summary, details };
+  return { checked, hasDrift, summary, details };
 }
 
 /** A spec with paths, or a throw: a stub is not a clean bill. */
@@ -370,15 +384,16 @@ function restoreOpenApiPath(normalized: string, paths: OpenApiSpec["paths"]): st
   return normalized;
 }
 
-/** The detailed drift issues as plain text, for the log record, the CLI and the Discord fenced block. */
+/** The unread specs and drift issues as plain text, for the log record, the CLI and the Discord fenced block. */
 function buildDriftReportText(
+  unread: string[],
   endpointGaps: EndpointKey[],
   routeGaps: EndpointKey[],
   paramIssues: DriftIssue[],
   requiredIssues: DriftIssue[],
   fieldIssues: DriftIssue[],
 ): string {
-  const lines: string[] = [];
+  const lines = unread.map(base => `${base}/docs-json couldn't be read, so its called routes were not checked.`);
   if (endpointGaps.length > 0) {
     lines.push(`Endpoint coverage — ${endpointGaps.length} endpoint(s) have no MCP tool:`);
     for (const key of endpointGaps) lines.push(`  - ${key}`);

@@ -11,7 +11,7 @@ import { SODAX_API_BASE_URL, SODAX_BRIDGE_BASE_URL, SODAX_LEVERAGE_BASE_URL } fr
 import { checkApiDrift } from "./apiDriftCheck.js";
 import { diff, requiredFields, resolveResponseFields } from "./apiDriftCheckUtils.js";
 import { CALLED_ROUTES } from "./apiDriftContract.js";
-import { fetchJson } from "./http.js";
+import { HttpError, fetchJson } from "./http.js";
 import { logger } from "./logger.js";
 
 const mockFetchJson = vi.mocked(fetchJson);
@@ -32,13 +32,14 @@ function specOf(routes: Record<string, string[]>) {
   return { paths };
 }
 
-/** Serves `be` for the data API and a matching spec per called API unless `called[base]` replaces it; "fail" throws. */
+/** Serves `be` for the data API and a matching spec per called API unless `called[base]` replaces it; "fail" or an Error throws. */
 function serve(be: unknown, called: Record<string, unknown> = {}) {
   const specs: Record<string, unknown> = { [SODAX_API_BASE_URL]: be };
   for (const [base, routes] of Object.entries(CALLED_ROUTES)) specs[base] = called[base] ?? specOf(routes);
   mockFetchJson.mockImplementation(async url => {
     const spec = specs[url.replace(/\/docs-json$/, "")];
     if (spec === "fail") throw new Error("network down");
+    if (spec instanceof Error) throw spec;
     return spec;
   });
 }
@@ -181,6 +182,7 @@ describe("checkApiDrift", () => {
     expect(report.checked).toBe(false);
     expect(report.hasDrift).toBe(false);
     expect(report.summary.totalEndpoints).toBe(0);
+    expect(report.details).toBe(`${SODAX_API_BASE_URL}/docs-json couldn't be read, so nothing was checked.`);
   });
 
   it.each([{ openapi: "3.0.0" }, { openapi: "3.0.0", paths: {} }])(
@@ -323,13 +325,46 @@ describe("checkApiDrift", () => {
       expect(report.details).toContain('GET /leverage-yield/total-assets: spec no longer requires "vault"');
     });
 
-    it("reads nothing as checked when a called API's spec can't be read", async () => {
-      serve(CLEAN_BE, { [SODAX_BRIDGE_BASE_URL]: "fail" });
+    it("still checks the data API when a called API's spec can't be read, and fails the run", async () => {
+      const warn = vi.spyOn(logger, "warn");
+      const down = new HttpError(`HTTP 503 for ${SODAX_BRIDGE_BASE_URL}/docs-json`, 503);
+      const leverage = specOf(LEVERAGE);
+      delete leverage.paths["/leverage-yield/total-assets"];
+      serve(
+        { paths: { "/some/unknown/endpoint": { get: {} } } },
+        {
+          [SODAX_BRIDGE_BASE_URL]: down,
+          [SODAX_LEVERAGE_BASE_URL]: leverage,
+        },
+      );
+
+      const report = await checkApiDrift();
+
+      expect(report.checked).toBe(false);
+      expect(report.hasDrift).toBe(true);
+      expect(report.summary).toMatchObject({ endpointGaps: 1, routeGaps: 1 });
+      expect(report.summary.totalEndpoints).toBe(1 + Object.keys(LEVERAGE).length);
+      expect(report.details).toContain(
+        `${SODAX_BRIDGE_BASE_URL}/docs-json couldn't be read, so its called routes were not checked.`,
+      );
+      expect(report.details).toContain("  - GET /some/unknown/endpoint");
+      expect(report.details).toContain("  - GET /leverage-yield/total-assets");
+      expect(warn).toHaveBeenCalledWith(
+        { err: down, "drift.base": SODAX_BRIDGE_BASE_URL },
+        "API drift check could not read an OpenAPI spec",
+      );
+    });
+
+    it("fails the run without drift when only a called API's spec can't be read", async () => {
+      serve(CLEAN_BE, { [SODAX_LEVERAGE_BASE_URL]: "fail" });
 
       const report = await checkApiDrift();
 
       expect(report.checked).toBe(false);
       expect(report.hasDrift).toBe(false);
+      expect(report.details).toBe(
+        `${SODAX_LEVERAGE_BASE_URL}/docs-json couldn't be read, so its called routes were not checked.`,
+      );
     });
 
     it("CALLED_ROUTES names every route the bridge and leverage clients call", () => {
