@@ -1,4 +1,6 @@
+import { hubConfig } from "@sodax/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sameHex } from "../../constants.js";
 import type { RelayPacketData } from "../../types.js";
 import { logger } from "../logger.js";
 import { getRelayTransactionPackets, submitRelayTx } from "../relay.js";
@@ -13,6 +15,7 @@ import { pinnedSourceOf } from "../shared/sources/index.js";
 import { type EvmReceipt, getEvmReceipt, getSolanaTx, hubBalances, initSodax } from "../sodax.js";
 import receipts from "./__fixtures__/track/hub-receipts.json" with { type: "json" };
 import sent from "./__fixtures__/track/relay-packets.json" with { type: "json" };
+import { POOL_EVENT_TOPICS } from "./events.js";
 import { MM_KEEP_MS, MM_WAIT_MS, mmRecords } from "./records.js";
 import { clearPoolRanMemo, packetIsOf, trackMoneyMarket } from "./track.js";
 import type { MmAction, MmRecord } from "./types.js";
@@ -37,6 +40,7 @@ const TX = `0x${"a".repeat(64)}`;
 const HUB_TX = `0x${"1".repeat(64)}`;
 const DST_TX = `0x${"2".repeat(64)}`;
 const SENDER = `0x${"1".repeat(40)}`;
+const OTHER_WALLET = `0x${"7".repeat(40)}`;
 const PAYLOAD = "0x1234abcd";
 const ARBITRUM = "0xa4b1.arbitrum";
 const BASE = "0x2105.base";
@@ -48,10 +52,20 @@ const NO_PACKET = { success: false, message: "requested packet not found" } as c
 const BAD_CHAIN = { success: false, message: "unsupported chain_id: 999999" } as const;
 
 const asKey = <T>(apiKey: string, fn: () => T) => runWithRequestContext({ apiKey }, fn);
+const bare = (hex: string) => hex.toLowerCase().replace(/^0x/, "");
 // A packet by its destination's relay id: the hub is 146, Base 30, Arbitrum 23.
 const packet = (status: string, dst_chain_id = 146, dst_tx_hash = status === "executed" ? HUB_TX : "") =>
   ({ success: true, data: [{ dst_chain_id, status, dst_tx_hash }] }) as never;
 const NO_EVENT: EvmReceipt = { reverted: false, logs: [] };
+/** That action's hub receipt, its pool event one vault unit short of what the action asked. */
+const short = (action: "withdraw") => {
+  const { receipt, amount } = receipts[action];
+  const word = (BigInt(amount) - 1n).toString(16).padStart(64, "0");
+  const logs = receipt.logs.map(log =>
+    sameHex(log.topics[0] ?? "", POOL_EVENT_TOPICS[action]) ? { ...log, data: `0x${word}${log.data.slice(66)}` } : log,
+  );
+  return { ...receipt, logs };
+};
 
 /** A record whose hub wallet and reserve are the ones the recorded hub receipt of that action names. */
 const prepare = (
@@ -308,6 +322,23 @@ describe("trackMoneyMarket", () => {
       expect(await track(id)).toMatchObject({ status: "needs_support", reason: "hub_refused" });
     });
 
+    it.fails("a supply whose transaction has another packet to the hub first is done by its own packet", async () => {
+      const { id } = await prepare("supply");
+      const toHub = { dst_chain_id: 146, status: "executed", dst_address: hubConfig.addresses.assetManager };
+      const own = { ...toHub, dst_tx_hash: HUB_TX, payload: `0x${bare(receipts.supply.hubWallet)}${bare(PAYLOAD)}` };
+      const other = { ...toHub, dst_tx_hash: `0x${"3".repeat(64)}`, payload: `0x${bare(OTHER_WALLET)}deadbeef` };
+      relayHas({ success: true, data: [other, own] });
+      vi.mocked(getEvmReceipt).mockResolvedValue(receipts.supply.receipt);
+      expect(await track(id)).toMatchObject({ status: "delivered", arrival: "confirmed", hubTxHash: HUB_TX });
+    });
+
+    it.fails("a withdraw whose pool event pays less than it asked goes to a person", async () => {
+      const { id } = await prepare("withdraw");
+      vi.mocked(getEvmReceipt).mockResolvedValue(short("withdraw"));
+      expect(await track(id)).toMatchObject({ status: "needs_support" });
+      expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ "record.id": id }), expect.any(String));
+    });
+
     it("stays relaying while the hub's node doesn't show the transaction yet", async () => {
       const { id } = await prepare("supply");
       const result = await track(id);
@@ -517,7 +548,6 @@ describe("whose a relay packet is", () => {
     }) as MmRecord;
   const packetOf = (kase: (typeof sent.cases)[number]) => kase.packet as RelayPacketData;
   const hashes = (kase: { family: string }) => kase.family === "SOLANA";
-  const OTHER_WALLET = `0x${"7".repeat(40)}`;
 
   it.each(sent.cases)("$name: the real packet is its record's, and no other's", kase => {
     const record = recordOf(kase);
@@ -542,7 +572,6 @@ describe("whose a relay packet is", () => {
   it("finds a deposit's hub wallet and call list only where they start on a byte", () => {
     const [deposit] = sent.cases;
     const record = recordOf(deposit);
-    const bare = (hex: string) => hex.toLowerCase().replace(/^0x/, "");
     const shifted = `0x0${bare(record.hubWallet)}${bare(record.relayData.payload)}`;
     expect(packetIsOf(record, false, { ...packetOf(deposit), payload: shifted })).toBe(false);
   });
