@@ -31,13 +31,22 @@ function addressTopic(address: string): string | undefined {
   return /^[0-9a-f]{40}$/i.test(hex) ? `0x${hex.padStart(64, "0")}` : undefined;
 }
 
+/** The pool's event an action's call list makes: on `reserve`, naming `hubWallet`, of `amount` (vault units). */
+export interface PoolEvent {
+  action: MmAction;
+  hubWallet: string;
+  reserve: string;
+  amount: string;
+}
+
 /**
- * Whether a hub receipt carries the pool's event for `action` on `reserve` naming `hubWallet`: without it the hub ran
- * the packet and the pool did not do the action. The reserve is topic 1 of all four, and the hub wallet topic 2: whom
+ * Whether a hub receipt carries the pool's event for `action` on `reserve` naming `hubWallet`, and the amount the call
+ * list gave it: without it the hub ran the packet and the pool did not do the action, and an event of another amount
+ * is another action's, or one the pool did short. The reserve is topic 1 of all four, and the hub wallet topic 2: whom
  * a supply or a borrow is on behalf of, and the `user` whose position a withdraw or a repay changes. Only the pool's
  * own logs count.
  */
-export function hasPoolEvent(receipt: EvmReceipt, action: MmAction, hubWallet: string, reserve: string): boolean {
+export function hasPoolEvent(receipt: EvmReceipt, { action, hubWallet, reserve, amount }: PoolEvent): boolean {
   const wallet = addressTopic(hubWallet);
   const asset = addressTopic(reserve);
   if (!wallet || !asset || receipt.reverted) return false;
@@ -45,13 +54,16 @@ export function hasPoolEvent(receipt: EvmReceipt, action: MmAction, hubWallet: s
     const [signature, onReserve, named] = topics;
     if (!signature || !onReserve || !named) return false;
     const start = 2 + AMOUNT_WORD[action] * 64;
+    const word = data.slice(start, start + 64);
     return (
       sameHex(address, moneyMarketConfig.lendingPool) &&
       sameHex(signature, POOL_EVENT_TOPICS[action]) &&
       sameHex(onReserve, asset) &&
       sameHex(named, wallet) &&
       // An event of that signature whose data isn't laid out as Aave's is not the pool's own.
-      WORD.test(data.slice(start, start + 64))
+      WORD.test(word) &&
+      // Compared as text: a record kept without the amount matches nothing.
+      BigInt(`0x${word}`).toString() === amount
     );
   });
 }

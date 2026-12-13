@@ -2,9 +2,10 @@
  * `sodax_mm_submit_and_track`: where a sent money market action is. No backend row exists for one, so the relay's
  * packet for the transaction is its status and the relay's own submit its submit (`follow.ts`). The packet also says
  * whose it is (`packetIsOf`): the only tie between a record and a transaction no chain read shows here, as from every
- * family but EVM. `executed` is not the end: the hub receipt must carry the pool's event for the user's hub wallet, and
- * a payout then waits for its last hop. From Sonic the transaction is the hub's own: no packet goes to the hub, its
- * receipt is read at once (`ran`), and a payout to another chain is handed to the relay from there.
+ * family but EVM. `executed` is not the end: the hub receipt must carry the pool's event for the user's hub wallet and
+ * the action's amount, and a payout then waits for its last hop. From Sonic the transaction is the hub's own: no
+ * packet goes to the hub, its receipt is read at once (`ran`), and a payout to another chain is handed to the relay
+ * from there.
  */
 
 import { keccak_256 } from "@noble/hashes/sha3";
@@ -133,10 +134,13 @@ const relaying = (hubTxHash?: string): FollowState => ({
 const FROM_SPOKE: Followed<MmRecord, RelayPacketData> = {
   product: "moneyMarket",
   records: mmRecords,
-  // The transaction's packet to the hub. A deposit sends one; anything it sends elsewhere is not the action.
+  // The transaction's packet to the hub that is this record's: one that says so, else one that doesn't say, else
+  // the first, which `belongs` refuses as another's.
   async status({ record, source, txHash }) {
     const packets = await packetsOf(relayIdOf(record), txHash, source.chain.key);
-    return packets.find(packet => String(packet.dst_chain_id) === HUB_RELAY_ID.toString()) ?? null;
+    const toHub = packets.filter(packet => String(packet.dst_chain_id) === HUB_RELAY_ID.toString());
+    const isOf = (packet: RelayPacketData) => packetIsOf(record, source.adapter.commitsHash, packet);
+    return toHub.find(p => isOf(p) === true) ?? toHub.find(p => isOf(p) === undefined) ?? toHub[0] ?? null;
   },
   async submit({ record, source, txHash }) {
     const answer = await relay(() =>
@@ -190,17 +194,18 @@ async function hubRan(sent: Sent<MmRecord>, hubTxHash: string, now: number): Pro
     if (!receipt) return relaying(hubTxHash);
     // Another position's own hub wallet is what the pool's event names; the sender's ran the calls.
     const named = record.position?.hubWallet ?? record.hubWallet;
-    if (!hasPoolEvent(receipt, record.action, named, record.poolReserve)) {
+    const { action, poolReserve: reserve, poolAmount: amount } = record;
+    if (!hasPoolEvent(receipt, { action, hubWallet: named, reserve, amount })) {
       logger.warn(
         { "chain.key": source.chain.key, "record.id": record.id, "tx.hash": txHash, "hub.tx.hash": hubTxHash },
-        `The hub ran a money market ${record.action} without the pool's event`,
+        `The hub ran a money market ${action} without the pool's event of its amount`,
       );
       const alerted = await alertOperator("hub_refused", {
         product: "moneyMarket",
         chainKey: source.chain.key,
         txHash,
         id: record.id,
-        reason: `no pool event for the ${record.action}`,
+        reason: `no pool event of its amount for the ${action}`,
       });
       return { status: "needs_support", reason: "hub_refused", alerted };
     }
@@ -248,7 +253,8 @@ async function strandedOf(record: MmRecord): Promise<MmRef["stranded"]> {
   const balance = await hubBalances([record.hubWallet], [token.hubAsset])
     .then(([row]) => row?.[0])
     .catch(() => undefined);
-  if (typeof balance !== "bigint") return undefined;
+  // A repay the pool did short leaves vault tokens, not the asset read here: holding none of it says nothing.
+  if (typeof balance !== "bigint" || balance === 0n) return undefined;
   return { amount: formatUnits(balance, token.decimals), symbol, hubWallet: record.hubWallet };
 }
 

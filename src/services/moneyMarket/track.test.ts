@@ -58,7 +58,7 @@ const packet = (status: string, dst_chain_id = 146, dst_tx_hash = status === "ex
   ({ success: true, data: [{ dst_chain_id, status, dst_tx_hash }] }) as never;
 const NO_EVENT: EvmReceipt = { reverted: false, logs: [] };
 /** That action's hub receipt, its pool event one vault unit short of what the action asked. */
-const short = (action: "withdraw") => {
+const short = (action: "withdraw" | "repay") => {
   const { receipt, amount } = receipts[action];
   const word = (BigInt(amount) - 1n).toString(16).padStart(64, "0");
   const logs = receipt.logs.map(log =>
@@ -75,6 +75,7 @@ const prepare = (
     dstChainKey = BASE,
     hubCalldata = undefined as string | undefined,
     poolReserve = receipts[action].reserve,
+    poolAmount = receipts[action].amount,
     payload = PAYLOAD,
   } = {},
 ) =>
@@ -87,6 +88,7 @@ const prepare = (
         hubWallet: receipts[action].hubWallet,
         token: USDC,
         poolReserve,
+        poolAmount,
         relayData: { address: receipts[action].hubWallet, payload },
         ...((action === "withdraw" || action === "borrow") && { dstChainKey }),
         ...(hubCalldata && { hubCalldata }),
@@ -287,6 +289,7 @@ describe("trackMoneyMarket", () => {
                 position: { chainKey: BASE, address: SENDER, hubWallet: owner },
                 token: USDC,
                 poolReserve: receipts[action].reserve,
+                poolAmount: receipts[action].amount,
                 relayData: { address: sender, payload: PAYLOAD },
               },
               NOW + MM_KEEP_MS,
@@ -322,7 +325,7 @@ describe("trackMoneyMarket", () => {
       expect(await track(id)).toMatchObject({ status: "needs_support", reason: "hub_refused" });
     });
 
-    it.fails("a supply whose transaction has another packet to the hub first is done by its own packet", async () => {
+    it("a supply whose transaction has another packet to the hub first is done by its own packet", async () => {
       const { id } = await prepare("supply");
       const toHub = { dst_chain_id: 146, status: "executed", dst_address: hubConfig.addresses.assetManager };
       const own = { ...toHub, dst_tx_hash: HUB_TX, payload: `0x${bare(receipts.supply.hubWallet)}${bare(PAYLOAD)}` };
@@ -332,11 +335,20 @@ describe("trackMoneyMarket", () => {
       expect(await track(id)).toMatchObject({ status: "delivered", arrival: "confirmed", hubTxHash: HUB_TX });
     });
 
-    it.fails("a withdraw whose pool event pays less than it asked goes to a person", async () => {
+    it("a withdraw whose pool event pays less than it asked goes to a person", async () => {
       const { id } = await prepare("withdraw");
       vi.mocked(getEvmReceipt).mockResolvedValue(short("withdraw"));
       expect(await track(id)).toMatchObject({ status: "needs_support" });
       expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ "record.id": id }), expect.any(String));
+    });
+
+    it("a repay the pool did short says where its funds are, without an amount", async () => {
+      const { id } = await prepare("repay");
+      vi.mocked(getEvmReceipt).mockResolvedValue(short("repay"));
+      vi.mocked(hubBalances).mockResolvedValue([[0n]]);
+      const result = await track(id);
+      expect(result).toMatchObject({ status: "needs_support" });
+      expect(result).not.toHaveProperty("stranded");
     });
 
     it("stays relaying while the hub's node doesn't show the transaction yet", async () => {
@@ -404,7 +416,7 @@ describe("trackMoneyMarket", () => {
         const body = String(fetch.mock.calls[0][1]?.body);
         expect(body).toContain(TX);
         expect(body).toContain("the lending pool did not do it");
-        expect(body).toContain("no pool event for the supply");
+        expect(body).toContain("no pool event of its amount for the supply");
         expect(logger.error).toHaveBeenCalledWith(
           expect.objectContaining({ alert: "hub_refused" }),
           expect.any(String),

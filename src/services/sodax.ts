@@ -1339,6 +1339,12 @@ export function mmPoolReserve(action: MmAction, token: ChainToken): string {
   return (action === "borrow" || action === "repay") && sameHex(vault, bnUSDVault) ? bnUSD : vault;
 }
 
+/** The amount the SDK's call list hands the pool, in the hub's 18-decimal vault units: what the pool's event names. */
+export function mmPoolAmount(token: ChainToken, amount: bigint): bigint {
+  const { sdk: lib } = sdk();
+  return lib.EvmVaultTokenService.translateIncomingDecimals(bridgeToken(token).decimals, amount);
+}
+
 /** A deposit from a spoke to the user's hub wallet, carrying a supply's or a repay's call list. */
 export interface MmDepositParams {
   srcChainKey: string;

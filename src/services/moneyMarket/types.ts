@@ -3,9 +3,10 @@
  * at runtime, so the SDK wrapper, the reads, the follow and the prepares load without each other.
  *
  * Three units meet here, and each field names its own:
- * - a reserve's amounts are base units of the **vault token** (`MmReserve.decimals`, 18 on every reserve so far);
- * - a chain's amounts (`VaultShare`, `RateLimit`, a record's `amount`, what the SDK's `build*Data` take) are base units
- *   of **that chain's token**, whose decimals differ by chain (USDC has 6 on Arbitrum and 18 on BSC);
+ * - a reserve's amounts and a record's `poolAmount` are base units of the **vault token** (`MmReserve.decimals`, 18 on
+ *   every reserve so far);
+ * - a chain's amounts (`VaultShare`, `RateLimit`, what the SDK's `build*Data` take) are base units of **that chain's
+ *   token**, whose decimals differ by chain (USDC has 6 on Arbitrum and 18 on BSC);
  * - a tool result gives token units as a decimal string (`shared/units.ts`).
  */
 
@@ -193,6 +194,8 @@ export interface MmRecord extends StoredRecord {
    * reserve in the same hub transaction is another action's.
    */
   poolReserve: string;
+  /** The amount the call list hands the pool (`mmPoolAmount`, vault units, decimal): the pool's event names it. */
+  poolAmount: string;
   /** What the relay takes with the transaction: the hub wallet and the call list it runs, as hex. */
   relayData: { address: string; payload: string };
   /** A withdraw's or a borrow's payout chain. Unset on a supply or a repay. */

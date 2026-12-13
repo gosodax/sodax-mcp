@@ -14,6 +14,7 @@ const BORROW: Omit<MmRecord, "id" | "keyHash" | "expiresAt"> = {
   hubWallet: `0x${"4".repeat(40)}`,
   token: `0x${"5".repeat(40)}`,
   poolReserve: `0x${"6".repeat(40)}`,
+  poolAmount: "1000000000000000000",
   relayData: { address: `0x${"4".repeat(40)}`, payload: "0x1234" },
   dstChainKey: "0x2105.base",
 };

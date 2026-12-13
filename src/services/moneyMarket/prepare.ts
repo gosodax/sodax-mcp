@@ -33,6 +33,7 @@ import {
   hubWalletRouter,
   mmInPayload,
   mmOutPayload,
+  mmPoolAmount,
   mmPoolReserve,
   nearStorageTx,
   simulateHubTxs,
@@ -187,6 +188,7 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
       token: token.address,
       payload,
       reserve,
+      amount,
       ...onHub,
     },
     {
@@ -303,6 +305,7 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
       token: token.address,
       payload,
       reserve,
+      amount,
       dstChainKey: side.chain.key,
       ...onHub,
     },
@@ -628,17 +631,24 @@ async function ready(
   > & {
     payload: string;
     reserve: MmReserve;
+    /** What the call list hands the pool, in the chain token's base units: a borrow's is before its partner fee. */
+    amount: bigint;
   },
   shown: Omit<
     MmQuote,
     "status" | "action" | "actionId" | "expiresAt" | "expiresInSec" | "address" | "hubWallet" | "reserve"
   >,
 ): Promise<MmQuote> {
-  const { payload, reserve, ...record } = built;
+  const { payload, reserve, amount, ...record } = built;
   const token = { chainKey: record.dstChainKey ?? record.srcChainKey, address: record.token };
   const relayData = { address: record.hubWallet, payload };
   const { id, ...expiry } = await mmRecords.putForSigning(
-    { ...record, poolReserve: mmPoolReserve(record.action, token), relayData },
+    {
+      ...record,
+      poolReserve: mmPoolReserve(record.action, token),
+      poolAmount: mmPoolAmount(token, amount).toString(),
+      relayData,
+    },
     MM_KEEP_MS,
   );
   logRelayData(source, { "chain.key": source.chain.key, "action.id": id }, relayData);

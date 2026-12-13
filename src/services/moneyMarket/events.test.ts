@@ -23,24 +23,34 @@ describe("POOL_EVENT_TOPICS", () => {
 
 describe("hasPoolEvent", () => {
   it.each(MM_ACTIONS)("finds the pool's event for the hub wallet in a real %s", action => {
-    const { receipt, hubWallet, reserve } = receipts[action];
-    expect(hasPoolEvent(receipt, action, hubWallet, reserve)).toBe(true);
+    const { receipt, hubWallet, reserve, amount } = receipts[action];
+    expect(hasPoolEvent(receipt, { action, hubWallet, reserve, amount })).toBe(true);
     // However the addresses are spelled.
     const upper = (address: string) => address.toUpperCase().replace("0X", "0x");
-    expect(hasPoolEvent(receipt, action, upper(hubWallet), upper(reserve))).toBe(true);
+    expect(hasPoolEvent(receipt, { action, hubWallet: upper(hubWallet), reserve: upper(reserve), amount })).toBe(true);
   });
 
   it.each(MM_ACTIONS)("finds none for another wallet, reserve or action in a real %s", action => {
-    const { receipt, hubWallet, reserve } = receipts[action];
-    expect(hasPoolEvent(receipt, action, OTHER_WALLET, reserve)).toBe(false);
-    expect(hasPoolEvent(receipt, action, hubWallet, OTHER_WALLET)).toBe(false);
+    const { receipt, hubWallet, reserve, amount } = receipts[action];
+    expect(hasPoolEvent(receipt, { action, hubWallet: OTHER_WALLET, reserve, amount })).toBe(false);
+    expect(hasPoolEvent(receipt, { action, hubWallet, reserve: OTHER_WALLET, amount })).toBe(false);
     for (const other of MM_ACTIONS.filter(other => other !== action)) {
-      expect(hasPoolEvent(receipt, other, hubWallet, reserve)).toBe(false);
+      expect(hasPoolEvent(receipt, { action: other, hubWallet, reserve, amount })).toBe(false);
     }
   });
 
+  it.each(MM_ACTIONS)("finds none for another amount in a real %s", action => {
+    const { receipt, hubWallet, reserve, amount } = receipts[action];
+    for (const off of [-1n, 1n]) {
+      expect(hasPoolEvent(receipt, { action, hubWallet, reserve, amount: (BigInt(amount) + off).toString() })).toBe(
+        false,
+      );
+    }
+    expect(hasPoolEvent(receipt, { action, hubWallet, reserve, amount: undefined as unknown as string })).toBe(false);
+  });
+
   it("takes the event only from the lending pool itself", () => {
-    const { receipt, hubWallet, reserve } = receipts.supply;
+    const { receipt, hubWallet, reserve, amount } = receipts.supply;
     const forged = {
       ...receipt,
       logs: receipt.logs.map(log =>
@@ -49,14 +59,15 @@ describe("hasPoolEvent", () => {
           : log,
       ),
     };
-    expect(hasPoolEvent(forged, "supply", hubWallet, reserve)).toBe(false);
+    expect(hasPoolEvent(forged, { action: "supply", hubWallet, reserve, amount })).toBe(false);
   });
 
   it("finds none in a reverted receipt, with no logs, or for a wallet or reserve that isn't an address", () => {
-    const { receipt, hubWallet, reserve } = receipts.supply;
-    expect(hasPoolEvent({ ...receipt, reverted: true }, "supply", hubWallet, reserve)).toBe(false);
-    expect(hasPoolEvent({ reverted: false, logs: [] }, "supply", hubWallet, reserve)).toBe(false);
-    expect(hasPoolEvent(receipt, "supply", "", reserve)).toBe(false);
-    expect(hasPoolEvent(receipt, "supply", hubWallet, "")).toBe(false);
+    const { receipt, hubWallet, reserve, amount } = receipts.supply;
+    const supply = { action: "supply", hubWallet, reserve, amount } as const;
+    expect(hasPoolEvent({ ...receipt, reverted: true }, supply)).toBe(false);
+    expect(hasPoolEvent({ reverted: false, logs: [] }, supply)).toBe(false);
+    expect(hasPoolEvent(receipt, { ...supply, hubWallet: "" })).toBe(false);
+    expect(hasPoolEvent(receipt, { ...supply, reserve: "" })).toBe(false);
   });
 });
