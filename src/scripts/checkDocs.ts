@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * `pnpm check:docs`, run by the Drift Check: docs.sodax.com must still list each docs tool this server proxies, with
- * the inputSchema it serves. Exits 0 when they match, 1 when one differs or the docs MCP can't be read.
+ * the description and inputSchema it serves. Exits 0 when they match, 1 when one differs or the docs MCP can't be read.
  */
 import { writeSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -39,11 +39,18 @@ async function problems(): Promise<string[]> {
     const listed = upstream.find(({ name }) => name === tool.name);
     if (!listed) return [`${tool.name} is no longer listed by docs.sodax.com`];
     const ours = served.get(proxyName(tool));
-    return isDeepStrictEqual(ours, listed.inputSchema)
-      ? []
-      : [
-          `${tool.name}: inputSchema differs\n  served:   ${JSON.stringify(ours)}\n  upstream: ${JSON.stringify(listed.inputSchema)}`,
-        ];
+    const differs: string[] = [];
+    if (!isDeepStrictEqual(ours, listed.inputSchema)) {
+      differs.push(
+        `${tool.name}: inputSchema differs\n  served:   ${JSON.stringify(ours)}\n  upstream: ${JSON.stringify(listed.inputSchema)}`,
+      );
+    }
+    if (listed.description !== tool.description) {
+      differs.push(
+        `${tool.name}: description differs\n  served:   ${JSON.stringify(tool.description)}\n  upstream: ${JSON.stringify(listed.description)}`,
+      );
+    }
+    return differs;
   });
 }
 

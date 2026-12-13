@@ -86,9 +86,7 @@ exports[`the builder tools > answer docs_query_docs_filesystem_sodax_docs {"comm
     "result": {
       "content": [
         {
-          "text": "## Bridge
-
-The bridge moves tokens between chains.",
+          "text": "ok",
           "type": "text",
         },
       ],
@@ -147,9 +145,7 @@ exports[`the builder tools > answer docs_search_sodax_docs {"query":"bridge"} 1`
     "result": {
       "content": [
         {
-          "text": "## Bridge
-
-The bridge moves tokens between chains.",
+          "text": "ok",
           "type": "text",
         },
       ],

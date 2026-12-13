@@ -6,6 +6,7 @@
 
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { docsMcp } from "../__fixtures__/docsMcp.js";
 import { fixtureText } from "../services/shared/__fixtures__/catalog.js";
 import { clearCache } from "../services/sodaxApi.js";
 import { clearSolverCache } from "../services/solver.js";
@@ -57,31 +58,12 @@ const PACKET = {
   signatures: ["0x01"],
   payload: "0x",
 };
-const DOCS_TOOLS = [
-  {
-    name: "search_sodax_docs",
-    description: "Search the SODAX docs.",
-    inputSchema: {
-      type: "object",
-      properties: { query: { type: "string", description: "What to look for" } },
-      required: ["query"],
-    },
-  },
-  {
-    name: "query_docs_filesystem_sodax_docs",
-    description: "Read the SODAX docs as files.",
-    inputSchema: { type: "object", properties: { command: { type: "string" } } },
-  },
-  // Not on the allowlist: never proxied.
-  { name: "submit_feedback", description: "Send feedback.", inputSchema: { type: "object" } },
-];
-
 const status = (code: number, statusText: string, body: unknown) => () =>
   Response.json(body, { status: code, statusText });
 
 /**
- * What the stand-in upstream answers, by path; a POST also by what its body names (the relay's action, the docs
- * server's JSON-RPC method). A function gives its own response; anything missing is a 404.
+ * What the stand-in upstream answers, by path; a POST also by what its body names (the relay's action). A function
+ * gives its own response; anything missing is a 404. The docs MCP is the shared stand-in, docsMcp.
  */
 const UPSTREAM: Record<string, unknown> = {
   "/v1/be/config/spoke/chains": ["sonic", "0xa4b1.arbitrum", "sui", "0x1.icon"],
@@ -143,12 +125,6 @@ const UPSTREAM: Record<string, unknown> = {
   "/v1/relay/ submit": { success: true, message: "Transaction submitted" },
   "/v1/relay/ get_transaction_packets": { success: true, data: [PACKET] },
   "/v1/relay/ get_packet": { success: true, data: PACKET },
-  "/mcp initialize": { result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } },
-  "/mcp notifications/initialized": {},
-  "/mcp tools/list": { result: { tools: DOCS_TOOLS } },
-  "/mcp tools/call": {
-    result: { content: [{ type: "text", text: "## Bridge\n\nThe bridge moves tokens between chains." }] },
-  },
 };
 
 /** Upstream answers that differ for one call, named in its third column. */
@@ -317,6 +293,7 @@ async function upstream(input: string | URL | Request, init?: RequestInit): Prom
   // SODAX's routes only: the docs server is a third party's, and its JSON-RPC ids are the clock.
   if (url.pathname !== "/mcp") requests.push([init?.method ?? "GET", url.href, body].filter(Boolean).join(" "));
   if (down) return status(503, "Service Unavailable", { message: "Service temporarily unavailable" })();
+  if (url.pathname === "/mcp") return docsMcp().fetch(input, init);
   const { action, method } = body ? JSON.parse(body) : {};
   const key = [url.pathname, action ?? method].filter(Boolean).join(" ");
   const answer = key in served ? served[key] : UPSTREAM[key];

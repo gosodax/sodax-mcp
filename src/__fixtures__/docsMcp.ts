@@ -1,16 +1,20 @@
 /** A stand-in for the docs MCP at docs.sodax.com, to answer a fetch spy. Not built. */
 
+import { DOCS_TOOLS } from "../services/docsProxy.js";
+
 interface ListedTool {
   name: string;
   description: string;
   inputSchema: unknown;
 }
 
-/** What docs.sodax.com lists today: the two tools this server serves, with their real inputSchema, and one it doesn't. */
+const descriptionOf = (name: string) => DOCS_TOOLS.find(tool => tool.name === name)?.description ?? "";
+
+/** What docs.sodax.com lists today: the two tools this server serves, as it declares them, and one it doesn't. */
 export const LISTED_TOOLS: readonly ListedTool[] = [
   {
     name: "search_sodax_docs",
-    description: "Search the SODAX docs.",
+    description: descriptionOf("search_sodax_docs"),
     inputSchema: {
       type: "object",
       properties: { query: { type: "string", description: "Search query" } },
@@ -20,7 +24,7 @@ export const LISTED_TOOLS: readonly ListedTool[] = [
   },
   {
     name: "query_docs_filesystem_sodax_docs",
-    description: "Read the SODAX docs as files.",
+    description: descriptionOf("query_docs_filesystem_sodax_docs"),
     inputSchema: {
       type: "object",
       properties: {

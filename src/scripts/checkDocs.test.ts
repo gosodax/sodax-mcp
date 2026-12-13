@@ -51,6 +51,17 @@ describe("check:docs", () => {
     expect(exit).toHaveBeenCalledWith(1);
   });
 
+  it("exits 1 when a tool's description changes upstream", async () => {
+    upstream.tools = LISTED_TOOLS.map(tool =>
+      tool.name === "query_docs_filesystem_sodax_docs" ? { ...tool, description: "Read pages at `/page.md`." } : tool,
+    );
+
+    const output = await run();
+    expect(output).toContain("query_docs_filesystem_sodax_docs: description differs");
+    expect(output).not.toContain("inputSchema differs");
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
   it("exits 1 when docs.sodax.com stops listing a served tool", async () => {
     upstream.tools = LISTED_TOOLS.filter(tool => tool.name !== "query_docs_filesystem_sodax_docs");
 

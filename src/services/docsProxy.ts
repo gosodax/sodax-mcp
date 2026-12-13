@@ -31,7 +31,7 @@ export interface DocsTool {
 }
 
 /**
- * The docs MCP tools served, as docs.sodax.com declares them; `pnpm check:docs` diffs their inputs with upstream's.
+ * The docs MCP tools served, as docs.sodax.com declares them; `pnpm check:docs` diffs them with upstream's.
  * A fixed list: the write-capable `submit_feedback` it also lists stays out of this read-only server.
  */
 export const DOCS_TOOLS: readonly DocsTool[] = [
@@ -173,10 +173,10 @@ async function initializeConnection(): Promise<void> {
 }
 
 /** Upstream's tools/list; throws when the docs MCP doesn't answer. */
-export async function listDocsTools(): Promise<{ name: string; inputSchema?: unknown }[]> {
+export async function listDocsTools(): Promise<{ name: string; description?: string; inputSchema?: unknown }[]> {
   await initializeConnection();
   const result = (await sendMcpRequest("tools/list")) as
-    | { tools?: { name: string; inputSchema?: unknown }[] }
+    | { tools?: { name: string; description?: string; inputSchema?: unknown }[] }
     | undefined;
   return result?.tools ?? [];
 }

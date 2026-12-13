@@ -476,7 +476,7 @@ a payout still unseen when the wait ends is sent to the help desk, never promise
 
 ### Cross-Chain SDK Documentation
 
-Tools prefixed with `docs_` are proxied to the SODAX docs MCP at docs.sodax.com, so their answers follow the live docs. The two proxied tools and their inputs are fixed in the server; `pnpm check:docs`, which the Drift Check runs daily, fails when docs.sodax.com changes those inputs or stops listing one of them.
+Tools prefixed with `docs_` are proxied to the SODAX docs MCP at docs.sodax.com, so their answers follow the live docs. The two proxied tools, their descriptions and their inputs are fixed in the server; `pnpm check:docs`, which the Drift Check runs daily, fails when docs.sodax.com changes a description or an input, or stops listing one of the tools.
 
 | Tool | Description |
 |------|-------------|
