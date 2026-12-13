@@ -38,8 +38,35 @@ addRouteTemplates(
   Object.keys(TOOL_CONTRACT).map(key => key.split(" ")[1]),
 );
 
-function apiUrl(path: string): string {
-  return `${SODAX_API_BASE_URL}${path}`;
+type QueryParams = Record<string, string | number | boolean | undefined>;
+
+/** `?a=1&b=2` from `params`, in order, leaving out undefined ones; a caller that also drops "" or 0 says so. */
+function toQuery(params: QueryParams = {}): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined) query.append(key, String(value));
+  }
+  const text = query.toString();
+  return text ? `?${text}` : "";
+}
+
+interface GetOptions {
+  query?: QueryParams;
+  /** Names the data in the failure: "Failed to fetch <label> from SODAX API". */
+  label: string;
+  /** Shares one read per URL for the cache's TTL. */
+  cache?: boolean;
+  /** A 404 or an empty body is null, not a failure. */
+  orNull?: boolean;
+}
+
+function get<T>(path: string, { query, label, cache: cached = false, orNull = false }: GetOptions): Promise<T> {
+  const url = `${SODAX_API_BASE_URL}${path}${toQuery(query)}`;
+  const read = () =>
+    (orNull ? fetchJsonOrNull<T>(url) : fetchJson<T>(url)).catch(cause => {
+      throw new Error(`Failed to fetch ${label} from SODAX API`, { cause });
+    }) as Promise<T>;
+  return cached ? cache.shared(url, read) : read();
 }
 
 // Hashes, addresses and chain keys across all supported chains (0x-hex, base58,
@@ -63,20 +90,16 @@ function pathParam(name: string, value: string): string {
  * type reflects that so callers can filter on the keys directly.
  */
 export async function getSupportedChains(): Promise<string[]> {
-  const cacheKey = "chains";
-  const cached = cache.get<string[]>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const data = await fetchJson<unknown>(apiUrl("/config/spoke/chains"));
-    // API returns the array of chain keys directly.
-    const chains = Array.isArray(data) ? (data as string[]) : (data as { data?: string[] })?.data || [];
+  return cache.shared(
+    "chains",
+    async () => {
+      // API returns the array of chain keys directly.
+      const data = await get<string[] | { data?: string[] }>("/config/spoke/chains", { label: "supported chains" });
+      return Array.isArray(data) ? data : data?.data || [];
+    },
     // An empty list is a bad answer, not a fact: caching it would refuse every chain for the TTL.
-    if (chains.length > 0) cache.set(cacheKey, chains);
-    return chains;
-  } catch (error) {
-    throw new Error("Failed to fetch supported chains from SODAX API", { cause: error });
-  }
+    chains => chains.length > 0,
+  );
 }
 
 export interface ChainInfo {
@@ -115,35 +138,28 @@ export async function getIntegratedNetworksCount(): Promise<number> {
  */
 export async function getSwapTokens(chainId?: string): Promise<SwapToken[]> {
   const chain = chainId ? pathParam("chainId", chainId) : undefined;
-  const cacheKey = `tokens-${chain || "all"}`;
-  const cached = cache.get<SwapToken[]>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const endpoint = chain ? `/config/swap/${chain}/tokens` : "/config/swap/tokens";
-    const data = await fetchJson<unknown>(apiUrl(endpoint));
-    // API returns object keyed by chain ID, flatten if getting all
-    let tokens: SwapToken[] = [];
-    if (chainId && Array.isArray(data)) {
-      tokens = data as SwapToken[];
-    } else if (typeof data === "object" && data !== null && !Array.isArray(data)) {
-      // Flatten all chain tokens into single array
-      const dataObj = data as Record<string, unknown>;
-      for (const chain of Object.keys(dataObj)) {
-        const chainTokens = dataObj[chain];
-        if (Array.isArray(chainTokens)) {
-          tokens.push(...chainTokens.map((t: SwapToken) => ({ ...t, chainId: chain })));
-        }
-      }
-      if (tokens.length === 0) {
-        tokens = (dataObj.data as SwapToken[]) || [];
+  const data = await get<unknown>(chain ? `/config/swap/${chain}/tokens` : "/config/swap/tokens", {
+    label: "swap tokens",
+    cache: true,
+  });
+  // API returns object keyed by chain ID, flatten if getting all
+  let tokens: SwapToken[] = [];
+  if (chainId && Array.isArray(data)) {
+    tokens = data as SwapToken[];
+  } else if (typeof data === "object" && data !== null && !Array.isArray(data)) {
+    // Flatten all chain tokens into single array
+    const dataObj = data as Record<string, unknown>;
+    for (const chain of Object.keys(dataObj)) {
+      const chainTokens = dataObj[chain];
+      if (Array.isArray(chainTokens)) {
+        tokens.push(...chainTokens.map((t: SwapToken) => ({ ...t, chainId: chain })));
       }
     }
-    cache.set(cacheKey, tokens);
-    return tokens;
-  } catch (error) {
-    throw new Error("Failed to fetch swap tokens from SODAX API", { cause: error });
+    if (tokens.length === 0) {
+      tokens = (dataObj.data as SwapToken[]) || [];
+    }
   }
+  return tokens;
 }
 
 export interface ChainSupport {
@@ -303,13 +319,12 @@ export async function resolveChainSupport(query: string): Promise<ChainSupport> 
  */
 export async function getTransaction(txHash: string): Promise<Transaction | null> {
   const hash = pathParam("txHash", txHash);
-  try {
-    const data = await fetchJsonOrNull<{ data?: Transaction } | Transaction>(apiUrl(`/intent/tx/${hash}`));
-    if (data === null) return null;
-    return ((data as { data?: Transaction })?.data || (data as Transaction)) ?? null;
-  } catch (error) {
-    throw new Error("Failed to fetch transaction from SODAX API", { cause: error });
-  }
+  const data = await get<{ data?: Transaction } | Transaction | null>(`/intent/tx/${hash}`, {
+    label: "transaction",
+    orNull: true,
+  });
+  if (data === null) return null;
+  return ((data as { data?: Transaction })?.data || (data as Transaction)) ?? null;
 }
 
 /**
@@ -325,21 +340,17 @@ export async function getUserTransactions(
   },
 ): Promise<Transaction[]> {
   const address = pathParam("userAddress", userAddress);
-  try {
-    const params = new URLSearchParams();
-    if (options?.limit !== undefined) params.append("limit", options.limit.toString());
-    if (options?.offset !== undefined) params.append("offset", options.offset.toString());
-    if (options?.fromBlock !== undefined) params.append("fromBlock", options.fromBlock.toString());
-    if (options?.toBlock !== undefined) params.append("toBlock", options.toBlock.toString());
-
-    const queryString = params.toString();
-    const url = apiUrl(`/intent/user/${address}${queryString ? `?${queryString}` : ""}`);
-    const data = await fetchJson<{ items?: Transaction[]; data?: Transaction[] }>(url);
-    // API returns { items, total, offset, limit }
-    return data?.items || data?.data || [];
-  } catch (error) {
-    throw new Error("Failed to fetch user transactions from SODAX API", { cause: error });
-  }
+  const data = await get<{ items?: Transaction[]; data?: Transaction[] }>(`/intent/user/${address}`, {
+    query: {
+      limit: options?.limit,
+      offset: options?.offset,
+      fromBlock: options?.fromBlock,
+      toBlock: options?.toBlock,
+    },
+    label: "user transactions",
+  });
+  // API returns { items, total, offset, limit }
+  return data?.items || data?.data || [];
 }
 
 /**
@@ -364,36 +375,26 @@ export async function getVolume(options: {
   includeData?: boolean;
   cursor?: string;
 }): Promise<VolumeData> {
-  // Every option shapes the page, so each is in the key.
-  const cacheKey = `volume-${JSON.stringify(options)}`;
-  const cached = cache.get<VolumeData>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const params = new URLSearchParams();
-    params.append("inputToken", options.inputToken);
-    params.append("outputToken", options.outputToken);
-    params.append("includeData", (options.includeData ?? false).toString());
-    if (options.chainId !== undefined) params.append("chainId", options.chainId.toString());
-    if (options.solver) params.append("solver", options.solver);
-    if (options.fromBlock !== undefined) params.append("fromBlock", options.fromBlock.toString());
-    if (options.toBlock !== undefined) params.append("toBlock", options.toBlock.toString());
-    if (options.since) params.append("since", options.since);
-    if (options.until) params.append("until", options.until);
-    if (options.fromTs !== undefined) params.append("fromTs", options.fromTs.toString());
-    if (options.toTs !== undefined) params.append("toTs", options.toTs.toString());
-    if (options.sort) params.append("sort", options.sort);
-    if (options.limit) params.append("limit", options.limit.toString());
-    if (options.cursor) params.append("cursor", options.cursor);
-
-    const queryString = params.toString();
-    const url = apiUrl(`/solver/volume${queryString ? `?${queryString}` : ""}`);
-    const volumeData = await fetchJson<VolumeData>(url);
-    cache.set(cacheKey, volumeData);
-    return volumeData;
-  } catch (error) {
-    throw new Error("Failed to fetch volume data from SODAX API", { cause: error });
-  }
+  return get<VolumeData>("/solver/volume", {
+    query: {
+      inputToken: options.inputToken,
+      outputToken: options.outputToken,
+      includeData: options.includeData ?? false,
+      chainId: options.chainId,
+      solver: options.solver || undefined,
+      fromBlock: options.fromBlock,
+      toBlock: options.toBlock,
+      since: options.since || undefined,
+      until: options.until || undefined,
+      fromTs: options.fromTs,
+      toTs: options.toTs,
+      sort: options.sort || undefined,
+      limit: options.limit || undefined,
+      cursor: options.cursor || undefined,
+    },
+    label: "volume data",
+    cache: true,
+  });
 }
 
 /**
@@ -401,17 +402,7 @@ export async function getVolume(options: {
  * Backed by a collection-metadata read upstream and cached 60s server-side.
  */
 export async function getVolumeStats(): Promise<VolumeStats> {
-  const cacheKey = "volume-stats";
-  const cached = cache.get<VolumeStats>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const stats = await fetchJson<VolumeStats>(apiUrl("/solver/volume/stats"));
-    cache.set(cacheKey, stats);
-    return stats;
-  } catch (error) {
-    throw new Error("Failed to fetch volume stats from SODAX API", { cause: error });
-  }
+  return get<VolumeStats>("/solver/volume/stats", { label: "volume stats", cache: true });
 }
 
 /**
@@ -429,48 +420,25 @@ export async function getOrderbook(options: {
   deadlineAfter?: number;
   excludeZeroDeadline?: boolean;
 }): Promise<OrderbookEntry[]> {
-  try {
-    const params = new URLSearchParams();
-    for (const [key, value] of Object.entries(options)) {
-      if (value === undefined) continue;
-      // Skip booleans set to false. The upstream `?flag=false` is unsafe
-      // because some query parsers treat presence (any non-empty string) as
-      // truthy — `excludeZeroDeadline=false` would then *exclude* zero-
-      // deadline intents when the caller asked to include them. The default
-      // is "don't exclude", so omitting matches the intended behavior.
-      if (value === false) continue;
-      params.append(key, String(value));
-    }
-
-    const queryString = params.toString();
-    const url = apiUrl(`/solver/orderbook${queryString ? `?${queryString}` : ""}`);
-    const data = await fetchJson<{ data?: OrderbookEntry[] } | OrderbookEntry[]>(url);
-    // API returns { total, data }
-    return (data as { data?: OrderbookEntry[] })?.data || (data as OrderbookEntry[]) || [];
-  } catch (error) {
-    throw new Error("Failed to fetch orderbook from SODAX API", { cause: error });
-  }
+  const data = await get<{ data?: OrderbookEntry[] } | OrderbookEntry[]>("/solver/orderbook", {
+    // false is left out: some parsers read a present flag as true.
+    query: { ...options, excludeZeroDeadline: options.excludeZeroDeadline || undefined },
+    label: "orderbook",
+  });
+  // API returns { total, data }
+  return (data as { data?: OrderbookEntry[] })?.data || (data as OrderbookEntry[]) || [];
 }
 
 /**
  * List lending/borrowing assets in money market
  */
 export async function getMoneyMarketAssets(): Promise<MoneyMarketAsset[]> {
-  const cacheKey = "mm-assets";
-  const cached = cache.get<MoneyMarketAsset[]>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const data = await fetchJson<unknown>(apiUrl("/moneymarket/asset/all"));
-    // API returns array directly
-    const assets = Array.isArray(data)
-      ? (data as MoneyMarketAsset[])
-      : (data as { data?: MoneyMarketAsset[] })?.data || [];
-    cache.set(cacheKey, assets);
-    return assets;
-  } catch (error) {
-    throw new Error("Failed to fetch money market assets from SODAX API", { cause: error });
-  }
+  const data = await get<MoneyMarketAsset[] | { data?: MoneyMarketAsset[] }>("/moneymarket/asset/all", {
+    label: "money market assets",
+    cache: true,
+  });
+  // API returns array directly
+  return Array.isArray(data) ? data : data?.data || [];
 }
 
 /**
@@ -478,108 +446,54 @@ export async function getMoneyMarketAssets(): Promise<MoneyMarketAsset[]> {
  */
 export async function getUserPosition(userAddress: string): Promise<UserPosition | null> {
   const address = pathParam("userAddress", userAddress);
-  try {
-    const data = await fetchJsonOrNull<{ data?: UserPosition } | UserPosition>(
-      apiUrl(`/moneymarket/position/${address}`),
-    );
-    if (data === null) return null;
-    return ((data as { data?: UserPosition })?.data || (data as UserPosition)) ?? null;
-  } catch (error) {
-    throw new Error("Failed to fetch user position from SODAX API", { cause: error });
-  }
+  const data = await get<{ data?: UserPosition } | UserPosition | null>(`/moneymarket/position/${address}`, {
+    label: "user position",
+    orNull: true,
+  });
+  if (data === null) return null;
+  return ((data as { data?: UserPosition })?.data || (data as UserPosition)) ?? null;
 }
 
 /**
  * List SODAX integration partners
  */
 export async function getPartners(chainId?: number): Promise<Partner[]> {
-  const cacheKey = `partners-${chainId ?? "all"}`;
-  const cached = cache.get<Partner[]>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const params = new URLSearchParams();
-    if (chainId !== undefined) params.append("chainId", chainId.toString());
-    const queryString = params.toString();
-    const url = apiUrl(`/partners${queryString ? `?${queryString}` : ""}`);
-    const data = await fetchJson<unknown>(url);
-    const dataObj = data as { data?: Partner[]; partners?: Partner[] } | Partner[];
-    const partners = Array.isArray(dataObj) ? dataObj : dataObj?.data || dataObj?.partners || [];
-    cache.set(cacheKey, partners);
-    return partners;
-  } catch (error) {
-    throw new Error("Failed to fetch partners from SODAX API", { cause: error });
-  }
+  const data = await get<Partner[] | { data?: Partner[]; partners?: Partner[] }>("/partners", {
+    query: { chainId },
+    label: "partners",
+    cache: true,
+  });
+  return Array.isArray(data) ? data : data?.data || data?.partners || [];
 }
 
 /**
  * Get SODA token supply info
  */
 export async function getTokenSupply(): Promise<TokenSupply> {
-  const cacheKey = "token-supply";
-  const cached = cache.get<TokenSupply>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const data = await fetchJson<{ data?: TokenSupply } | TokenSupply>(apiUrl("/sodax/supply"));
-    // API returns data directly
-    const supply = (data as { data?: TokenSupply })?.data || (data as TokenSupply);
-    cache.set(cacheKey, supply);
-    return supply;
-  } catch (error) {
-    throw new Error("Failed to fetch token supply from SODAX API", { cause: error });
-  }
+  const data = await get<{ data?: TokenSupply } | TokenSupply>("/sodax/supply", { label: "token supply", cache: true });
+  // API returns data directly
+  return (data as { data?: TokenSupply })?.data || (data as TokenSupply);
 }
 
 /**
  * Get full config (all chains + all tokens in one call)
  */
 export async function getAllConfig(): Promise<unknown> {
-  const cacheKey = "config-all";
-  const cached = cache.get<unknown>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const data = await fetchJson<unknown>(apiUrl("/config/all"));
-    cache.set(cacheKey, data);
-    return data;
-  } catch (error) {
-    throw new Error("Failed to fetch config from SODAX API", { cause: error });
-  }
+  return get("/config/all", { label: "config", cache: true });
 }
 
 /**
  * Get chain ID to intent relay chain ID mapping
  */
 export async function getRelayChainIdMap(): Promise<unknown> {
-  const cacheKey = "relay-chain-id-map";
-  const cached = cache.get<unknown>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const data = await fetchJson<unknown>(apiUrl("/config/relay/chain-id-map"));
-    cache.set(cacheKey, data);
-    return data;
-  } catch (error) {
-    throw new Error("Failed to fetch relay chain ID map from SODAX API", { cause: error });
-  }
+  return get("/config/relay/chain-id-map", { label: "relay chain ID map", cache: true });
 }
 
 /**
  * Get full spoke chain configs
  */
 export async function getAllChainsConfigs(): Promise<unknown> {
-  const cacheKey = "all-chains-configs";
-  const cached = cache.get<unknown>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const data = await fetchJson<unknown>(apiUrl("/config/spoke/all-chains-configs"));
-    cache.set(cacheKey, data);
-    return data;
-  } catch (error) {
-    throw new Error("Failed to fetch spoke chain configs from SODAX API", { cause: error });
-  }
+  return get("/config/spoke/all-chains-configs", { label: "spoke chain configs", cache: true });
 }
 
 /**
@@ -587,18 +501,7 @@ export async function getAllChainsConfigs(): Promise<unknown> {
  */
 export async function getHubAssets(chainId?: string): Promise<unknown> {
   const chain = chainId ? pathParam("chainId", chainId) : undefined;
-  const cacheKey = `hub-assets-${chain || "all"}`;
-  const cached = cache.get<unknown>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const endpoint = chain ? `/config/hub/${chain}/assets` : "/config/hub/assets";
-    const data = await fetchJson<unknown>(apiUrl(endpoint));
-    cache.set(cacheKey, data);
-    return data;
-  } catch (error) {
-    throw new Error("Failed to fetch hub assets from SODAX API", { cause: error });
-  }
+  return get(chain ? `/config/hub/${chain}/assets` : "/config/hub/assets", { label: "hub assets", cache: true });
 }
 
 /**
@@ -606,35 +509,17 @@ export async function getHubAssets(chainId?: string): Promise<unknown> {
  */
 export async function getMoneyMarketTokens(chainId?: string): Promise<unknown> {
   const chain = chainId ? pathParam("chainId", chainId) : undefined;
-  const cacheKey = `mm-tokens-${chain || "all"}`;
-  const cached = cache.get<unknown>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const endpoint = chain ? `/config/money-market/${chain}/tokens` : "/config/money-market/tokens";
-    const data = await fetchJson<unknown>(apiUrl(endpoint));
-    cache.set(cacheKey, data);
-    return data;
-  } catch (error) {
-    throw new Error("Failed to fetch money market tokens from SODAX API", { cause: error });
-  }
+  return get(chain ? `/config/money-market/${chain}/tokens` : "/config/money-market/tokens", {
+    label: "money market tokens",
+    cache: true,
+  });
 }
 
 /**
  * Get money market reserve assets
  */
 export async function getMoneyMarketReserveAssets(): Promise<unknown> {
-  const cacheKey = "mm-reserve-assets";
-  const cached = cache.get<unknown>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const data = await fetchJson<unknown>(apiUrl("/config/money-market/reserve-assets"));
-    cache.set(cacheKey, data);
-    return data;
-  } catch (error) {
-    throw new Error("Failed to fetch money market reserve assets from SODAX API", { cause: error });
-  }
+  return get("/config/money-market/reserve-assets", { label: "money market reserve assets", cache: true });
 }
 
 /**
@@ -645,18 +530,14 @@ export async function getAmmNftPositions(options?: {
   offset?: number;
   limit?: number;
 }): Promise<unknown> {
-  try {
-    const params = new URLSearchParams();
-    if (options?.owner) params.append("owner", options.owner);
-    if (options?.offset) params.append("offset", options.offset.toString());
-    if (options?.limit) params.append("limit", options.limit.toString());
-
-    const queryString = params.toString();
-    const url = apiUrl(`/amm/nft-positions${queryString ? `?${queryString}` : ""}`);
-    return await fetchJson<unknown>(url);
-  } catch (error) {
-    throw new Error("Failed to fetch AMM NFT positions from SODAX API", { cause: error });
-  }
+  return get("/amm/nft-positions", {
+    query: {
+      owner: options?.owner || undefined,
+      offset: options?.offset || undefined,
+      limit: options?.limit || undefined,
+    },
+    label: "AMM NFT positions",
+  });
 }
 
 /**
@@ -669,18 +550,10 @@ export async function getAmmPoolCandles(
 ): Promise<unknown> {
   const chain = pathParam("chainId", chainId);
   const pool = pathParam("poolId", poolId);
-  try {
-    const params = new URLSearchParams();
-    if (options?.interval) params.append("interval", options.interval);
-    if (options?.from !== undefined) params.append("from", options.from.toString());
-    if (options?.to !== undefined) params.append("to", options.to.toString());
-
-    const queryString = params.toString();
-    const url = apiUrl(`/amm/pools/${chain}/${pool}/candles${queryString ? `?${queryString}` : ""}`);
-    return await fetchJson<unknown>(url);
-  } catch (error) {
-    throw new Error("Failed to fetch AMM pool candles from SODAX API", { cause: error });
-  }
+  return get(`/amm/pools/${chain}/${pool}/candles`, {
+    query: { interval: options?.interval || undefined, from: options?.from, to: options?.to },
+    label: "AMM pool candles",
+  });
 }
 
 /**
@@ -688,13 +561,9 @@ export async function getAmmPoolCandles(
  */
 export async function getIntent(intentHash: string): Promise<unknown> {
   const hash = pathParam("intentHash", intentHash);
-  try {
-    const data = await fetchJsonOrNull<{ data?: unknown }>(apiUrl(`/intent/${hash}`));
-    if (data === null) return null;
-    return data?.data ?? data ?? null;
-  } catch (error) {
-    throw new Error("Failed to fetch intent from SODAX API", { cause: error });
-  }
+  const data = await get<{ data?: unknown } | null>(`/intent/${hash}`, { label: "intent", orNull: true });
+  if (data === null) return null;
+  return data?.data ?? data ?? null;
 }
 
 /**
@@ -702,16 +571,11 @@ export async function getIntent(intentHash: string): Promise<unknown> {
  */
 export async function getSolverIntent(intentHash: string, includeAll?: boolean): Promise<unknown> {
   const hash = pathParam("intentHash", intentHash);
-  try {
-    const params = new URLSearchParams();
-    if (includeAll) params.append("includeAll", "true");
-
-    const queryString = params.toString();
-    const url = apiUrl(`/solver/intents/${hash}${queryString ? `?${queryString}` : ""}`);
-    return await fetchJsonOrNull<unknown>(url);
-  } catch (error) {
-    throw new Error("Failed to fetch solver intent from SODAX API", { cause: error });
-  }
+  return get(`/solver/intents/${hash}`, {
+    query: { includeAll: includeAll || undefined },
+    label: "solver intent",
+    orNull: true,
+  });
 }
 
 /**
@@ -719,11 +583,7 @@ export async function getSolverIntent(intentHash: string, includeAll?: boolean):
  */
 export async function getMoneyMarketAsset(reserveAddress: string): Promise<unknown> {
   const reserve = pathParam("reserveAddress", reserveAddress);
-  try {
-    return await fetchJsonOrNull<unknown>(apiUrl(`/moneymarket/asset/${reserve}`));
-  } catch (error) {
-    throw new Error("Failed to fetch money market asset from SODAX API", { cause: error });
-  }
+  return get(`/moneymarket/asset/${reserve}`, { label: "money market asset", orNull: true });
 }
 
 /**
@@ -734,17 +594,10 @@ export async function getMoneyMarketAssetBorrowers(
   options?: { offset?: number; limit?: number },
 ): Promise<unknown> {
   const reserve = pathParam("reserveAddress", reserveAddress);
-  try {
-    const params = new URLSearchParams();
-    if (options?.offset) params.append("offset", options.offset.toString());
-    if (options?.limit) params.append("limit", options.limit.toString());
-
-    const queryString = params.toString();
-    const url = apiUrl(`/moneymarket/asset/${reserve}/borrowers${queryString ? `?${queryString}` : ""}`);
-    return await fetchJson<unknown>(url);
-  } catch (error) {
-    throw new Error("Failed to fetch money market asset borrowers from SODAX API", { cause: error });
-  }
+  return get(`/moneymarket/asset/${reserve}/borrowers`, {
+    query: { offset: options?.offset || undefined, limit: options?.limit || undefined },
+    label: "money market asset borrowers",
+  });
 }
 
 /**
@@ -755,17 +608,10 @@ export async function getMoneyMarketAssetSuppliers(
   options?: { offset?: number; limit?: number },
 ): Promise<unknown> {
   const reserve = pathParam("reserveAddress", reserveAddress);
-  try {
-    const params = new URLSearchParams();
-    if (options?.offset) params.append("offset", options.offset.toString());
-    if (options?.limit) params.append("limit", options.limit.toString());
-
-    const queryString = params.toString();
-    const url = apiUrl(`/moneymarket/asset/${reserve}/suppliers${queryString ? `?${queryString}` : ""}`);
-    return await fetchJson<unknown>(url);
-  } catch (error) {
-    throw new Error("Failed to fetch money market asset suppliers from SODAX API", { cause: error });
-  }
+  return get(`/moneymarket/asset/${reserve}/suppliers`, {
+    query: { offset: options?.offset || undefined, limit: options?.limit || undefined },
+    label: "money market asset suppliers",
+  });
 }
 
 /**
@@ -775,17 +621,10 @@ export async function getMoneyMarketBorrowers(options?: {
   offset?: number;
   limit?: number;
 }): Promise<unknown> {
-  try {
-    const params = new URLSearchParams();
-    if (options?.offset) params.append("offset", options.offset.toString());
-    if (options?.limit) params.append("limit", options.limit.toString());
-
-    const queryString = params.toString();
-    const url = apiUrl(`/moneymarket/borrowers${queryString ? `?${queryString}` : ""}`);
-    return await fetchJson<unknown>(url);
-  } catch (error) {
-    throw new Error("Failed to fetch money market borrowers from SODAX API", { cause: error });
-  }
+  return get("/moneymarket/borrowers", {
+    query: { offset: options?.offset || undefined, limit: options?.limit || undefined },
+    label: "money market borrowers",
+  });
 }
 
 /**
@@ -793,38 +632,25 @@ export async function getMoneyMarketBorrowers(options?: {
  */
 export async function getPartnerSummary(receiver: string, chainId?: string): Promise<unknown> {
   const partner = pathParam("receiver", receiver);
-  try {
-    const params = new URLSearchParams();
-    if (chainId) params.append("chainId", chainId);
-
-    const queryString = params.toString();
-    const url = apiUrl(`/partners/${partner}/summary${queryString ? `?${queryString}` : ""}`);
-    return await fetchJsonOrNull<unknown>(url);
-  } catch (error) {
-    throw new Error("Failed to fetch partner summary from SODAX API", { cause: error });
-  }
+  return get(`/partners/${partner}/summary`, {
+    query: { chainId: chainId || undefined },
+    label: "partner summary",
+    orNull: true,
+  });
 }
 
 /**
  * Get SODA total supply (plain number)
  */
 export async function getTotalSupply(): Promise<unknown> {
-  try {
-    return await fetchJson<unknown>(apiUrl("/sodax/total_supply"));
-  } catch (error) {
-    throw new Error("Failed to fetch total supply from SODAX API", { cause: error });
-  }
+  return get("/sodax/total_supply", { label: "total supply" });
 }
 
 /**
  * Get SODA circulating supply (plain number)
  */
 export async function getCirculatingSupply(): Promise<unknown> {
-  try {
-    return await fetchJson<unknown>(apiUrl("/sodax/circulating_supply"));
-  } catch (error) {
-    throw new Error("Failed to fetch circulating supply from SODAX API", { cause: error });
-  }
+  return get("/sodax/circulating_supply", { label: "circulating supply" });
 }
 
 /**

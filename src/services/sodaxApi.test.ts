@@ -446,6 +446,14 @@ describe("requests", () => {
     expect(fetchers.J).toHaveBeenCalledTimes(2);
   });
 
+  it("shares one read between concurrent callers", async () => {
+    const { mod, fetchers } = await load();
+
+    await Promise.all([mod.getAllConfig(), mod.getAllConfig()]);
+
+    expect(fetchers.J).toHaveBeenCalledTimes(1);
+  });
+
   const a = { id: "a" };
   it.each<[string, unknown, unknown, "J" | "N", (mod: Api) => Promise<unknown>]>([
     ["getTransaction", { data: a }, a, "N", m => m.getTransaction("0xh")],
