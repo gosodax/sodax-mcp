@@ -1,0 +1,3922 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the builder tools > answer docs_health {} 1`] = `
+{
+  "json": undefined,
+  "markdown": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "✅ SDK Docs available. 2 tools ready.
+
+Example tools: docs_search_sodax_docs, docs_query_docs_filesystem_sodax_docs
+
+Use docs_list_tools for the full list, or call any docs_* tool directly.",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer docs_list_tools {} 1`] = `
+{
+  "json": undefined,
+  "markdown": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "# SDK Documentation Tools
+
+2 tools from docs.sodax.com:
+
+---
+
+### \`docs_search_sodax_docs\`
+Search the SODAX docs.
+
+**Parameters:**
+  - \`query\`: string (required) — What to look for
+
+---
+
+### \`docs_query_docs_filesystem_sodax_docs\`
+Read the SODAX docs as files.
+
+**Parameters:**
+  - \`command\`: string",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer docs_query_docs_filesystem_sodax_docs {"command":"ls /"} 1`] = `
+{
+  "json": undefined,
+  "markdown": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "## Bridge
+
+The bridge moves tokens between chains.",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer docs_refresh {} 1`] = `
+{
+  "json": undefined,
+  "markdown": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "✅ Refreshed. 2 SDK documentation tools available:
+
+- \`docs_search_sodax_docs\`: Search the SODAX docs.
+- \`docs_query_docs_filesystem_sodax_docs\`: Read the SODAX docs as files.",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer docs_search_sodax_docs {"query":"bridge"} 1`] = `
+{
+  "json": undefined,
+  "markdown": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "## Bridge
+
+The bridge moves tokens between chains.",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_check_chain_support {"chain":"Arbitrum"} 1`] = `
+{
+  "json": undefined,
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/spoke/all-chains-configs",
+      "GET https://api.sodax.com/v1/be/config/spoke/chains",
+      "GET https://api.sodax.com/v1/swaps/tokens",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "✅ Yes — SODAX supports **Arbitrum** (chain key: \`0xa4b1.arbitrum\`). Use this key with tools like sodax_get_swap_tokens. SODAX currently supports 3 chains. This server's swap tools (with a SODAX API key) can start a swap from it.",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_check_chain_support {"chain":"ICON"} 1`] = `
+{
+  "json": undefined,
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/spoke/chains",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "⚠️ **ICON** (\`0x1.icon\`) is being wound down on SODAX and is no longer counted as a supported network. Do not build new integrations against it.
+
+Supported chain keys (3): sonic, 0xa4b1.arbitrum, sui",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_check_chain_support {"chain":"Narnia"} 1`] = `
+{
+  "json": undefined,
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/spoke/chains",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "❌ No chain matching "Narnia" was found in the live SODAX registry. Check the supported list below before concluding it is unsupported — the chain may be listed under a different name or key.
+
+Supported chain keys (3): sonic, 0xa4b1.arbitrum, sui
+
+If you expected a match, try the exact chain key or call sodax_get_supported_chains.",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_all_borrowers {"offset":20,"limit":10} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/borrowers?offset=20&limit=10",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "borrowers": [
+    "0x5b38da6a701c568545dcfcb03fcb875f56beddc4"
+  ],
+  "total": 1,
+  "offset": 0,
+  "limit": 20
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/borrowers?offset=20&limit=10",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## All Money Market Borrowers
+
+**borrowers:**
+\`\`\`json
+[
+  "0x5b38da6a701c568545dcfcb03fcb875f56beddc4"
+]
+\`\`\`
+
+**total:** 1
+
+**offset:** 0
+
+**limit:** 20",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_all_borrowers {} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/borrowers?limit=20",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "borrowers": [
+    "0x5b38da6a701c568545dcfcb03fcb875f56beddc4"
+  ],
+  "total": 1,
+  "offset": 0,
+  "limit": 20
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/borrowers?limit=20",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## All Money Market Borrowers
+
+**borrowers:**
+\`\`\`json
+[
+  "0x5b38da6a701c568545dcfcb03fcb875f56beddc4"
+]
+\`\`\`
+
+**total:** 1
+
+**offset:** 0
+
+**limit:** 20",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_all_chains_configs {} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "sonic": {
+    "chain": {
+      "id": "sonic",
+      "chainId": 146,
+      "name": "Sonic",
+      "type": "EVM"
+    },
+    "nativeToken": "0x0000000000000000000000000000000000000000"
+  },
+  "hyper": {
+    "chain": {
+      "id": "hyper",
+      "chainId": 999,
+      "name": "Hyper",
+      "type": "EVM"
+    },
+    "addresses": {
+      "assetManager": "0xAfd6A6e4287A511D3BAAd013093815268846FBb7"
+    },
+    "nativeToken": "0x0000000000000000000000000000000000000000"
+  },
+  "0x1.icon": {
+    "chain": {
+      "id": "0x1.icon",
+      "chainId": "0x1.icon",
+      "name": "ICON",
+      "type": "ICON"
+    },
+    "addresses": {
+      "assetManager": "cx1be33c283c7dc7617181d1b21a6a2309e71b1ee7"
+    },
+    "nativeToken": "cx0000000000000000000000000000000000000000"
+  },
+  "0xa4b1.arbitrum": {
+    "chain": {
+      "id": "0xa4b1.arbitrum",
+      "chainId": 42161,
+      "name": "Arbitrum",
+      "type": "EVM"
+    },
+    "addresses": {
+      "assetManager": "0x348BE44F63A458be9C1b13D6fD8e99048F297Bc3"
+    },
+    "nativeToken": "0x0000000000000000000000000000000000000000"
+  },
+  "0xa86a.avax": {
+    "chain": {
+      "id": "0xa86a.avax",
+      "chainId": 43114,
+      "name": "Avalanche",
+      "type": "EVM"
+    },
+    "addresses": {
+      "assetManager": "0x5bDD1E1C5173F4c912cC919742FB94A55ECfaf86"
+    },
+    "nativeToken": "0x0000000000000000000000000000000000000000"
+  },
+  "sui": {
+    "chain": {
+      "id": "sui",
+      "chainId": "sui",
+      "name": "SUI",
+      "type": "SUI"
+    },
+    "addresses": {
+      "assetManager": "0xa17a409164d1676db71b411ab50813ba2c7dd547d2df538c699049566f1ff922::asset_manager::0xcb7346339340b7f8dea40fcafb70721dc2fcfa7e8626a89fd954d46c1f928b61"
+    },
+    "nativeToken": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+  },
+  "hedera": {
+    "chain": {
+      "id": "hedera",
+      "chainId": 295,
+      "name": "Hedera",
+      "type": "EVM"
+    },
+    "addresses": {
+      "assetManager": "0x0df73542cC68bDC01b361d231c60F726B0e0bC05"
+    },
+    "nativeToken": "0x0000000000000000000000000000000000000000"
+  }
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/spoke/all-chains-configs",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Spoke Chain Configs
+
+**sonic:**
+\`\`\`json
+{
+  "chain": {
+    "id": "sonic",
+    "chainId": 146,
+    "name": "Sonic",
+    "type": "EVM"
+  },
+  "nativeToken": "0x0000000000000000000000000000000000000000"
+}
+\`\`\`
+
+**hyper:**
+\`\`\`json
+{
+  "chain": {
+    "id": "hyper",
+    "chainId": 999,
+    "name": "Hyper",
+    "type": "EVM"
+  },
+  "addresses": {
+    "assetManager": "0xAfd6A6e4287A511D3BAAd013093815268846FBb7"
+  },
+  "nativeToken": "0x0000000000000000000000000000000000000000"
+}
+\`\`\`
+
+**0x1.icon:**
+\`\`\`json
+{
+  "chain": {
+    "id": "0x1.icon",
+    "chainId": "0x1.icon",
+    "name": "ICON",
+    "type": "ICON"
+  },
+  "addresses": {
+    "assetManager": "cx1be33c283c7dc7617181d1b21a6a2309e71b1ee7"
+  },
+  "nativeToken": "cx0000000000000000000000000000000000000000"
+}
+\`\`\`
+
+**0xa4b1.arbitrum:**
+\`\`\`json
+{
+  "chain": {
+    "id": "0xa4b1.arbitrum",
+    "chainId": 42161,
+    "name": "Arbitrum",
+    "type": "EVM"
+  },
+  "addresses": {
+    "assetManager": "0x348BE44F63A458be9C1b13D6fD8e99048F297Bc3"
+  },
+  "nativeToken": "0x0000000000000000000000000000000000000000"
+}
+\`\`\`
+
+**0xa86a.avax:**
+\`\`\`json
+{
+  "chain": {
+    "id": "0xa86a.avax",
+    "chainId": 43114,
+    "name": "Avalanche",
+    "type": "EVM"
+  },
+  "addresses": {
+    "assetManager": "0x5bDD1E1C5173F4c912cC919742FB94A55ECfaf86"
+  },
+  "nativeToken": "0x0000000000000000000000000000000000000000"
+}
+\`\`\`
+
+**sui:**
+\`\`\`json
+{
+  "chain": {
+    "id": "sui",
+    "chainId": "sui",
+    "name": "SUI",
+    "type": "SUI"
+  },
+  "addresses": {
+    "assetManager": "0xa17a409164d1676db71b411ab50813ba2c7dd547d2df538c699049566f1ff922::asset_manager::0xcb7346339340b7f8dea40fcafb70721dc2fcfa7e8626a89fd954d46c1f928b61"
+  },
+  "nativeToken": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+}
+\`\`\`
+
+**hedera:**
+\`\`\`json
+{
+  "chain": {
+    "id": "hedera",
+    "chainId": 295,
+    "name": "Hedera",
+    "type": "EVM"
+  },
+  "addresses": {
+    "assetManager": "0x0df73542cC68bDC01b361d231c60F726B0e0bC05"
+  },
+  "nativeToken": "0x0000000000000000000000000000000000000000"
+}
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_all_config {} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "supportedChains": [
+    "sonic",
+    "0xa4b1.arbitrum"
+  ],
+  "swapTokens": {
+    "sonic": [
+      {
+        "symbol": "S",
+        "name": "Sonic",
+        "address": "0x0000000000000000000000000000000000000000",
+        "decimals": 18
+      }
+    ]
+  }
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/all",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODAX Full Configuration
+
+**supportedChains:**
+\`\`\`json
+[
+  "sonic",
+  "0xa4b1.arbitrum"
+]
+\`\`\`
+
+**swapTokens:**
+\`\`\`json
+{
+  "sonic": [
+    {
+      "symbol": "S",
+      "name": "Sonic",
+      "address": "0x0000000000000000000000000000000000000000",
+      "decimals": 18
+    }
+  ]
+}
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_amm_pool_candles {"chainId":"146","poolId":"0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827","interval":"1h","from":1764590400,"to":1764594000} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/amm/pools/146/0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827/candles?interval=1h&from=1764590400&to=1764594000",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "poolId": "0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827",
+  "chainId": 146,
+  "interval": "1h",
+  "from": 1764590400,
+  "to": 1764594000,
+  "candles": [
+    {
+      "time": 1764590400,
+      "open": "1.00",
+      "high": "1.02",
+      "low": "0.99",
+      "close": "1.01",
+      "volume": "5000"
+    }
+  ]
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/amm/pools/146/0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827/candles?interval=1h&from=1764590400&to=1764594000",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## OHLCV Candles — 0x3d6e4b8c... on 146
+
+**poolId:** 0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827
+
+**chainId:** 146
+
+**interval:** 1h
+
+**from:** 1764590400
+
+**to:** 1764594000
+
+**candles:**
+\`\`\`json
+[
+  {
+    "time": 1764590400,
+    "open": "1.00",
+    "high": "1.02",
+    "low": "0.99",
+    "close": "1.01",
+    "volume": "5000"
+  }
+]
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_amm_positions {"owner":"0x5b38da6a701c568545dcfcb03fcb875f56beddc4","limit":5} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/amm/nft-positions?owner=0x5b38da6a701c568545dcfcb03fcb875f56beddc4&limit=5",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "items": [
+    {
+      "tokenId": "42",
+      "owner": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+      "poolId": "0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827",
+      "liquidity": "1000"
+    }
+  ],
+  "pagination": {
+    "offset": 0,
+    "limit": 5,
+    "total": 1
+  }
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/amm/nft-positions?owner=0x5b38da6a701c568545dcfcb03fcb875f56beddc4&limit=5",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## AMM Positions for 0x5b38da6a...56beddc4
+
+**items:**
+\`\`\`json
+[
+  {
+    "tokenId": "42",
+    "owner": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+    "poolId": "0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827",
+    "liquidity": "1000"
+  }
+]
+\`\`\`
+
+**pagination:**
+\`\`\`json
+{
+  "offset": 0,
+  "limit": 5,
+  "total": 1
+}
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_amm_positions {"owner":"0x5b38da6a701c568545dcfcb03fcb875f56beddc4","offset":0,"limit":5} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/amm/nft-positions?owner=0x5b38da6a701c568545dcfcb03fcb875f56beddc4&limit=5",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "items": [
+    {
+      "tokenId": "42",
+      "owner": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+      "poolId": "0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827",
+      "liquidity": "1000"
+    }
+  ],
+  "pagination": {
+    "offset": 0,
+    "limit": 5,
+    "total": 1
+  }
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/amm/nft-positions?owner=0x5b38da6a701c568545dcfcb03fcb875f56beddc4&limit=5",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## AMM Positions for 0x5b38da6a...56beddc4
+
+**items:**
+\`\`\`json
+[
+  {
+    "tokenId": "42",
+    "owner": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+    "poolId": "0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827",
+    "liquidity": "1000"
+  }
+]
+\`\`\`
+
+**pagination:**
+\`\`\`json
+{
+  "offset": 0,
+  "limit": 5,
+  "total": 1
+}
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_amm_positions {"owner":"0x5b38da6a701c568545dcfcb03fcb875f56beddc4","offset":5,"limit":5} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/amm/nft-positions?owner=0x5b38da6a701c568545dcfcb03fcb875f56beddc4&offset=5&limit=5",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "items": [
+    {
+      "tokenId": "42",
+      "owner": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+      "poolId": "0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827",
+      "liquidity": "1000"
+    }
+  ],
+  "pagination": {
+    "offset": 0,
+    "limit": 5,
+    "total": 1
+  }
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/amm/nft-positions?owner=0x5b38da6a701c568545dcfcb03fcb875f56beddc4&offset=5&limit=5",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## AMM Positions for 0x5b38da6a...56beddc4
+
+**items:**
+\`\`\`json
+[
+  {
+    "tokenId": "42",
+    "owner": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+    "poolId": "0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827",
+    "liquidity": "1000"
+  }
+]
+\`\`\`
+
+**pagination:**
+\`\`\`json
+{
+  "offset": 0,
+  "limit": 5,
+  "total": 1
+}
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_amm_positions {} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/amm/nft-positions",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "items": [
+    {
+      "tokenId": "42",
+      "owner": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+      "poolId": "0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827",
+      "liquidity": "1000"
+    }
+  ],
+  "pagination": {
+    "offset": 0,
+    "limit": 5,
+    "total": 1
+  }
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/amm/nft-positions",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## AMM Positions
+
+**items:**
+\`\`\`json
+[
+  {
+    "tokenId": "42",
+    "owner": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+    "poolId": "0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827",
+    "liquidity": "1000"
+  }
+]
+\`\`\`
+
+**pagination:**
+\`\`\`json
+{
+  "offset": 0,
+  "limit": 5,
+  "total": 1
+}
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_asset_borrowers {"reserveAddress":"0x29219dd400f2bf60e5a23d13be72b486d4038894","offset":20,"limit":10} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/asset/0x29219dd400f2bf60e5a23d13be72b486d4038894/borrowers?offset=20&limit=10",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "borrowers": [
+    "0x5b38da6a701c568545dcfcb03fcb875f56beddc4"
+  ],
+  "total": 1,
+  "offset": 0,
+  "limit": 20
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/asset/0x29219dd400f2bf60e5a23d13be72b486d4038894/borrowers?offset=20&limit=10",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Borrowers for 0x29219dd4...
+
+**borrowers:**
+\`\`\`json
+[
+  "0x5b38da6a701c568545dcfcb03fcb875f56beddc4"
+]
+\`\`\`
+
+**total:** 1
+
+**offset:** 0
+
+**limit:** 20",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_asset_borrowers {"reserveAddress":"0x29219dd400f2bf60e5a23d13be72b486d4038894"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/asset/0x29219dd400f2bf60e5a23d13be72b486d4038894/borrowers?limit=20",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "borrowers": [
+    "0x5b38da6a701c568545dcfcb03fcb875f56beddc4"
+  ],
+  "total": 1,
+  "offset": 0,
+  "limit": 20
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/asset/0x29219dd400f2bf60e5a23d13be72b486d4038894/borrowers?limit=20",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Borrowers for 0x29219dd4...
+
+**borrowers:**
+\`\`\`json
+[
+  "0x5b38da6a701c568545dcfcb03fcb875f56beddc4"
+]
+\`\`\`
+
+**total:** 1
+
+**offset:** 0
+
+**limit:** 20",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_asset_suppliers {"reserveAddress":"0x29219dd400f2bf60e5a23d13be72b486d4038894","offset":20} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/asset/0x29219dd400f2bf60e5a23d13be72b486d4038894/suppliers?offset=20&limit=20",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "suppliers": [
+    "0x5b38da6a701c568545dcfcb03fcb875f56beddc4"
+  ],
+  "total": 21,
+  "offset": 20,
+  "limit": 20
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/asset/0x29219dd400f2bf60e5a23d13be72b486d4038894/suppliers?offset=20&limit=20",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Suppliers for 0x29219dd4...
+
+**suppliers:**
+\`\`\`json
+[
+  "0x5b38da6a701c568545dcfcb03fcb875f56beddc4"
+]
+\`\`\`
+
+**total:** 21
+
+**offset:** 20
+
+**limit:** 20",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_circulating_supply {} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/sodax/circulating_supply",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "750000000",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/sodax/circulating_supply",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODA Circulating Supply
+
+750000000",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_hub_assets {"chainId":"Arbitrum"} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "0xaf88d065e77c8cc2239327c5edb3a432268e5831": {
+    "asset": "0xdb7bda65c3a1c51d64dc4444e418684677334109",
+    "decimal": 6,
+    "vault": "0xe801ca34e19abcbfea12025378d19c4fbe250131"
+  }
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/hub/0xa4b1.arbitrum/assets",
+      "GET https://api.sodax.com/v1/be/config/spoke/chains",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Hub Assets from 0xa4b1.arbitrum
+
+**0xaf88d065e77c8cc2239327c5edb3a432268e5831:**
+\`\`\`json
+{
+  "asset": "0xdb7bda65c3a1c51d64dc4444e418684677334109",
+  "decimal": 6,
+  "vault": "0xe801ca34e19abcbfea12025378d19c4fbe250131"
+}
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_hub_assets {} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "0xa4b1.arbitrum": {
+    "0xaf88d065e77c8cc2239327c5edb3a432268e5831": {
+      "asset": "0xdb7bda65c3a1c51d64dc4444e418684677334109",
+      "decimal": 6,
+      "vault": "0xe801ca34e19abcbfea12025378d19c4fbe250131"
+    }
+  }
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/hub/assets",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## All Hub Assets
+
+**0xa4b1.arbitrum:**
+\`\`\`json
+{
+  "0xaf88d065e77c8cc2239327c5edb3a432268e5831": {
+    "asset": "0xdb7bda65c3a1c51d64dc4444e418684677334109",
+    "decimal": 6,
+    "vault": "0xe801ca34e19abcbfea12025378d19c4fbe250131"
+  }
+}
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_intent {"intentHash":"0x0000000000000000000000000000000000000000000000000000000000000000"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/intent/0x0000000000000000000000000000000000000000000000000000000000000000",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "null",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/intent/0x0000000000000000000000000000000000000000000000000000000000000000",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "Intent not found: 0x0000000000000000000000000000000000000000000000000000000000000000",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_intent {"intentHash":"0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/intent/0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+  "txHash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+  "chainId": 146,
+  "blockNumber": 51234567,
+  "open": false
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/intent/0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Intent Details
+
+**intentHash:** 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90
+
+**txHash:** 0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd
+
+**chainId:** 146
+
+**blockNumber:** 51234567
+
+**open:** false",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_money_market_asset {"reserveAddress":"0x0000000000000000000000000000000000000000000000000000000000000000"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/asset/0x0000000000000000000000000000000000000000000000000000000000000000",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "null",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/asset/0x0000000000000000000000000000000000000000000000000000000000000000",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "Money market asset not found: 0x0000000000000000000000000000000000000000000000000000000000000000",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_money_market_asset {"reserveAddress":"0x29219dd400f2bf60e5a23d13be72b486d4038894"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/asset/0x29219dd400f2bf60e5a23d13be72b486d4038894",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "reserveAddress": "0x29219dd400f2bf60e5a23d13be72b486d4038894",
+  "symbol": "USDC",
+  "decimals": 6,
+  "supplyApy": "0.042",
+  "borrowApy": "0.061"
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/asset/0x29219dd400f2bf60e5a23d13be72b486d4038894",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Money Market Asset
+
+**reserveAddress:** 0x29219dd400f2bf60e5a23d13be72b486d4038894
+
+**symbol:** USDC
+
+**decimals:** 6
+
+**supplyApy:** 0.042
+
+**borrowApy:** 0.061",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_money_market_assets {} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  {
+    "reserveAddress": "0x29219dd400f2bf60e5a23d13be72b486d4038894",
+    "symbol": "USDC",
+    "decimals": 6,
+    "supplyApy": "0.042",
+    "borrowApy": "0.061"
+  }
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/asset/all",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Money Market Assets
+
+1 assets available
+
+| reserveAddress | symbol | decimals | supplyApy | borrowApy |
+| --- | --- | --- | --- | --- |
+| 0x29219dd400f2bf60e5a23d13be72b486d4038894 | USDC | 6 | 0.042 | 0.061 |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_money_market_reserve_assets {} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  "0x29219dd400f2bf60e5a23d13be72b486d4038894"
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/money-market/reserve-assets",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Money Market Reserve Assets
+
+- 0x29219dd400f2bf60e5a23d13be72b486d4038894",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_money_market_tokens {"chainId":"Arbitrum"} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  {
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "address": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+    "decimals": 6
+  }
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/money-market/0xa4b1.arbitrum/tokens",
+      "GET https://api.sodax.com/v1/be/config/spoke/chains",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Money Market Tokens on 0xa4b1.arbitrum
+
+| symbol | name | address | decimals |
+| --- | --- | --- | --- |
+| USDC | USD Coin | 0xaf88d065e77c8cc2239327c5edb3a432268e5831 | 6 |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_money_market_tokens {} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "0xa4b1.arbitrum": [
+    {
+      "symbol": "USDC",
+      "name": "USD Coin",
+      "address": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+      "decimals": 6
+    }
+  ]
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/money-market/tokens",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Money Market Tokens
+
+**0xa4b1.arbitrum:**
+\`\`\`json
+[
+  {
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "address": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+    "decimals": 6
+  }
+]
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_orderbook {"limit":10,"offset":0,"srcChain":146,"dstChain":23,"inputToken":"0xeb0393893b5bf98a50073d6740738b08e575058b","outputToken":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24","creator":"0x5b38da6a701c568545dcfcb03fcb875f56beddc4","deadlineBefore":1764597600,"deadlineAfter":1764590400,"excludeZeroDeadline":true} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/orderbook?limit=10&offset=0&srcChain=146&dstChain=23&inputToken=0xeb0393893b5bf98a50073d6740738b08e575058b&outputToken=0xaeafa26e43f46cd83efe89b1e57c858eb5685a24&creator=0x5b38da6a701c568545dcfcb03fcb875f56beddc4&deadlineBefore=1764597600&deadlineAfter=1764590400&excludeZeroDeadline=true",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  {
+    "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+    "txHash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+    "chainId": 146,
+    "blockNumber": 51234567,
+    "open": false,
+    "srcChain": 146,
+    "dstChain": 23,
+    "deadline": 1764594000
+  }
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/orderbook?limit=10&offset=0&srcChain=146&dstChain=23&inputToken=0xeb0393893b5bf98a50073d6740738b08e575058b&outputToken=0xaeafa26e43f46cd83efe89b1e57c858eb5685a24&creator=0x5b38da6a701c568545dcfcb03fcb875f56beddc4&deadlineBefore=1764597600&deadlineAfter=1764590400&excludeZeroDeadline=true",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Orderbook
+
+1 orders found
+
+| intentHash | txHash | chainId | blockNumber | open | srcChain |
+| --- | --- | --- | --- | --- | --- |
+| 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90 | 0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd | 146 | 51234567 | false | 146 |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_orderbook {"srcChain":146,"excludeZeroDeadline":false,"limit":10} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/orderbook?limit=10&srcChain=146",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  {
+    "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+    "txHash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+    "chainId": 146,
+    "blockNumber": 51234567,
+    "open": false,
+    "srcChain": 146,
+    "dstChain": 23,
+    "deadline": 1764594000
+  }
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/orderbook?limit=10&srcChain=146",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Orderbook
+
+1 orders found
+
+| intentHash | txHash | chainId | blockNumber | open | srcChain |
+| --- | --- | --- | --- | --- | --- |
+| 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90 | 0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd | 146 | 51234567 | false | 146 |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_partner_summary {"receiver":"0x0000000000000000000000000000000000000000000000000000000000000000"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/partners/0x0000000000000000000000000000000000000000000000000000000000000000/summary",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "null",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/partners/0x0000000000000000000000000000000000000000000000000000000000000000/summary",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "Partner not found: 0x0000000000000000000000000000000000000000000000000000000000000000",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_partner_summary {"receiver":"0x5b38da6a701c568545dcfcb03fcb875f56beddc4","chainId":"146"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/partners/0x5b38da6a701c568545dcfcb03fcb875f56beddc4/summary?chainId=146",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "receiver": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+  "chainId": "146",
+  "feeByInputToken": {
+    "0xeb0393893b5bf98a50073d6740738b08e575058b": "12"
+  },
+  "volumeByOutputToken": {
+    "0xaeafa26e43f46cd83efe89b1e57c858eb5685a24": "99800"
+  }
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/partners/0x5b38da6a701c568545dcfcb03fcb875f56beddc4/summary?chainId=146",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Partner Summary
+
+**receiver:** 0x5b38da6a701c568545dcfcb03fcb875f56beddc4
+
+**chainId:** 146
+
+**feeByInputToken:**
+\`\`\`json
+{
+  "0xeb0393893b5bf98a50073d6740738b08e575058b": "12"
+}
+\`\`\`
+
+**volumeByOutputToken:**
+\`\`\`json
+{
+  "0xaeafa26e43f46cd83efe89b1e57c858eb5685a24": "99800"
+}
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_partners {"chainId":146} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  {
+    "name": "Example Wallet",
+    "type": "wallet",
+    "chainIds": [
+      146
+    ]
+  }
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/partners?chainId=146",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODAX Partners
+
+1 integration partners
+
+| name | type | chainIds |
+| --- | --- | --- |
+| Example Wallet | wallet | [146] |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_relay_chain_id_map {} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "sonic": "146",
+  "0xa4b1.arbitrum": "23"
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/relay/chain-id-map",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Relay Chain ID Map
+
+**sonic:** 146
+
+**0xa4b1.arbitrum:** 23",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_solver_intent {"intentHash":"0x0000000000000000000000000000000000000000000000000000000000000000"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/intents/0x0000000000000000000000000000000000000000000000000000000000000000",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "null",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/intents/0x0000000000000000000000000000000000000000000000000000000000000000",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "Solver intent not found: 0x0000000000000000000000000000000000000000000000000000000000000000",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_solver_intent {"intentHash":"0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90","includeAll":true} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/intents/0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90?includeAll=true",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+  "status": "filled",
+  "fills": [
+    {
+      "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+      "solver": "0x0000000000000000000000000000000000000000",
+      "inputToken": "0xeb0393893b5bf98a50073d6740738b08e575058b",
+      "outputToken": "0xaeafa26e43f46cd83efe89b1e57c858eb5685a24",
+      "amount": "99800",
+      "chainId": 146,
+      "blockNumber": 51234568,
+      "txHash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+      "logIndex": 3,
+      "timestamp": "2026-11-30T12:00:00Z"
+    }
+  ]
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/intents/0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90?includeAll=true",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Solver Intent Details
+
+**intentHash:** 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90
+
+**status:** filled
+
+**fills:**
+\`\`\`json
+[
+  {
+    "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+    "solver": "0x0000000000000000000000000000000000000000",
+    "inputToken": "0xeb0393893b5bf98a50073d6740738b08e575058b",
+    "outputToken": "0xaeafa26e43f46cd83efe89b1e57c858eb5685a24",
+    "amount": "99800",
+    "chainId": 146,
+    "blockNumber": 51234568,
+    "txHash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+    "logIndex": 3,
+    "timestamp": "2026-11-30T12:00:00Z"
+  }
+]
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_solver_oracle {"chainId":"146","symbol":"bnusd"} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  {
+    "address": "0xaeafa26e43f46cd83efe89b1e57c858eb5685a24",
+    "chainId": "146",
+    "symbol": "bnUSD",
+    "priceUsd": 1,
+    "decimals": 18,
+    "updatedAt": 1764590400
+  }
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/intent/oracle",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Solver Oracle Prices
+
+1 of 3 prices on chain 146 for bnusd
+
+| address | chainId | symbol | priceUsd | decimals | updatedAt |
+| --- | --- | --- | --- | --- | --- |
+| 0xaeafa26e43f46cd83efe89b1e57c858eb5685a24 | 146 | bnUSD | 1 | 18 | 1764590400 |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_solver_oracle {} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  {
+    "address": "0xeb0393893b5bf98a50073d6740738b08e575058b",
+    "chainId": "146",
+    "symbol": "BTC",
+    "priceUsd": 91000,
+    "decimals": 8,
+    "updatedAt": 1764590400
+  },
+  {
+    "address": "0xaeafa26e43f46cd83efe89b1e57c858eb5685a24",
+    "chainId": "146",
+    "symbol": "bnUSD",
+    "priceUsd": 1,
+    "decimals": 18,
+    "updatedAt": 1764590400
+  },
+  {
+    "address": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+    "chainId": "23",
+    "symbol": "USDC",
+    "priceUsd": 1,
+    "decimals": 6,
+    "updatedAt": 1764590400
+  }
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/intent/oracle",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Solver Oracle Prices
+
+3 of 3 prices
+
+| address | chainId | symbol | priceUsd | decimals | updatedAt |
+| --- | --- | --- | --- | --- | --- |
+| 0xeb0393893b5bf98a50073d6740738b08e575058b | 146 | BTC | 91000 | 8 | 1764590400 |
+| 0xaeafa26e43f46cd83efe89b1e57c858eb5685a24 | 146 | bnUSD | 1 | 18 | 1764590400 |
+| 0xaf88d065e77c8cc2239327c5edb3a432268e5831 | 23 | USDC | 1 | 6 | 1764590400 |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_solver_quote {"tokenSrc":"0xeb0393893b5bf98a50073d6740738b08e575058b","tokenDst":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24","amount":"99800"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "POST https://api.sodax.com/v1/intent/quote {"token_src":"0xeb0393893b5bf98a50073d6740738b08e575058b","token_dst":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24","amount":"99800","quote_type":"exact_input"}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "quoted_amount": "31415926"
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "POST https://api.sodax.com/v1/intent/quote {"token_src":"0xeb0393893b5bf98a50073d6740738b08e575058b","token_dst":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24","amount":"99800","quote_type":"exact_input"}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Solver Quote
+
+**exact_input** 99800 0xeb039389... → 0xaeafa26e...
+
+**quoted_amount:** 31415926",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_solver_quote {"tokenSrc":"0xeb0393893b5bf98a50073d6740738b08e575058b","tokenDst":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24","amount":"99800"} with a token the quote service doesn't take 1`] = `
+{
+  "json": {
+    "requests": [
+      "POST https://api.sodax.com/v1/intent/quote {"token_src":"0xeb0393893b5bf98a50073d6740738b08e575058b","token_dst":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24","amount":"99800","quote_type":"exact_input"}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "Error: Failed to fetch solver quote: HTTP 400 Bad Request for https://api.sodax.com/v1/intent/quote - One of the following tokens is not compatible with the quote service: 0xaf88d065e77c8cc2239327c5edb3a432268e5831, 0xaeafa26e43f46cd83efe89b1e57c858eb5685a24
+
+Hint: one of the addresses isn't a recognized hub asset — spoke-chain and other non-146 addresses are rejected here. Use a hub-chain (Sonic, chainId 146) asset address from sodax_get_solver_oracle; for a reliable next pick prefer a canonical bridged *_ASSET hub token (e.g. BTC_BTC_ASSET, ETH_ASSET) or a major stablecoin like SONIC_USDC_ASSET — chainId 146 alone doesn't guarantee a route.",
+          "type": "text",
+        },
+      ],
+      "isError": true,
+    },
+  },
+  "markdown": {
+    "requests": [
+      "POST https://api.sodax.com/v1/intent/quote {"token_src":"0xeb0393893b5bf98a50073d6740738b08e575058b","token_dst":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24","amount":"99800","quote_type":"exact_input"}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "Error: Failed to fetch solver quote: HTTP 400 Bad Request for https://api.sodax.com/v1/intent/quote - One of the following tokens is not compatible with the quote service: 0xaf88d065e77c8cc2239327c5edb3a432268e5831, 0xaeafa26e43f46cd83efe89b1e57c858eb5685a24
+
+Hint: one of the addresses isn't a recognized hub asset — spoke-chain and other non-146 addresses are rejected here. Use a hub-chain (Sonic, chainId 146) asset address from sodax_get_solver_oracle; for a reliable next pick prefer a canonical bridged *_ASSET hub token (e.g. BTC_BTC_ASSET, ETH_ASSET) or a major stablecoin like SONIC_USDC_ASSET — chainId 146 alone doesn't guarantee a route.",
+          "type": "text",
+        },
+      ],
+      "isError": true,
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_solver_quote {"tokenSrc":"0xeb0393893b5bf98a50073d6740738b08e575058b","tokenDst":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24","amount":"99800"} with no route 1`] = `
+{
+  "json": {
+    "requests": [
+      "POST https://api.sodax.com/v1/intent/quote {"token_src":"0xeb0393893b5bf98a50073d6740738b08e575058b","token_dst":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24","amount":"99800","quote_type":"exact_input"}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "Error: Failed to fetch solver quote: HTTP 400 Bad Request for https://api.sodax.com/v1/intent/quote - No path was found between 0xeb0393893b5bf98a50073d6740738b08e575058b and 0xaeafa26e43f46cd83efe89b1e57c858eb5685a24
+
+Hint: both tokens are valid hub assets, but the solver couldn't route this pair for this amount. Routing is pair/amount/liquidity-dependent — retry with a smaller amount, or pick a more liquid counterparty (a canonical bridged *_ASSET hub token, or a major stablecoin like SONIC_USDC_ASSET). Many wrapped/derivative entries (e.g. WBTC, waLocBTC, SONIC_SODA_ASSET) are oracle-priced but frequently have no route.",
+          "type": "text",
+        },
+      ],
+      "isError": true,
+    },
+  },
+  "markdown": {
+    "requests": [
+      "POST https://api.sodax.com/v1/intent/quote {"token_src":"0xeb0393893b5bf98a50073d6740738b08e575058b","token_dst":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24","amount":"99800","quote_type":"exact_input"}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "Error: Failed to fetch solver quote: HTTP 400 Bad Request for https://api.sodax.com/v1/intent/quote - No path was found between 0xeb0393893b5bf98a50073d6740738b08e575058b and 0xaeafa26e43f46cd83efe89b1e57c858eb5685a24
+
+Hint: both tokens are valid hub assets, but the solver couldn't route this pair for this amount. Routing is pair/amount/liquidity-dependent — retry with a smaller amount, or pick a more liquid counterparty (a canonical bridged *_ASSET hub token, or a major stablecoin like SONIC_USDC_ASSET). Many wrapped/derivative entries (e.g. WBTC, waLocBTC, SONIC_SODA_ASSET) are oracle-priced but frequently have no route.",
+          "type": "text",
+        },
+      ],
+      "isError": true,
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_supported_chains {} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  {
+    "key": "sonic",
+    "name": "Sonic"
+  },
+  {
+    "key": "0xa4b1.arbitrum",
+    "name": "Arbitrum"
+  },
+  {
+    "key": "sui",
+    "name": "Sui"
+  }
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/spoke/chains",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Supported Chains (3)
+
+- **Sonic** — \`sonic\`
+- **Arbitrum** — \`0xa4b1.arbitrum\`
+- **Sui** — \`sui\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_swap_tokens {"chainId":"Arbitrum"} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  {
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "address": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+    "decimals": 6
+  }
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/spoke/chains",
+      "GET https://api.sodax.com/v1/be/config/swap/0xa4b1.arbitrum/tokens",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Swap Tokens on 0xa4b1.arbitrum
+
+1 tokens available
+
+| symbol | name | address | decimals |
+| --- | --- | --- | --- |
+| USDC | USD Coin | 0xaf88d065e77c8cc2239327c5edb3a432268e5831 | 6 |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_swap_tokens {} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  {
+    "symbol": "S",
+    "name": "Sonic",
+    "address": "0x0000000000000000000000000000000000000000",
+    "decimals": 18,
+    "chainId": "sonic"
+  },
+  {
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "address": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+    "decimals": 6,
+    "chainId": "0xa4b1.arbitrum"
+  }
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/swap/tokens",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## All Swap Tokens
+
+2 tokens available across all chains
+
+| symbol | name | address | decimals | chainId |
+| --- | --- | --- | --- | --- |
+| S | Sonic | 0x0000000000000000000000000000000000000000 | 18 | sonic |
+| USDC | USD Coin | 0xaf88d065e77c8cc2239327c5edb3a432268e5831 | 6 | 0xa4b1.arbitrum |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_token_supply {} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "totalSupply": "1500000000",
+  "circulatingSupply": "750000000",
+  "burned": "1000000"
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/sodax/supply",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODA Token Supply
+
+**totalSupply:** 1500000000
+
+**circulatingSupply:** 750000000
+
+**burned:** 1000000",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_total_supply {} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/sodax/total_supply",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "1500000000",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/sodax/total_supply",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODA Total Supply
+
+1500000000",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_transaction {"txHash":"0x0000000000000000000000000000000000000000000000000000000000000000"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/intent/tx/0x0000000000000000000000000000000000000000000000000000000000000000",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "null",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/intent/tx/0x0000000000000000000000000000000000000000000000000000000000000000",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "Transaction not found: 0x0000000000000000000000000000000000000000000000000000000000000000",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_transaction {"txHash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/intent/tx/0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+  "txHash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+  "chainId": 146,
+  "blockNumber": 51234567,
+  "open": false
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/intent/tx/0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Transaction Details
+
+**intentHash:** 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90
+
+**txHash:** 0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd
+
+**chainId:** 146
+
+**blockNumber:** 51234567
+
+**open:** false",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_transaction {"txHash":"not/a/hash"} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "Error: Invalid txHash: use only letters, digits, ".", "_" or "-" (max 128 characters)",
+          "type": "text",
+        },
+      ],
+      "isError": true,
+    },
+  },
+  "markdown": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "Error: Invalid txHash: use only letters, digits, ".", "_" or "-" (max 128 characters)",
+          "type": "text",
+        },
+      ],
+      "isError": true,
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_user_position {"userAddress":"0x0000000000000000000000000000000000000000000000000000000000000000"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/position/0x0000000000000000000000000000000000000000000000000000000000000000",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "null",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/position/0x0000000000000000000000000000000000000000000000000000000000000000",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "No money market position found for 0x0000000000000000000000000000000000000000000000000000000000000000",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_user_position {"userAddress":"0x5b38da6a701c568545dcfcb03fcb875f56beddc4"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/position/0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "userAddress": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+  "positions": [
+    {
+      "reserveAddress": "0x29219dd400f2bf60e5a23d13be72b486d4038894",
+      "symbol": "USDC",
+      "supplied": "1000000",
+      "borrowed": "0"
+    }
+  ]
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/moneymarket/position/0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Money Market Position
+
+**Address:** 0x5b38da6a701c568545dcfcb03fcb875f56beddc4
+
+**userAddress:** 0x5b38da6a701c568545dcfcb03fcb875f56beddc4
+
+**positions:**
+\`\`\`json
+[
+  {
+    "reserveAddress": "0x29219dd400f2bf60e5a23d13be72b486d4038894",
+    "symbol": "USDC",
+    "supplied": "1000000",
+    "borrowed": "0"
+  }
+]
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_user_transactions {"userAddress":"0x5b38da6a701c568545dcfcb03fcb875f56beddc4","limit":5,"offset":20,"fromBlock":51234560,"toBlock":51234570} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/intent/user/0x5b38da6a701c568545dcfcb03fcb875f56beddc4?limit=5&offset=20&fromBlock=51234560&toBlock=51234570",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  {
+    "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+    "txHash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+    "chainId": 146,
+    "blockNumber": 51234567,
+    "open": false
+  }
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/intent/user/0x5b38da6a701c568545dcfcb03fcb875f56beddc4?limit=5&offset=20&fromBlock=51234560&toBlock=51234570",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Transactions for 0x5b38da6a...56beddc4
+
+1 transactions found
+
+| intentHash | txHash | chainId | blockNumber | open |
+| --- | --- | --- | --- | --- |
+| 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90 | 0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd | 146 | 51234567 | false |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_user_transactions {"userAddress":"0x5b38da6a701c568545dcfcb03fcb875f56beddc4"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/intent/user/0x5b38da6a701c568545dcfcb03fcb875f56beddc4?limit=20&offset=0",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  {
+    "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+    "txHash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+    "chainId": 146,
+    "blockNumber": 51234567,
+    "open": false
+  }
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/intent/user/0x5b38da6a701c568545dcfcb03fcb875f56beddc4?limit=20&offset=0",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Transactions for 0x5b38da6a...56beddc4
+
+1 transactions found
+
+| intentHash | txHash | chainId | blockNumber | open |
+| --- | --- | --- | --- | --- |
+| 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90 | 0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd | 146 | 51234567 | false |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_volume {"inputToken":"0xeb0393893b5bf98a50073d6740738b08e575058b","outputToken":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24","chainId":0,"solver":"","fromBlock":0,"toBlock":0,"since":"","until":"","fromTs":0,"toTs":0,"cursor":""} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "items": [
+    {
+      "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+      "solver": "0x0000000000000000000000000000000000000000",
+      "inputToken": "0xeb0393893b5bf98a50073d6740738b08e575058b",
+      "outputToken": "0xaeafa26e43f46cd83efe89b1e57c858eb5685a24",
+      "amount": "99800",
+      "chainId": 146,
+      "blockNumber": 51234568,
+      "txHash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+      "logIndex": 3,
+      "timestamp": "2026-11-30T12:00:00Z"
+    }
+  ],
+  "hasMore": true,
+  "nextCursor": "eyJibG9jayI6NTEyMzQ1Njh9"
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/volume?inputToken=0xeb0393893b5bf98a50073d6740738b08e575058b&outputToken=0xaeafa26e43f46cd83efe89b1e57c858eb5685a24&includeData=false&chainId=0&fromBlock=0&toBlock=0&fromTs=0&toTs=0&sort=desc&limit=50",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODAX Filled Intents
+
+| intentHash | solver | inputToken | outputToken | amount | chainId |
+| --- | --- | --- | --- | --- | --- |
+| 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90 | 0x0000000000000000000000000000000000000000 | 0xeb0393893b5bf98a50073d6740738b08e575058b | 0xaeafa26e43f46cd83efe89b1e57c858eb5685a24 | 99800 | 146 |
+
+
+*Has more results. Use cursor: \`eyJibG9jayI6NTEyMzQ1Njh9\`*",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_volume {"inputToken":"0xeb0393893b5bf98a50073d6740738b08e575058b","outputToken":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24","chainId":146,"solver":"0x0000000000000000000000000000000000000000","fromBlock":51234560,"toBlock":51234570,"since":"2025-11-30T00:00:00Z","until":"2025-12-01T00:00:00Z","fromTs":1764460800,"toTs":1764547200,"sort":"asc","limit":10,"includeData":true,"cursor":"eyJibG9jayI6NTEyMzQ1Njh9"} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "items": [
+    {
+      "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+      "solver": "0x0000000000000000000000000000000000000000",
+      "inputToken": "0xeb0393893b5bf98a50073d6740738b08e575058b",
+      "outputToken": "0xaeafa26e43f46cd83efe89b1e57c858eb5685a24",
+      "amount": "99800",
+      "chainId": 146,
+      "blockNumber": 51234568,
+      "txHash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+      "logIndex": 3,
+      "timestamp": "2026-11-30T12:00:00Z"
+    }
+  ],
+  "hasMore": true,
+  "nextCursor": "eyJibG9jayI6NTEyMzQ1Njh9"
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/volume?inputToken=0xeb0393893b5bf98a50073d6740738b08e575058b&outputToken=0xaeafa26e43f46cd83efe89b1e57c858eb5685a24&includeData=true&chainId=146&solver=0x0000000000000000000000000000000000000000&fromBlock=51234560&toBlock=51234570&since=2025-11-30T00%3A00%3A00Z&until=2025-12-01T00%3A00%3A00Z&fromTs=1764460800&toTs=1764547200&sort=asc&limit=10&cursor=eyJibG9jayI6NTEyMzQ1Njh9",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODAX Filled Intents
+
+| intentHash | solver | inputToken | outputToken | amount | chainId |
+| --- | --- | --- | --- | --- | --- |
+| 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90 | 0x0000000000000000000000000000000000000000 | 0xeb0393893b5bf98a50073d6740738b08e575058b | 0xaeafa26e43f46cd83efe89b1e57c858eb5685a24 | 99800 | 146 |
+
+
+*Has more results. Use cursor: \`eyJibG9jayI6NTEyMzQ1Njh9\`*",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_volume {"inputToken":"0xeb0393893b5bf98a50073d6740738b08e575058b","outputToken":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24"} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "items": [
+    {
+      "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+      "solver": "0x0000000000000000000000000000000000000000",
+      "inputToken": "0xeb0393893b5bf98a50073d6740738b08e575058b",
+      "outputToken": "0xaeafa26e43f46cd83efe89b1e57c858eb5685a24",
+      "amount": "99800",
+      "chainId": 146,
+      "blockNumber": 51234568,
+      "txHash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+      "logIndex": 3,
+      "timestamp": "2026-11-30T12:00:00Z"
+    }
+  ],
+  "hasMore": true,
+  "nextCursor": "eyJibG9jayI6NTEyMzQ1Njh9"
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/volume?inputToken=0xeb0393893b5bf98a50073d6740738b08e575058b&outputToken=0xaeafa26e43f46cd83efe89b1e57c858eb5685a24&includeData=false&sort=desc&limit=50",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODAX Filled Intents
+
+| intentHash | solver | inputToken | outputToken | amount | chainId |
+| --- | --- | --- | --- | --- | --- |
+| 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90 | 0x0000000000000000000000000000000000000000 | 0xeb0393893b5bf98a50073d6740738b08e575058b | 0xaeafa26e43f46cd83efe89b1e57c858eb5685a24 | 99800 | 146 |
+
+
+*Has more results. Use cursor: \`eyJibG9jayI6NTEyMzQ1Njh9\`*",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_volume {"inputToken":"0xeb0393893b5bf98a50073d6740738b08e575058b","outputToken":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24"} on its last page 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "items": [
+    {
+      "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+      "solver": "0x0000000000000000000000000000000000000000",
+      "inputToken": "0xeb0393893b5bf98a50073d6740738b08e575058b",
+      "outputToken": "0xaeafa26e43f46cd83efe89b1e57c858eb5685a24",
+      "amount": "99800",
+      "chainId": 146,
+      "blockNumber": 51234568,
+      "txHash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+      "logIndex": 3,
+      "timestamp": "2026-11-30T12:00:00Z"
+    }
+  ],
+  "hasMore": false
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/volume?inputToken=0xeb0393893b5bf98a50073d6740738b08e575058b&outputToken=0xaeafa26e43f46cd83efe89b1e57c858eb5685a24&includeData=false&sort=desc&limit=50",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODAX Filled Intents
+
+| intentHash | solver | inputToken | outputToken | amount | chainId |
+| --- | --- | --- | --- | --- | --- |
+| 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90 | 0x0000000000000000000000000000000000000000 | 0xeb0393893b5bf98a50073d6740738b08e575058b | 0xaeafa26e43f46cd83efe89b1e57c858eb5685a24 | 99800 | 146 |
+
+
+*No more results.*",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_volume {"inputToken":"0xeb0393893b5bf98a50073d6740738b08e575058b","outputToken":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24"} with more but no cursor 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "items": [
+    {
+      "intentHash": "0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90",
+      "solver": "0x0000000000000000000000000000000000000000",
+      "inputToken": "0xeb0393893b5bf98a50073d6740738b08e575058b",
+      "outputToken": "0xaeafa26e43f46cd83efe89b1e57c858eb5685a24",
+      "amount": "99800",
+      "chainId": 146,
+      "blockNumber": 51234568,
+      "txHash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+      "logIndex": 3,
+      "timestamp": "2026-11-30T12:00:00Z"
+    }
+  ],
+  "hasMore": true
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/volume?inputToken=0xeb0393893b5bf98a50073d6740738b08e575058b&outputToken=0xaeafa26e43f46cd83efe89b1e57c858eb5685a24&includeData=false&sort=desc&limit=50",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODAX Filled Intents
+
+| intentHash | solver | inputToken | outputToken | amount | chainId |
+| --- | --- | --- | --- | --- | --- |
+| 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90 | 0x0000000000000000000000000000000000000000 | 0xeb0393893b5bf98a50073d6740738b08e575058b | 0xaeafa26e43f46cd83efe89b1e57c858eb5685a24 | 99800 | 146 |
+
+
+*Has more results, but the API gave no cursor to fetch them.*",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_get_volume_stats {} 1`] = `
+{
+  "json": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "filledCount": 4096
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/volume/stats",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODAX Solver Volume Stats
+
+**filledCount:** 4096",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_refresh_cache {} 1`] = `
+{
+  "json": undefined,
+  "markdown": {
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "Cache cleared. 0 cached entries removed (0 api, 0 solver).",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_relay_get_packet {"chainId":"146","txHash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd","connSn":"7"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "POST https://api.sodax.com/v1/relay/ {"action":"get_packet","params":{"chain_id":"146","tx_hash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd","conn_sn":"7"}}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "success": true,
+  "data": {
+    "src_chain_id": 146,
+    "src_tx_hash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+    "src_address": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+    "status": "executed",
+    "dst_chain_id": 23,
+    "conn_sn": 7,
+    "dst_address": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+    "dst_tx_hash": "0x9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc",
+    "signatures": [
+      "0x01"
+    ],
+    "payload": "0x"
+  }
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "POST https://api.sodax.com/v1/relay/ {"action":"get_packet","params":{"chain_id":"146","tx_hash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd","conn_sn":"7"}}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Relay Packet (conn_sn=7)
+
+**success:** true
+
+**data:**
+\`\`\`json
+{
+  "src_chain_id": 146,
+  "src_tx_hash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+  "src_address": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+  "status": "executed",
+  "dst_chain_id": 23,
+  "conn_sn": 7,
+  "dst_address": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+  "dst_tx_hash": "0x9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc",
+  "signatures": [
+    "0x01"
+  ],
+  "payload": "0x"
+}
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_relay_get_transaction_packets {"chainId":"146","txHash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "POST https://api.sodax.com/v1/relay/ {"action":"get_transaction_packets","params":{"chain_id":"146","tx_hash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd"}}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "[
+  {
+    "src_chain_id": 146,
+    "src_tx_hash": "0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd",
+    "src_address": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+    "status": "executed",
+    "dst_chain_id": 23,
+    "conn_sn": 7,
+    "dst_address": "0x5b38da6a701c568545dcfcb03fcb875f56beddc4",
+    "dst_tx_hash": "0x9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc9abc",
+    "signatures": [
+      "0x01"
+    ],
+    "payload": "0x"
+  }
+]",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "POST https://api.sodax.com/v1/relay/ {"action":"get_transaction_packets","params":{"chain_id":"146","tx_hash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd"}}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Relay Packets for 0x1234abcd...
+
+1 packet(s) found
+
+| src_chain_id | src_tx_hash | src_address | status | dst_chain_id | conn_sn |
+| --- | --- | --- | --- | --- | --- |
+| 146 | 0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd | 0x5b38da6a701c568545dcfcb03fcb875f56beddc4 | executed | 23 | 7 |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_relay_get_transaction_packets {"chainId":"146","txHash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd"} for a transaction the relay doesn't know 1`] = `
+{
+  "json": {
+    "requests": [
+      "POST https://api.sodax.com/v1/relay/ {"action":"get_transaction_packets","params":{"chain_id":"146","tx_hash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd"}}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "success": false,
+  "message": "Transaction not found"
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "POST https://api.sodax.com/v1/relay/ {"action":"get_transaction_packets","params":{"chain_id":"146","tx_hash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd"}}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Relay Packets for 0x1234abcd...
+
+**success:** false
+
+**message:** Transaction not found",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_relay_submit_tx {"chainId":"1","txHash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd","data":{"address":"SoDAX11111111111111111111111111111111111111","payload":"0x01"}} 1`] = `
+{
+  "json": {
+    "requests": [
+      "POST https://api.sodax.com/v1/relay/ {"action":"submit","params":{"chain_id":"1","tx_hash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd","data":{"address":"SoDAX11111111111111111111111111111111111111","payload":"0x01"}}}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "success": true,
+  "message": "Transaction submitted"
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "POST https://api.sodax.com/v1/relay/ {"action":"submit","params":{"chain_id":"1","tx_hash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd","data":{"address":"SoDAX11111111111111111111111111111111111111","payload":"0x01"}}}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Relay Submit
+
+**success:** true
+
+**message:** Transaction submitted",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > answer sodax_relay_submit_tx {"chainId":"146","txHash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd"} 1`] = `
+{
+  "json": {
+    "requests": [
+      "POST https://api.sodax.com/v1/relay/ {"action":"submit","params":{"chain_id":"146","tx_hash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd"}}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{
+  "success": true,
+  "message": "Transaction submitted"
+}",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "markdown": {
+    "requests": [
+      "POST https://api.sodax.com/v1/relay/ {"action":"submit","params":{"chain_id":"146","tx_hash":"0x1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd"}}",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Relay Submit
+
+**success:** true
+
+**message:** Transaction submitted",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
+
+exports[`the builder tools > count what sodax_refresh_cache clears 1`] = `
+{
+  "content": [
+    {
+      "text": "Cache cleared. 3 cached entries removed (2 api, 1 solver).",
+      "type": "text",
+    },
+  ],
+}
+`;
+
+exports[`the builder tools > fail docs_health with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "⚠️ SDK Docs temporarily unavailable.
+
+**What you can do:**
+1. Try \`docs_refresh\` to reconnect
+2. Visit https://docs.sodax.com directly
+3. Use SODAX API tools (sodax_*) which work independently",
+      "type": "text",
+    },
+  ],
+}
+`;
+
+exports[`the builder tools > fail docs_list_tools with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "# SDK Documentation Tools
+
+2 tools from docs.sodax.com:
+
+---
+
+### \`docs_search_sodax_docs\`
+Search the SODAX docs.
+
+**Parameters:**
+  - \`query\`: string (required) — What to look for
+
+---
+
+### \`docs_query_docs_filesystem_sodax_docs\`
+Read the SODAX docs as files.
+
+**Parameters:**
+  - \`command\`: string",
+      "type": "text",
+    },
+  ],
+}
+`;
+
+exports[`the builder tools > fail docs_query_docs_filesystem_sodax_docs with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "⚠️ docs_query_docs_filesystem_sodax_docs failed: Error calling SODAX docs tool: HTTP 503 Service Unavailable from SODAX docs MCP
+
+Try docs_refresh to reconnect, or visit https://docs.sodax.com directly.",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail docs_refresh with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "⚠️ Refresh failed; serving 2 cached SDK documentation tools:
+
+- \`docs_search_sodax_docs\`: Search the SODAX docs.
+- \`docs_query_docs_filesystem_sodax_docs\`: Read the SODAX docs as files.",
+      "type": "text",
+    },
+  ],
+}
+`;
+
+exports[`the builder tools > fail docs_search_sodax_docs with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "⚠️ docs_search_sodax_docs failed: Error calling SODAX docs tool: HTTP 503 Service Unavailable from SODAX docs MCP
+
+Try docs_refresh to reconnect, or visit https://docs.sodax.com directly.",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_check_chain_support with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch supported chains from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_all_borrowers with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch money market borrowers from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_all_chains_configs with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch spoke chain configs from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_all_config with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch config from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_amm_pool_candles with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch AMM pool candles from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_amm_positions with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch AMM NFT positions from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_asset_borrowers with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch money market asset borrowers from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_asset_suppliers with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch money market asset suppliers from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_circulating_supply with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch circulating supply from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_hub_assets with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch hub assets from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_intent with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch intent from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_money_market_asset with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch money market asset from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_money_market_assets with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch money market assets from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_money_market_reserve_assets with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch money market reserve assets from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_money_market_tokens with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch money market tokens from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_orderbook with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch orderbook from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_partner_summary with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch partner summary from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_partners with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch partners from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_relay_chain_id_map with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch relay chain ID map from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_solver_intent with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch solver intent from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_solver_oracle with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch solver oracle prices: HTTP 503 Service Unavailable for https://api.sodax.com/v1/intent/oracle - Service temporarily unavailable",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_solver_quote with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch solver quote: HTTP 503 Service Unavailable for https://api.sodax.com/v1/intent/quote - Service temporarily unavailable",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_supported_chains with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch supported chains from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_swap_tokens with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch swap tokens from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_token_supply with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch token supply from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_total_supply with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch total supply from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_transaction with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch transaction from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_user_position with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch user position from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_user_transactions with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch user transactions from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_volume with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch volume data from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_get_volume_stats with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch volume stats from SODAX API",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_refresh_cache with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Cache cleared. 0 cached entries removed (0 api, 0 solver).",
+      "type": "text",
+    },
+  ],
+}
+`;
+
+exports[`the builder tools > fail sodax_relay_get_packet with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch relay packet: HTTP 503 Service Unavailable",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_relay_get_transaction_packets with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to fetch relay transaction packets: HTTP 503 Service Unavailable",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > fail sodax_relay_submit_tx with the upstream down 1`] = `
+{
+  "content": [
+    {
+      "text": "Error: Failed to submit relay tx: HTTP 503 Service Unavailable",
+      "type": "text",
+    },
+  ],
+  "isError": true,
+}
+`;
+
+exports[`the builder tools > keep cached answers apart by their arguments 1`] = `
+[
+  {
+    "call": "sodax_get_swap_tokens {"chainId":"Arbitrum"}",
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/spoke/chains",
+      "GET https://api.sodax.com/v1/be/config/swap/0xa4b1.arbitrum/tokens",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Swap Tokens on 0xa4b1.arbitrum
+
+1 tokens available
+
+| symbol | name | address | decimals |
+| --- | --- | --- | --- |
+| USDC | USD Coin | 0xaf88d065e77c8cc2239327c5edb3a432268e5831 | 6 |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  {
+    "call": "sodax_get_swap_tokens {}",
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/swap/tokens",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## All Swap Tokens
+
+2 tokens available across all chains
+
+| symbol | name | address | decimals | chainId |
+| --- | --- | --- | --- | --- |
+| S | Sonic | 0x0000000000000000000000000000000000000000 | 18 | sonic |
+| USDC | USD Coin | 0xaf88d065e77c8cc2239327c5edb3a432268e5831 | 6 | 0xa4b1.arbitrum |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  {
+    "call": "sodax_get_hub_assets {"chainId":"Arbitrum"}",
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/hub/0xa4b1.arbitrum/assets",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Hub Assets from 0xa4b1.arbitrum
+
+**0xaf88d065e77c8cc2239327c5edb3a432268e5831:**
+\`\`\`json
+{
+  "asset": "0xdb7bda65c3a1c51d64dc4444e418684677334109",
+  "decimal": 6,
+  "vault": "0xe801ca34e19abcbfea12025378d19c4fbe250131"
+}
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  {
+    "call": "sodax_get_hub_assets {}",
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/hub/assets",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## All Hub Assets
+
+**0xa4b1.arbitrum:**
+\`\`\`json
+{
+  "0xaf88d065e77c8cc2239327c5edb3a432268e5831": {
+    "asset": "0xdb7bda65c3a1c51d64dc4444e418684677334109",
+    "decimal": 6,
+    "vault": "0xe801ca34e19abcbfea12025378d19c4fbe250131"
+  }
+}
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  {
+    "call": "sodax_get_money_market_tokens {"chainId":"Arbitrum"}",
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/money-market/0xa4b1.arbitrum/tokens",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Money Market Tokens on 0xa4b1.arbitrum
+
+| symbol | name | address | decimals |
+| --- | --- | --- | --- |
+| USDC | USD Coin | 0xaf88d065e77c8cc2239327c5edb3a432268e5831 | 6 |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  {
+    "call": "sodax_get_money_market_tokens {}",
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/money-market/tokens",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## Money Market Tokens
+
+**0xa4b1.arbitrum:**
+\`\`\`json
+[
+  {
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "address": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+    "decimals": 6
+  }
+]
+\`\`\`",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  {
+    "call": "sodax_get_partners {"chainId":146}",
+    "requests": [
+      "GET https://api.sodax.com/v1/be/partners?chainId=146",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODAX Partners
+
+1 integration partners
+
+| name | type | chainIds |
+| --- | --- | --- |
+| Example Wallet | wallet | [146] |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  {
+    "call": "sodax_get_partners {}",
+    "requests": [
+      "GET https://api.sodax.com/v1/be/partners",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODAX Partners
+
+1 integration partners
+
+| name | type | chainIds |
+| --- | --- | --- |
+| Example Wallet | wallet | [146] |
+",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  {
+    "call": "sodax_get_volume {"inputToken":"0xeb0393893b5bf98a50073d6740738b08e575058b","outputToken":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24","chainId":146}",
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/volume?inputToken=0xeb0393893b5bf98a50073d6740738b08e575058b&outputToken=0xaeafa26e43f46cd83efe89b1e57c858eb5685a24&includeData=false&chainId=146&sort=desc&limit=50",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODAX Filled Intents
+
+| intentHash | solver | inputToken | outputToken | amount | chainId |
+| --- | --- | --- | --- | --- | --- |
+| 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90 | 0x0000000000000000000000000000000000000000 | 0xeb0393893b5bf98a50073d6740738b08e575058b | 0xaeafa26e43f46cd83efe89b1e57c858eb5685a24 | 99800 | 146 |
+
+
+*Has more results. Use cursor: \`eyJibG9jayI6NTEyMzQ1Njh9\`*",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  {
+    "call": "sodax_get_volume {"inputToken":"0xeb0393893b5bf98a50073d6740738b08e575058b","outputToken":"0xaeafa26e43f46cd83efe89b1e57c858eb5685a24"}",
+    "requests": [
+      "GET https://api.sodax.com/v1/be/solver/volume?inputToken=0xeb0393893b5bf98a50073d6740738b08e575058b&outputToken=0xaeafa26e43f46cd83efe89b1e57c858eb5685a24&includeData=false&sort=desc&limit=50",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "## SODAX Filled Intents
+
+| intentHash | solver | inputToken | outputToken | amount | chainId |
+| --- | --- | --- | --- | --- | --- |
+| 0x5678ef905678ef905678ef905678ef905678ef905678ef905678ef905678ef90 | 0x0000000000000000000000000000000000000000 | 0xeb0393893b5bf98a50073d6740738b08e575058b | 0xaeafa26e43f46cd83efe89b1e57c858eb5685a24 | 99800 | 146 |
+
+
+*Has more results. Use cursor: \`eyJibG9jayI6NTEyMzQ1Njh9\`*",
+          "type": "text",
+        },
+      ],
+    },
+  },
+]
+`;
+
+exports[`the builder tools > read the chains again after an empty list 1`] = `
+{
+  "empty": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/spoke/chains",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "❌ No chain matching "Arbitrum" was found in the live SODAX registry. Check the supported list below before concluding it is unsupported — the chain may be listed under a different name or key.
+
+Supported chain keys (0): 
+
+If you expected a match, try the exact chain key or call sodax_get_supported_chains.",
+          "type": "text",
+        },
+      ],
+    },
+  },
+  "listed": {
+    "requests": [
+      "GET https://api.sodax.com/v1/be/config/spoke/all-chains-configs",
+      "GET https://api.sodax.com/v1/be/config/spoke/chains",
+      "GET https://api.sodax.com/v1/swaps/tokens",
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "✅ Yes — SODAX supports **Arbitrum** (chain key: \`0xa4b1.arbitrum\`). Use this key with tools like sodax_get_swap_tokens. SODAX currently supports 3 chains. This server's swap tools (with a SODAX API key) can start a swap from it.",
+          "type": "text",
+        },
+      ],
+    },
+  },
+}
+`;
