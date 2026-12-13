@@ -99,15 +99,16 @@ export function registerDocsTools(server: McpServer): void {
     "docs_refresh",
     "Reconnect to SDK documentation. Use if docs seem stale or unavailable.",
     {},
-    { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    READ_ONLY,
     async () => {
+      // A probe from the last minute, by any docs tool or the watch, is reused: its answer is reported either way.
       const { up, fresh } = await probeDocs();
-      if (fresh && !up) {
+      if (!up) {
         return text(
-          "⚠️ Could not connect to docs.sodax.com\n\nThe SODAX docs MCP may be temporarily unavailable. Try again later or visit https://docs.sodax.com directly.",
+          "⚠️ Could not connect to docs.sodax.com\n\nThe SODAX docs MCP may be temporarily unavailable. Try again in a minute or visit https://docs.sodax.com directly.",
         );
       }
-      const status = fresh ? "✅ Refreshed" : "Not refreshed: a refresh already ran in the last minute";
+      const status = fresh ? "✅ Refreshed" : "Not refreshed: docs.sodax.com was checked in the last minute";
       return text(`${status}. ${DOCS_TOOLS.length} SDK documentation tools available:\n\n${toolLines()}`);
     },
   );

@@ -3283,7 +3283,7 @@ exports[`the builder tools > fail docs_refresh with the upstream down 1`] = `
     {
       "text": "⚠️ Could not connect to docs.sodax.com
 
-The SODAX docs MCP may be temporarily unavailable. Try again later or visit https://docs.sodax.com directly.",
+The SODAX docs MCP may be temporarily unavailable. Try again in a minute or visit https://docs.sodax.com directly.",
       "type": "text",
     },
   ],

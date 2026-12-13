@@ -35,7 +35,7 @@ import {
   startKeyCheck,
 } from "./services/apiKeyVerification.js";
 import { isDiscordConfigured, notifyError, notifyServerStarted, notifyServerStopping } from "./services/discord.js";
-import { docsHealth, watchDocs } from "./services/docsProxy.js";
+import { DOCS_MCP_URL, docsHealth, watchDocs } from "./services/docsProxy.js";
 import {
   type SseLease,
   SseSessionLimiter,
@@ -540,7 +540,7 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
       // From the tool registry.
       tools: getToolNamesByModule(),
       sdkDocsProxy: {
-        source: "https://docs.sodax.com/mcp",
+        source: DOCS_MCP_URL,
         description: "SDK documentation tools are proxied from docs.sodax.com (Mintlify)",
         status: docsConnected ? "connected" : "unavailable",
         hint: docsConnected ? "docs_* tools are ready to use" : "Use docs_health or docs_refresh to check availability",

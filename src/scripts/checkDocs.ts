@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { DOCS_TOOLS, listDocsTools } from "../services/docsProxy.js";
+import { DOCS_MCP_URL, DOCS_TOOLS, listDocsTools } from "../services/docsProxy.js";
 import { proxyName, registerDocsTools } from "../tools/docsProxy.js";
 
 /** Each docs tool's inputSchema as a client gets it from this server, by served name. */
@@ -32,7 +32,7 @@ async function problems(): Promise<string[]> {
   try {
     upstream = await listDocsTools();
   } catch (error) {
-    return [`The docs MCP (https://docs.sodax.com/mcp) can't be read: ${String(error)}`];
+    return [`The docs MCP (${DOCS_MCP_URL}) can't be read: ${String(error)}`];
   }
   const served = await servedSchemas();
   return DOCS_TOOLS.flatMap(tool => {

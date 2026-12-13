@@ -86,17 +86,30 @@ describe("docs_refresh", () => {
     const refresh = await loadDocsTool("docs_refresh");
 
     expect((await refresh()).content[0]?.text).toMatch(/^✅ Refreshed\. 2 /);
-    expect((await refresh()).content[0]?.text).toMatch(/^Not refreshed: a refresh already ran in the last minute\. 2 /);
+    expect((await refresh()).content[0]?.text).toMatch(
+      /^Not refreshed: docs\.sodax\.com was checked in the last minute\. 2 /,
+    );
   });
 
-  it("does not report a failed connection when it reuses a refresh from the last minute", async () => {
+  it("still warns when it reuses a check from the last minute that found upstream down", async () => {
     upstream.down = true;
     const refresh = await loadDocsTool("docs_refresh");
 
-    expect((await refresh()).content[0]?.text).toContain("Could not connect");
+    expect((await refresh()).content[0]?.text).toMatch(/^⚠️ Could not connect to docs\.sodax\.com/);
     const reused = (await refresh()).content[0]?.text;
-    expect(reused).toContain("Not refreshed: a refresh already ran in the last minute");
-    expect(reused).not.toContain("Could not connect");
+    expect(reused).toMatch(/^⚠️ Could not connect to docs\.sodax\.com/);
+    expect(reused).not.toContain("tools available");
+    expect(upstream.calls["tools/list"]).toBe(1);
+  });
+
+  it("warns right after docs_health found upstream down", async () => {
+    upstream.down = true;
+    const handlers = await loadDocsTools();
+
+    expect((await handlers.get("docs_health")?.())?.content[0]?.text).toMatch(/^⚠️ SDK Docs temporarily unavailable/);
+    const refreshed = (await handlers.get("docs_refresh")?.())?.content[0]?.text;
+    expect(refreshed).toMatch(/^⚠️ Could not connect to docs\.sodax\.com/);
+    expect(refreshed).toContain("Try again in a minute or visit https://docs.sodax.com directly.");
   });
 
   it("says it could not connect when upstream is down, and the proxies stay registered", async () => {

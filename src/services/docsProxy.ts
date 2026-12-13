@@ -14,7 +14,7 @@ import { failedResult, markFailure } from "./toolFailure.js";
 
 // SODAX docs MCP endpoint (Mintlify). The retired GitBook endpoint was
 // `https://docs.sodax.com/~gitbook/mcp` and now 405s.
-const DOCS_MCP_URL = "https://docs.sodax.com/mcp";
+export const DOCS_MCP_URL = "https://docs.sodax.com/mcp";
 const DOCS_TIMEOUT_MS = 30_000;
 const DOCS_PROTOCOL_VERSION = "2025-06-18";
 
