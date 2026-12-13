@@ -43,7 +43,8 @@ What to keep to:
   again until the deadline; one that failed on chain or isn't this intent's cancel is refused and nothing is kept (a
   cancel that failed on chain cancelled nothing, and its result says to build another). Once one is kept no other is
   built, even when a call leaves the hash out, and track follows it. From the deadline on nothing is cancelled: the
-  funds will be refunded.
+  funds will be refunded. A failed one a cancel would get back sooner asks whether to cancel or wait for the refund;
+  waiting calls track again, which follows it to the refund. One whose cancel isn't served is followed there as a wait.
 - **No contract.** A result with no `nextAction` came from the MCP SDK refusing the arguments before the tool ran (a
   text error with no `structuredContent`): fix the arguments only when the message says the input was invalid,
   otherwise stop, keeping any hash already sent.

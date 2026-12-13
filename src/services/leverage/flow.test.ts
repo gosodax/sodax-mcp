@@ -8,7 +8,7 @@ import { createdIntentIn } from "../shared/hubTx.js";
 import { getSubmitTxStatus, relaySpokeTx, submitTx } from "../shared/intent/api.js";
 import { cancelIntent } from "../shared/intent/cancel.js";
 import { sourceOf } from "../shared/intent/records.js";
-import { INTENT_KEEP_MS } from "../shared/intent/state.js";
+import { INTENT_GRACE_MS, INTENT_KEEP_MS } from "../shared/intent/state.js";
 import { trackIntent } from "../shared/intent/track.js";
 import type { BuiltIntent } from "../shared/intent/types.js";
 import { MemoryRecordBackend } from "../shared/recordStore.js";
@@ -87,6 +87,19 @@ describe("the leverage flow", () => {
     const tracked = (id: string) => asKey(() => trackIntent(LEVERAGE, { txHash: TX, quoteId: id }));
     expect(await tracked(withdraw.id)).toMatchObject({ cancellable: false });
     expect(await tracked(deposit.id)).not.toHaveProperty("cancellable");
+  });
+
+  it("follows a withdrawal that fails on the hub to its refund, then to the stall alert", async () => {
+    const { id } = await prepare("withdraw");
+    vi.mocked(getSubmitTxStatus).mockResolvedValue({
+      status: "failed",
+      result: { dstIntentTxHash: `0x${"1".repeat(64)}`, intent_hash: intentHash(BUILT.intent) },
+    } as never);
+    vi.mocked(createdIntentIn).mockResolvedValue(true);
+    const tracked = () => asKey(() => trackIntent(LEVERAGE, { txHash: TX, quoteId: id }));
+    expect(await tracked()).toMatchObject({ status: "in_progress", stage: "refunding" });
+    vi.setSystemTime(Number(BUILT.intent.deadline) * 1000 + INTENT_GRACE_MS);
+    expect(await tracked()).toMatchObject({ status: "needs_support", reason: "stalled" });
   });
 
   it.each([

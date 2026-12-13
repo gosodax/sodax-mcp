@@ -5,7 +5,7 @@
 
 import { SODAX_HELP_DESK } from "../../constants.js";
 import { NOUN, type Product, SERVICE } from "../../services/shared/errors.js";
-import type { FollowState, NeedsSupport } from "../../services/shared/states.js";
+import { type FollowState, type NeedsSupport, RETRY_AFTER_SEC } from "../../services/shared/states.js";
 import { TRACK_WAIT_SEC } from "../../services/trackWait.js";
 import { type ActionToolName, type Decision, askAnswer, askOptions, callTool, done, ongoing } from "../nextAction.js";
 import { PRODUCT_TOOLS } from "./products.js";
@@ -143,10 +143,8 @@ function pending(
   );
 }
 
-function inProgress(
-  { what, service, tool, args, returnsTo, noResend, again }: Wording,
-  { stage, retryAfterSec }: StateOf<"in_progress">,
-): Decision {
+function inProgress(w: Wording, { stage, retryAfterSec }: StateOf<"in_progress">): Decision {
+  const { what, tool, args, returnsTo, noResend, again } = w;
   const call = callTool(tool, args, retryAfterSec);
   switch (stage) {
     case "cancelling":
@@ -155,13 +153,21 @@ function inProgress(
         call,
       );
     case "refunding":
-      return ongoing(
-        `The SODAX ${service} service couldn't complete this ${what}, and its deadline has passed: the refund to ${returnsTo} is on its way; ${again(retryAfterSec)}. ${noResend}`,
-        call,
-      );
+      return refunding(w, retryAfterSec);
     default:
       return ongoing(`The ${what} is being processed (${stage}); ${again(retryAfterSec)}. ${noResend}`, call);
   }
+}
+
+/** Unfilled, before its deadline or after: the funds come back on their own once it has passed. */
+function refunding(
+  { what, service, tool, args, returnsTo, noResend, again }: Wording,
+  retryAfterSec: number,
+): Decision {
+  return ongoing(
+    `The SODAX ${service} service couldn't complete this ${what}: its funds come back on their own after its deadline, to ${returnsTo}; ${again(retryAfterSec)}. ${noResend}`,
+    callTool(tool, args, retryAfterSec),
+  );
 }
 
 function delivered(
@@ -203,10 +209,8 @@ function delivered(
   );
 }
 
-function failed(
-  { what, service, cancel, txHash, args, returnsTo, noResend }: Wording,
-  { funds }: StateOf<"failed">,
-): Decision {
+function failed(w: Wording, { funds }: StateOf<"failed">): Decision {
+  const { what, service, tool, cancel, args, returnsTo, noResend } = w;
   switch (funds) {
     case "returned":
       return done(`The ${what} was cancelled: its funds are returned to ${returnsTo}. ${noResend}`, "cancelled");
@@ -216,18 +220,17 @@ function failed(
         "refunding",
       );
     case "cancel_to_recover":
-      // Its cancel isn't served (a withdraw's): as the cancel tool says, unfilled it is refunded after its deadline.
-      if (!cancel) {
-        return done(
-          `The SODAX ${service} service couldn't complete this ${what}. Its funds wait in its open intent on the SODAX hub until its deadline, then are refunded to ${returnsTo} on their own. If they aren't back ${LAST_HOP_MINUTES} minutes after the deadline, tell the user to ${helpDesk(txHash)}. ${noResend}`,
-          "refunding",
-        );
-      }
+      // Its cancel isn't served (a withdraw's): followed to its refund, as the cancel tool says.
+      if (!cancel) return refunding(w, RETRY_AFTER_SEC);
       return ongoing(
-        `The SODAX ${service} service couldn't complete this ${what}. Its funds wait in its open intent on the SODAX hub and come back to ${returnsTo} on their own after its deadline; cancelling it gets them back sooner. Ask whether to cancel, then call ${cancel} with the same arguments. ${noResend}`,
-        askOptions(`Do you want to cancel the ${what} to get its funds back sooner?`, [
-          { label: `Cancel the ${what}`, call: { tool: cancel, args } },
-        ]),
+        `The SODAX ${service} service couldn't complete this ${what}. Its funds wait in its open intent on the SODAX hub and come back to ${returnsTo} on their own after its deadline; cancelling it gets them back sooner. Ask whether to cancel or wait for the refund: to cancel, call ${cancel} with the same arguments; to wait, call ${tool} with them, which asks again until the deadline and then follows the refund. ${noResend}`,
+        askOptions(
+          `Do you want to cancel the ${what} to get its funds back sooner, or wait for its refund after the deadline?`,
+          [
+            { label: `Cancel the ${what}`, call: { tool: cancel, args } },
+            { label: "Wait for the refund", call: { tool, args } },
+          ],
+        ),
       );
   }
 }

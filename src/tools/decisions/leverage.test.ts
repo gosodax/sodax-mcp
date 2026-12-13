@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { CancelResult } from "../../services/shared/intent/cancel.js";
-import { LEVERAGE_PRICES, LEVERAGE_READY, POSITIONS, VAULT_FACTS } from "../__fixtures__/leverageResults.js";
+import {
+  LEVERAGE_PRICES,
+  LEVERAGE_READY,
+  POSITIONS,
+  VAULT_FACTS,
+  trackedWithdraw,
+} from "../__fixtures__/leverageResults.js";
 import { CANCEL_RESULTS } from "../__fixtures__/trackResults.js";
 import { cancelDecision, positionDecision, quoteDecision, trackDecision, vaultsDecision } from "./leverage.js";
 
@@ -83,5 +89,17 @@ describe("a withdrawal's cancel result", () => {
     const { nextStep } = withdrawal(status, reason);
     expect(nextStep).toContain("the user's SODAX account");
     expect(nextStep).not.toContain("source address");
+  });
+});
+
+describe("a tracked withdrawal, whose cancel isn't served", () => {
+  it("keeps following an unfilled one to its refund, offering no cancel", () => {
+    const decision = trackedWithdraw({ status: "failed", funds: "cancel_to_recover" });
+    expect(decision).toMatchObject({
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_leverage_submit_and_track", afterSec: 15 },
+    });
+    expect(decision.nextStep).toContain("come back on their own after its deadline, to the user's SODAX account");
+    expect(JSON.stringify(decision.nextAction)).not.toContain("cancel");
   });
 });

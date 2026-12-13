@@ -189,9 +189,9 @@ every transaction; the server never signs.
    |---|---|
    | `not_found` | No quote with that `quoteId` here: it expired, or the server restarted without Redis. |
    | `pending` | Not mined yet (`reason: "not_mined"`), or with the swap service and not started (`reason: "queued"`). |
-   | `in_progress` | The swap service is working on it (`stage`), a cancel is on its way (`stage: "cancelling"`, until the deadline), or, unfilled past its deadline, its refund is (`stage: "refunding"`). |
+   | `in_progress` | The swap service is working on it (`stage`), a cancel is on its way (`stage: "cancelling"`, until the deadline), or, unfilled past its deadline, its refund is (`stage: "refunding"`; a vault withdraw, whose cancel isn't served, from its failure on). |
    | `delivered` | Filled. `arrival` is `confirmed` once the tokens are known to be at the recipient (`dstTxHash`), else `final_hop`: on their way from the hub. |
-   | `failed` | It won't complete. `funds` says where they are: `returned` (cancelled), `returning` (being refunded) or `cancel_to_recover` (in the swap's open intent: refunded on its own after the deadline, sooner by cancelling it). |
+   | `failed` | It won't complete. `funds` says where they are: `returned` (cancelled), `returning` (being refunded) or `cancel_to_recover` (in the swap's open intent: refunded on its own after the deadline, sooner by cancelling it; its result asks whether to cancel or keep tracking it to the refund). |
    | `needs_support` | Only a person can say more (`reason`). The funds aren't lost; the user gives the transaction hash and the result's `requestId` to SODAX. Never a reason to send again. |
 
    Follow each result's `nextAction` (see [Next actions](#next-actions)) until it's `terminal`. Only the API key that
@@ -416,7 +416,7 @@ EVM chains and Sonic.
 | `sodax_leverage_deposit_prepare` | Prepare a deposit: approve if needed and the deposit, the intent checked field by field against the quote, and its quoteId |
 | `sodax_leverage_withdraw_prepare` | Prepare a withdraw: one message from the wallet to its hub wallet, which sells the shares; signed on the chain and from the address that deposited, and no token leaves the wallet. A withdraw of more than is held, or from a chain that holds none, is refused naming where the shares are |
 | `sodax_leverage_submit_and_track` | Submit a sent deposit or withdraw and report the swap service's status of it, in the swap's six states; safe to call again. A delivered deposit reads the shares now held once |
-| `sodax_leverage_cancel` | Cancel a submitted deposit that hasn't been filled: the cancel message to sign, then its hash, read on its chain and handed to the relay; `sodax_leverage_submit_and_track` follows it. One cancel is kept per deposit. A withdraw's cancel is refused (`UNSUPPORTED_SOURCE`) for now: an unfilled withdraw will be refunded to the hub wallet after its deadline |
+| `sodax_leverage_cancel` | Cancel a submitted deposit that hasn't been filled: the cancel message to sign, then its hash, read on its chain and handed to the relay; `sodax_leverage_submit_and_track` follows it. One cancel is kept per deposit. A withdraw's cancel is refused (`UNSUPPORTED_SOURCE`) for now: an unfilled withdraw will be refunded to the hub wallet after its deadline, and track follows it there |
 
 `sodax_get_balance` and `sodax_resolve_token` serve the leverage tools as they do the swap tools: a deposit takes any
 token a swap does on the chains it starts from.

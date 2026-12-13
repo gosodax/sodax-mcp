@@ -64,13 +64,14 @@ describe("what follows a tracked swap", () => {
     expect(cancelling.nextStep).toContain("otherwise the swap will be refunded there after its deadline");
   });
 
-  it("waits for the refund past the deadline", () => {
+  it("waits for the refund, before the deadline too, never saying it has passed", () => {
     const refunding = swap({ status: "in_progress", stage: "refunding", retryAfterSec: 15 });
     expect(refunding).toMatchObject({
       terminal: false,
       nextAction: { type: "call_tool", tool: "sodax_swap_submit_and_track", args: { txHash: TX, quoteId: ID } },
     });
-    expect(refunding.nextStep).toContain("the refund");
+    expect(refunding.nextStep).toContain("on their own after its deadline");
+    expect(refunding.nextStep).not.toContain("has passed");
     expect(JSON.stringify(refunding.nextAction)).not.toContain("cancel");
   });
 
@@ -98,7 +99,14 @@ describe("what follows a tracked swap", () => {
       terminal: false,
       nextAction: {
         type: "ask_user",
-        options: [{ label: "Cancel the swap", call: { tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID } } }],
+        options: [
+          { label: "Cancel the swap", call: { tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID } } },
+          // Declined, it is still followed to its refund and the stall alert past it.
+          {
+            label: "Wait for the refund",
+            call: { tool: "sodax_swap_submit_and_track", args: { txHash: TX, quoteId: ID } },
+          },
+        ],
       },
     });
     // Unfilled, it is refunded after its deadline anyway: a cancel only makes it sooner.
