@@ -243,7 +243,7 @@ describe("follow", () => {
       // Past the wait, a chain that still can't show it hands the swap to a person, never to the row's word.
       vi.mocked(checkSent).mockRejectedValue(new ActionError("CHAIN_UNAVAILABLE", "rpc"));
       vi.setSystemTime(NOW + WAIT_MS);
-      expect(await tracked()).toMatchObject({ status: "needs_support", reason: "stalled" });
+      expect(await tracked()).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
       vi.mocked(checkSent).mockResolvedValue("ok");
       expect(await tracked()).toEqual(delivered);
     });
@@ -293,13 +293,16 @@ describe("follow", () => {
     expect(await refusal(run())).toMatchObject({ code: "UPSTREAM_UNAVAILABLE", details: { retryAfterSec: 60 } });
   });
 
-  it("bounds a wait from the first track call, and never a state that ended", async () => {
+  it("bounds a wait from the first track call with one alert, and never a state that ended", async () => {
     status.mockResolvedValue({ state: PENDING });
     expect(await run()).toEqual(PENDING);
     vi.setSystemTime(NOW + WAIT_MS - 1);
     expect(await run()).toEqual(PENDING);
     vi.setSystemTime(NOW + WAIT_MS);
-    expect(await run()).toEqual({ status: "needs_support", reason: "stalled", alerted: false });
+    const stalled = { status: "needs_support", reason: "stalled", alerted: true };
+    expect(await run()).toEqual(stalled);
+    expect(await run()).toEqual(stalled);
+    expect(postToDiscord).toHaveBeenCalledOnce();
     status.mockResolvedValue({ state: { status: "delivered", arrival: "final_hop" } });
     expect(await run()).toEqual({ status: "delivered", arrival: "final_hop" });
   });

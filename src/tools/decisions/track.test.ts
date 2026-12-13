@@ -113,6 +113,12 @@ describe("what follows a tracked swap", () => {
       },
     });
   });
+
+  it("says the operators were alerted when a swap stalls", () => {
+    const stalled = swap({ status: "needs_support", reason: "stalled", alerted: true });
+    expect(stalled).toMatchObject({ terminal: true, outcome: "unknown" });
+    expect(stalled.nextStep).toContain("SODAX's operators were alerted");
+  });
 });
 
 describe("what follows a tracked bridge", () => {

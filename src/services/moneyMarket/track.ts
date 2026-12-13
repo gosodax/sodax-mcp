@@ -275,21 +275,7 @@ export async function trackMoneyMarket({ txHash: named, actionId }: MmTrackInput
     sodaxScanUrl: `${SODAX_SCAN_SEARCH}${encodeURIComponent(txHash)}`,
   };
   return once([actionId, txHash], async () => {
-    const followed = await follow(source.kind === "hub" ? FROM_HUB : FROM_SPOKE, { record, source, txHash });
-    // No backend follows a money market action: past the wait, this alert is what brings a person to it.
-    const state =
-      followed.status === "needs_support" && followed.reason === "stalled"
-        ? {
-            ...followed,
-            alerted: await alertOperator("funds_stuck", {
-              product: "moneyMarket",
-              chainKey: source.chain.key,
-              txHash,
-              id: record.id,
-              reason: "stalled",
-            }),
-          }
-        : followed;
+    const state = await follow(source.kind === "hub" ? FROM_HUB : FROM_SPOKE, { record, source, txHash });
     const refusedIn = state.status === "needs_support" && state.reason === "hub_refused" && isInAction(record.action);
     const stranded = refusedIn ? await strandedOf(record) : undefined;
     return { ...base, ...state, ...(stranded && { stranded }) };

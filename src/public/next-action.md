@@ -21,9 +21,10 @@ What to keep to:
 - **Arguments.** Use each call's `args` as given. The only values to add are the fields an `ask_user`'s `answer`
   names and the hash a `wallet_send`'s `afterSend.needs` names. Never carry arguments over from an earlier call.
 - **Waiting.** Nothing here is counted. While a swap, bridge, vault deposit or withdraw, or money market action waits, the result is a `call_tool` of the same tool;
-  the server knows how long it has waited and answers `needs_support` once that is too long. A failure that may pass
-  is a `call_tool` of the same call; the server ends it with a `done` once it has kept failing too long (a few
-  minutes before anything was sent; after, half an hour, or sooner once the transfer's own wait is over).
+  the server knows how long it has waited and answers `needs_support` once that is too long, with SODAX's operators
+  alerted. A failure that may pass is a `call_tool` of the same call; the server ends it with a `done` once it has
+  kept failing too long (a few minutes before anything was sent; after, half an hour, or sooner once the transfer's
+  own wait is over).
 - **Sending.** Don't start a `wallet_send` past its `expiresAt`: prepare again. Save `afterSend`'s arguments and the
   hash the moment the last step is broadcast, and make that call even if the quote has just expired or the receipt
   then fails: it is the call that hands the transaction to SODAX. A wallet that batches (EIP-5792) may send the

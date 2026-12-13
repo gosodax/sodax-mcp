@@ -168,17 +168,19 @@ function wrongTx(of: Product, source: Source, reason: "reverted" | "no_log" | "u
 // Transactions read on their chain as their record's own: not read again for an hour.
 const verified = new TtlCache(60 * 60 * 1000, 10_000);
 
-const STALLED: FollowState = { status: "needs_support", reason: "stalled", alerted: false };
 const NOT_MINED: FollowState = { status: "pending", reason: "not_mined", retryAfterSec: RETRY_AFTER_SEC };
 
 const memoOf = ({ record, source, txHash }: Sent<StoredRecord>) =>
   `${callerKeyHash()}:${record.id}:${source.chain.key}:${txHash}`;
 
-/** A sent transaction whose funds only a person can move on: the operator is alerted. */
+/**
+ * A sent transaction only a person can move on: its funds are stuck, or it still waits past its wait. The operator is
+ * alerted.
+ */
 export async function stuck<T extends StoredRecord>(
   product: Product,
   { record, source, txHash }: Sent<T>,
-  reason: "multiple_messages" | "held_on_hub" | "failed",
+  reason: "multiple_messages" | "held_on_hub" | "failed" | "stalled",
 ): Promise<FollowState> {
   const fields = { product, chainKey: source.chain.key, txHash, id: record.id, reason };
   return { status: "needs_support", reason, alerted: await alertOperator("funds_stuck", fields) };
@@ -266,7 +268,8 @@ export async function follow<T extends StoredRecord, Row>(of: Followed<T, Row>, 
     return await read(of, sent, clock);
   } catch (error) {
     // Past the wait, a failure that would be retried goes to a person, as a state still waiting would.
-    if (error instanceof ActionError && error.retryable && Date.now() >= until) return STALLED;
+    if (error instanceof ActionError && error.retryable && Date.now() >= until)
+      return stuck(of.product, sent, "stalled");
     throw error;
   }
 }
@@ -280,9 +283,11 @@ async function read<T extends StoredRecord, Row>(
   const { product } = of;
   const row = await rowFor(of, sent);
   const now = Date.now();
-  const bounded = (state: FollowState): FollowState =>
+  const bounded = async (state: FollowState): Promise<FollowState> =>
     // A cancel on its way is bounded by its own wait (the product's `toState`), not by the swap's.
-    isWaiting(state) && !("stage" in state && state.stage === "cancelling") && now >= clock.until() ? STALLED : state;
+    isWaiting(state) && !("stage" in state && state.stage === "cancelling") && now >= clock.until()
+      ? stuck(product, sent, "stalled")
+      : state;
   const memo = memoOf(sent);
   const queued: FollowState = { status: "pending", reason: "submitted", retryAfterSec: RETRY_AFTER_SEC };
   if (!row && submitted.get<true>(memo)) return bounded(queued);

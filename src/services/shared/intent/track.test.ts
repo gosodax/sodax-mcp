@@ -329,7 +329,7 @@ describe("trackIntent", () => {
     vi.setSystemTime(DEADLINE + INTENT_GRACE_MS - 1);
     expect(await track(id)).toMatchObject({ status: "in_progress" });
     vi.setSystemTime(DEADLINE + INTENT_GRACE_MS);
-    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: false });
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
   });
 
   it("refuses a transaction the swap service followed for another intent, and one it followed for this one passes", async () => {

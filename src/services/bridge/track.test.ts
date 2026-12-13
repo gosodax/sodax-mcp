@@ -224,7 +224,7 @@ describe("trackBridge", () => {
     vi.setSystemTime(NOW + BRIDGE_WAIT_MS - 1);
     expect(await track(id)).toMatchObject({ status: "in_progress" });
     vi.setSystemTime(NOW + BRIDGE_WAIT_MS);
-    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: false });
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
   });
 
   // Sent at the very end of its sign window and grace, a bridge is still followed for the whole wait.
