@@ -103,10 +103,12 @@ async function handOn(flow: IntentFlow, record: IntentRecord, source: Source, ha
   if (source.kind === "hub") return;
   const data = { address: record.intent.creator, payload: mark };
   if (await relaySent(flow, { record, source, txHash: hash }, data)) return;
-  // Retried like a relay that's down: from the deadline the same call answers too_late, which hands over to track.
+  // The relay's answer, not an outage (that throws above): retried once at the deadline, where the same call answers
+  // too_late and hands over to track. Retried sooner, it could outlast the retry bound of a long deadline.
+  const untilDeadlineSec = Math.ceil((deadlineMs(record) - Date.now()) / 1000);
   throw new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX relay didn't take the cancel.", {
     explain: `Nothing was cancelled yet: unfilled, the ${NOUN[flow.product]}'s funds will be refunded after its deadline.`,
-    details: { retryAfterSec: RETRY_AFTER_SEC },
+    details: { retryAfterSec: Math.max(untilDeadlineSec, RETRY_AFTER_SEC) },
   });
 }
 

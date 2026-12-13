@@ -378,6 +378,7 @@ describe("cancelIntent", () => {
         code: "UPSTREAM_UNAVAILABLE",
         retryable: true,
         explain: expect.stringContaining("will be refunded"),
+        details: { retryAfterSec: (DEADLINE - NOW) / 1000 },
       });
       expect(await stored(id)).not.toHaveProperty("cancelTxHash");
       vi.mocked(relaySpokeTx).mockResolvedValue(true);

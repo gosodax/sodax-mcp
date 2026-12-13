@@ -566,22 +566,31 @@ describe("a vault deposit", () => {
     });
   });
 
-  it("retries a cancel the relay doesn't take, then from the deadline sends the agent to track the refund", async () => {
+  it("waits out a 60-minute deadline past the retry bound, then sends the agent to track the refund", async () => {
+    const deadline = NOW + 60 * 60_000;
     const calls = stubLeverage({
-      respond: path => (path === "/intents/submit" ? Response.json({ result: { success: false } }) : undefined),
+      respond: path => {
+        if (path.startsWith("/deadline?")) return Response.json({ deadline: String(deadline / 1000) });
+        return path === "/intents/submit" ? Response.json({ result: { success: false } }) : undefined;
+      },
     });
-    const { quoteId } = await call("sodax_leverage_deposit_prepare", { ...DEPOSIT, fromAddress: USER });
-    const args = { txHash: TX, quoteId, cancelTxHash: `0x${"b".repeat(64)}` };
-    const out = await call("sodax_leverage_cancel", args);
-    expect(calls.some(({ path }) => path === "/intents/submit")).toBe(true);
-    expect(out).toMatchObject({
-      error: { code: "UPSTREAM_UNAVAILABLE" },
-      terminal: false,
-      nextAction: { type: "call_tool", tool: "sodax_leverage_cancel", args },
-    });
+    const prepared = { ...DEPOSIT, fromAddress: USER, deadlineMinutes: 60 };
+    const { quoteId } = await call("sodax_leverage_deposit_prepare", prepared);
     const record = await leverageRecords.get(quoteId as string);
     if (!record || record === "key_mismatch") throw new Error("no record");
-    vi.setSystemTime(deadlineMs(record));
+    expect(deadlineMs(record)).toBe(deadline);
+    const args = { txHash: TX, quoteId, cancelTxHash: `0x${"b".repeat(64)}` };
+    const refused = (afterSec: number) => ({
+      error: { code: "UPSTREAM_UNAVAILABLE" },
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_leverage_cancel", args, afterSec },
+    });
+    expect(await call("sodax_leverage_cancel", args)).toMatchObject(refused(3600));
+    expect(calls.some(({ path }) => path === "/intents/submit")).toBe(true);
+    // Called again early, it is still told to wait for the deadline.
+    vi.setSystemTime(NOW + 20 * 60_000);
+    expect(await call("sodax_leverage_cancel", args)).toMatchObject(refused(2400));
+    vi.setSystemTime(Date.now() + 2400 * 1000);
     expect(await call("sodax_leverage_cancel", args)).toMatchObject({
       status: "not_cancellable",
       reason: "too_late",

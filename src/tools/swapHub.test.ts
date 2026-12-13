@@ -6,7 +6,7 @@ import { checkSent } from "../services/shared/sentTx.js";
 import { initSodax, intentHash } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
 import { swapRecords } from "../services/swap/flow.js";
-import { CREATOR, DEADLINE, INTENT, NOW, TX, cacheQuote, callTool, stubBackend } from "./__fixtures__/swapBackend.js";
+import { CREATOR, INTENT, NOW, TX, cacheQuote, callTool, stubBackend } from "./__fixtures__/swapBackend.js";
 
 const SONIC_TX = `0x${"5".repeat(64)}`;
 // A swap from the hub: its source is the hub's relay id, and the sender's router is the creator.
@@ -74,19 +74,23 @@ describe("a swap from Sonic, the hub", () => {
 describe("a swap from a spoke whose cancel the relay doesn't take", () => {
   afterEach(() => vi.mocked(checkSent).mockReset());
 
-  it("retries the cancel, then from the deadline sends the agent to track the refund", async () => {
+  it("waits out a 60-minute deadline past the retry bound, then sends the agent to track the refund", async () => {
     vi.mocked(checkSent).mockResolvedValue("ok");
     const calls = stubBackend({ relay: () => Response.json({ result: { success: false, message: "no" } }) });
-    const { id: quoteId } = await cacheQuote();
+    const deadline = NOW + 60 * 60_000;
+    const { id: quoteId } = await cacheQuote({ intent: { ...INTENT, deadline: String(deadline / 1000) } });
     const args = { txHash: TX, quoteId, cancelTxHash: `0x${"c".repeat(64)}` };
-    const { out } = await cancel(args);
-    expect(calls.some(({ path }) => path === "/intents/submit")).toBe(true);
-    expect(out).toMatchObject({
+    const refused = (afterSec: number) => ({
       error: { code: "UPSTREAM_UNAVAILABLE" },
       terminal: false,
-      nextAction: { type: "call_tool", tool: "sodax_swap_cancel", args },
+      nextAction: { type: "call_tool", tool: "sodax_swap_cancel", args, afterSec },
     });
-    vi.setSystemTime(Number(DEADLINE) * 1000);
+    expect((await cancel(args)).out).toMatchObject(refused(3600));
+    expect(calls.some(({ path }) => path === "/intents/submit")).toBe(true);
+    // Called again early, it is still told to wait for the deadline.
+    vi.setSystemTime(NOW + 20 * 60_000);
+    expect((await cancel(args)).out).toMatchObject(refused(2400));
+    vi.setSystemTime(Date.now() + 2400 * 1000);
     const { out: late } = await cancel(args);
     expect(late).toMatchObject({
       status: "not_cancellable",
