@@ -145,7 +145,8 @@ async function cancelOnce(flow: IntentFlow, input: CancelInput): Promise<CancelR
     ...(record.operation && { operation: record.operation }),
   };
   // Nothing is read, kept or relayed for one its flow serves no cancel for, named hash or not.
-  if (flow.cancelRefusal?.(source, record)) return { ...base, status: "not_cancellable", reason: "not_served" };
+  const refusal = flow.cancelRefusal?.(source, record);
+  if (refusal) throw refusal;
   try {
     return { ...base, ...(await cancelState(flow, record, source, txHash, named)) };
   } catch (error) {

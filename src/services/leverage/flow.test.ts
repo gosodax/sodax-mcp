@@ -97,14 +97,22 @@ describe("the leverage flow", () => {
   it.each([
     ["to build", undefined],
     ["already sent", `0x${"b".repeat(64)}`],
-  ])("answers a withdrawal's cancel %s as not served, keeping and relaying nothing", async (_what, cancelTxHash) => {
-    const { id } = await prepare("withdraw");
-    const result = await asKey(() => cancelIntent(LEVERAGE, { txHash: TX, quoteId: id, cancelTxHash }));
-    expect(result).toMatchObject({ status: "not_cancellable", reason: "not_served", operation: "withdraw" });
-    expect(submitTx).not.toHaveBeenCalled();
-    expect(relaySpokeTx).not.toHaveBeenCalled();
-    expect(await asKey(() => leverageRecords.get(id))).not.toHaveProperty("cancelTxHash");
-  });
+  ])(
+    "refuses a withdrawal's cancel %s with UNSUPPORTED_SOURCE, reading, keeping and relaying nothing",
+    async (_what, cancelTxHash) => {
+      const { id } = await prepare("withdraw");
+      await expect(
+        asKey(() => cancelIntent(LEVERAGE, { txHash: TX, quoteId: id, cancelTxHash })),
+      ).rejects.toMatchObject({
+        code: "UNSUPPORTED_SOURCE",
+        explain: expect.stringContaining("refunded after its deadline"),
+      });
+      expect(getSubmitTxStatus).not.toHaveBeenCalled();
+      expect(submitTx).not.toHaveBeenCalled();
+      expect(relaySpokeTx).not.toHaveBeenCalled();
+      expect(await asKey(() => leverageRecords.get(id))).not.toHaveProperty("cancelTxHash");
+    },
+  );
 
   // What the swap service answers for a transaction whose intent it won't take: past the deadline, an expired one.
   const refused = () =>

@@ -26,9 +26,7 @@ export type NotCancellable =
   | "refunding"
   | "not_on_hub_yet"
   /** Its deadline has passed: it will be refunded, and a cancel gets nothing back sooner. */
-  | "too_late"
-  /** Its flow serves no cancel for it (`IntentFlow.cancelRefusal`): it is followed to its fill or refund instead. */
-  | "not_served";
+  | "too_late";
 
 /**
  * Why a submitted swap can't be cancelled, or `undefined` if it can: only an intent on the hub that isn't solved,

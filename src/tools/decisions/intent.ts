@@ -117,10 +117,6 @@ const NOT_CANCELLABLE: Record<
     says: (what, returnsTo) =>
       `The ${what}'s deadline has passed, so a cancel can't get its funds back sooner: unfilled, it will be refunded to ${returnsTo}`,
   },
-  not_served: {
-    says: (what, returnsTo) =>
-      `This server doesn't take a cancel for this ${what} yet: unfilled, it will be refunded to ${returnsTo} after its deadline`,
-  },
 };
 
 /** What a cancel's decision names: the product, whose tools follow and cancel it, and what the user calls it. */

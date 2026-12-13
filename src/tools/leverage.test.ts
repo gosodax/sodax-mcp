@@ -901,19 +901,14 @@ describe("a vault withdraw", () => {
     expect(await leverageRecords.keptNow()).toBe(0);
   });
 
-  it("answers a withdraw's cancel as not served, storing and relaying nothing", async () => {
+  it("refuses a withdraw's cancel with UNSUPPORTED_SOURCE, storing and relaying nothing", async () => {
     const calls = stubLeverage();
     holding(SHARES);
     const { quoteId } = await call("sodax_leverage_withdraw_prepare", WITHDRAW);
     const prepared = calls.length;
     const out = await call("sodax_leverage_cancel", { txHash: TX, quoteId, cancelTxHash: `0x${"b".repeat(64)}` });
-    expect(out).toMatchObject({
-      status: "not_cancellable",
-      reason: "not_served",
-      operation: "withdraw",
-      terminal: false,
-    });
-    expect(out.nextAction).toMatchObject({ type: "call_tool", tool: "sodax_leverage_submit_and_track" });
+    expect(out.error?.code).toBe("UNSUPPORTED_SOURCE");
+    expect(out.terminal).toBe(true);
     expect(calls.slice(prepared)).toEqual([]);
     expect(await leverageRecords.get(quoteId as string)).not.toHaveProperty("cancelTxHash");
   });

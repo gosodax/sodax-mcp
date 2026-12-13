@@ -415,7 +415,7 @@ EVM chains and Sonic.
 | `sodax_leverage_deposit_prepare` | Prepare a deposit: approve if needed and the deposit, the intent checked field by field against the quote, and its quoteId |
 | `sodax_leverage_withdraw_prepare` | Prepare a withdraw: one message from the wallet to its hub wallet, which sells the shares; signed on the chain and from the address that deposited, and no token leaves the wallet. A withdraw of more than is held, or from a chain that holds none, is refused naming where the shares are |
 | `sodax_leverage_submit_and_track` | Submit a sent deposit or withdraw and report the swap service's status of it, in the swap's six states; safe to call again. A delivered deposit reads the shares now held once |
-| `sodax_leverage_cancel` | Cancel a submitted deposit that hasn't been filled: the cancel message to sign, then its hash, read on its chain and handed to the relay; `sodax_leverage_submit_and_track` follows it. One cancel per deposit. A withdraw's cancel isn't served yet: an unfilled withdraw is refunded to the hub wallet after its deadline |
+| `sodax_leverage_cancel` | Cancel a submitted deposit that hasn't been filled: the cancel message to sign, then its hash, read on its chain and handed to the relay; `sodax_leverage_submit_and_track` follows it. One cancel per deposit. A withdraw's cancel is refused (`UNSUPPORTED_SOURCE`) for now: an unfilled withdraw will be refunded to the hub wallet after its deadline |
 
 `sodax_get_balance` and `sodax_resolve_token` serve the leverage tools as they do the swap tools: a deposit takes any
 token a swap does on the chains it starts from.

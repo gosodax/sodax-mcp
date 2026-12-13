@@ -84,16 +84,4 @@ describe("a withdrawal's cancel result", () => {
     expect(nextStep).toContain("the user's SODAX account");
     expect(nextStep).not.toContain("source address");
   });
-
-  it("keeps following one whose cancel isn't served, saying where its shares go back", () => {
-    const notCancellable = CANCEL_RESULTS.find(result => result.status === "not_cancellable");
-    const decision = cancelDecision({
-      ...notCancellable,
-      reason: "not_served",
-      operation: "withdraw",
-    } as CancelResult);
-    expect(decision.terminal).toBe(false);
-    expect(decision.nextAction).toMatchObject({ type: "call_tool", tool: "sodax_leverage_submit_and_track" });
-    expect(decision.nextStep).toContain("the user's SODAX account");
-  });
 });
