@@ -63,97 +63,162 @@ const SUPPORT: Record<NeedsSupport, (what: string, service: string) => string> =
     `The SODAX hub ran this ${what}'s transaction, but the lending pool did not carry it out, and nothing moves back by itself`,
 };
 
-export function stateDecision(words: Words, result: Tracked & FollowState): Decision {
+/** A product's words for one result, worked out once for every state's sentence. */
+interface Wording {
+  what: string;
+  service: (typeof SERVICE)[Product];
+  tool: ActionToolName;
+  field: string;
+  /** The tools that prepare it, as a sentence lists them. */
+  prepare: string;
+  /** Its cancel tool, unless it has none or its cancel isn't served. */
+  cancel?: ActionToolName;
+  txHash: string;
+  args: Record<string, string>;
+  chain: string;
+  returnsTo: string;
+  noResend: string;
+  again(seconds: number): string;
+}
+
+type StateOf<S extends FollowState["status"]> = Tracked & Extract<FollowState, { status: S }>;
+
+function wordingOf(words: Words, { txHash, chain: from }: Tracked): Wording {
   const { product, tool } = words;
   const what = words.what ?? NOUN[product];
-  const service = SERVICE[product];
   const tools: { field: string; prepare: readonly string[]; cancel?: ActionToolName } = PRODUCT_TOOLS[product];
   const { field } = tools;
-  const prepare = tools.prepare.join(" or ");
-  const cancel = words.cancellable === false ? undefined : tools.cancel;
-  const { txHash } = result;
-  const args = { txHash, [field]: words.id };
-  const chain = result.chain?.name ?? "the source chain";
-  const returnsTo = words.returnsTo ?? `the user's address on ${chain}`;
-  const again = (seconds: number) =>
-    `call ${tool} again in about ${seconds} seconds with the same arguments (each call also waits up to ${TRACK_WAIT_SEC} seconds for it to move on)`;
-  const noResend = `The user must not send the ${what} again.`;
+  const chain = from?.name ?? "the source chain";
+  return {
+    what,
+    service: SERVICE[product],
+    tool,
+    field,
+    prepare: tools.prepare.join(" or "),
+    cancel: words.cancellable === false ? undefined : tools.cancel,
+    txHash,
+    args: { txHash, [field]: words.id },
+    chain,
+    returnsTo: words.returnsTo ?? `the user's address on ${chain}`,
+    noResend: `The user must not send the ${what} again.`,
+    again: seconds =>
+      `call ${tool} again in about ${seconds} seconds with the same arguments (each call also waits up to ${TRACK_WAIT_SEC} seconds for it to move on)`,
+  };
+}
+
+export function stateDecision(words: Words, result: Tracked & FollowState): Decision {
+  const w = wordingOf(words, result);
   switch (result.status) {
     case "not_found":
-      return ongoing(
-        `This server has no ${field} like that: it expired, or the server restarted since. Ask the user for the ${field} ${prepare} returned for this transaction, and call again with it. Without it this server can't follow the ${what}: tell the user not to send it again, and to ${helpDesk(txHash)}.`,
-        // Asked of a person, who never saw a tool's name.
-        askAnswer(`What is the ${field} this ${what} was given when it was prepared?`, [field], {
-          tool,
-          args: { txHash, ...words.keep },
-        }),
-      );
+      return notFound(w, words.keep);
     case "pending":
-      return ongoing(
-        result.reason === "not_mined"
-          ? `The ${what} transaction isn't mined on ${chain} yet; ${again(result.retryAfterSec)}. ${noResend}`
-          : `The ${what} is with the SODAX ${service} service, waiting to be processed; ${again(result.retryAfterSec)}. ${noResend}`,
-        callTool(tool, args, result.retryAfterSec),
-      );
+      return pending(w, result);
     case "in_progress":
-      // A sent cancel is followed by the cancel tool, which also hands it on if that hasn't happened yet.
-      if (result.stage === "cancelling" && cancel) {
-        return ongoing(
-          `A cancel was sent for this ${what}: call ${cancel} in about ${result.retryAfterSec} seconds with the same txHash and ${field}, which follows it. The user must not send another cancel or the ${what} again.`,
-          callTool(cancel, args, result.retryAfterSec),
-        );
-      }
-      return ongoing(
-        `The ${what} is being processed (${result.stage}); ${again(result.retryAfterSec)}. ${noResend}`,
-        callTool(tool, args, result.retryAfterSec),
-      );
-    case "delivered": {
-      const got = result.minimumReceived;
-      const to = got?.chainName ?? result.toChain?.name ?? "the destination chain";
-      const amount = got ? `at least ${got.amount} ${got.symbol}` : "the tokens";
-      if (result.arrival === "confirmed") {
-        const tx = result.dstTxHash ? ` (transaction ${result.dstTxHash})` : "";
-        // A swap's status carries no delivered amount: the minimum is said as one, never as what arrived.
-        const exact =
-          got && result.dstTxHash ? ` That is the ${what}'s minimum; the amount delivered is in that transaction.` : "";
-        return done(`The ${what} is complete: the recipient received ${amount} on ${to}${tx}.${exact}`, "succeeded");
-      }
-      // Only an intent is filled; a bridge or a money market payout is run by the hub, which sends it on.
-      const onItsWay =
-        service === "swap"
-          ? `The ${what} is filled, and ${amount} is on its way to the recipient on ${to}`
-          : result.dstTxHash
-            ? `The ${what} was sent on to ${to} (transaction ${result.dstTxHash} there), where the tokens are on their way to the recipient`
-            : `The SODAX hub ran the ${what}${result.hubTxHash ? ` (hub transaction ${result.hubTxHash})` : ""}, and the tokens are on their way to the recipient on ${to}`;
-      if (result.retryAfterSec !== undefined) {
-        return ongoing(
-          `${onItsWay}; ${again(result.retryAfterSec)} to confirm they arrived. ${noResend}`,
-          callTool(tool, args, result.retryAfterSec),
-        );
-      }
-      // A hub payout leaves through the destination's rate limit, shared by every user, and a used-up one stops it. The
-      // relay retries a delivery that fails only a few times, so nothing here says it arrives on its own.
-      const late =
-        service === "swap"
-          ? `; if they aren't there in ${LAST_HOP_MINUTES} minutes, to ${helpDesk(txHash)}.`
-          : `. Most arrive within ${LAST_HOP_MINUTES} minutes. A later one is most likely stopped by ${to}'s rate limit, which every user's payouts share and which can take hours or days to refill: the hub already sent the tokens, so they aren't lost, but the user should ${helpDesk(txHash)} to have the delivery checked and completed.`;
-      return done(
-        `${onItsWay}; this server can't see them arrive. Tell the user sodax_get_balance on the recipient or ${to}'s explorer shows it${late} ${noResend}`,
-        "sent",
-      );
-    }
+      return inProgress(w, result);
+    case "delivered":
+      return delivered(w, result);
     case "failed":
-      if (result.funds === "returned") {
-        return done(`The ${what} was cancelled: its funds are returned to ${returnsTo}. ${noResend}`, "cancelled");
-      }
-      if (result.funds === "returning") {
-        return done(
-          `The ${what} won't be filled: its funds are being returned to ${returnsTo}. ${noResend}`,
-          "refunding",
-        );
-      }
+      return failed(w, result, words.cancellable === false);
+    case "needs_support":
+      return needsSupport(w, result);
+  }
+}
+
+function notFound({ what, tool, field, prepare, txHash }: Wording, keep: Words["keep"]): Decision {
+  return ongoing(
+    `This server has no ${field} like that: it expired, or the server restarted since. Ask the user for the ${field} ${prepare} returned for this transaction, and call again with it. Without it this server can't follow the ${what}: tell the user not to send it again, and to ${helpDesk(txHash)}.`,
+    // Asked of a person, who never saw a tool's name.
+    askAnswer(`What is the ${field} this ${what} was given when it was prepared?`, [field], {
+      tool,
+      args: { txHash, ...keep },
+    }),
+  );
+}
+
+function pending(
+  { what, service, tool, args, chain, noResend, again }: Wording,
+  { reason, retryAfterSec }: StateOf<"pending">,
+): Decision {
+  return ongoing(
+    reason === "not_mined"
+      ? `The ${what} transaction isn't mined on ${chain} yet; ${again(retryAfterSec)}. ${noResend}`
+      : `The ${what} is with the SODAX ${service} service, waiting to be processed; ${again(retryAfterSec)}. ${noResend}`,
+    callTool(tool, args, retryAfterSec),
+  );
+}
+
+function inProgress(
+  { what, tool, field, cancel, args, noResend, again }: Wording,
+  { stage, retryAfterSec }: StateOf<"in_progress">,
+): Decision {
+  // A sent cancel is followed by the cancel tool, which also hands it on if that hasn't happened yet.
+  if (stage === "cancelling" && cancel) {
+    return ongoing(
+      `A cancel was sent for this ${what}: call ${cancel} in about ${retryAfterSec} seconds with the same txHash and ${field}, which follows it. The user must not send another cancel or the ${what} again.`,
+      callTool(cancel, args, retryAfterSec),
+    );
+  }
+  return ongoing(
+    `The ${what} is being processed (${stage}); ${again(retryAfterSec)}. ${noResend}`,
+    callTool(tool, args, retryAfterSec),
+  );
+}
+
+function delivered(
+  { what, service, tool, txHash, args, noResend, again }: Wording,
+  result: StateOf<"delivered">,
+): Decision {
+  const got = result.minimumReceived;
+  const to = got?.chainName ?? result.toChain?.name ?? "the destination chain";
+  const amount = got ? `at least ${got.amount} ${got.symbol}` : "the tokens";
+  if (result.arrival === "confirmed") {
+    const tx = result.dstTxHash ? ` (transaction ${result.dstTxHash})` : "";
+    // A swap's status carries no delivered amount: the minimum is said as one, never as what arrived.
+    const exact =
+      got && result.dstTxHash ? ` That is the ${what}'s minimum; the amount delivered is in that transaction.` : "";
+    return done(`The ${what} is complete: the recipient received ${amount} on ${to}${tx}.${exact}`, "succeeded");
+  }
+  // Only an intent is filled; a bridge or a money market payout is run by the hub, which sends it on.
+  const onItsWay =
+    service === "swap"
+      ? `The ${what} is filled, and ${amount} is on its way to the recipient on ${to}`
+      : result.dstTxHash
+        ? `The ${what} was sent on to ${to} (transaction ${result.dstTxHash} there), where the tokens are on their way to the recipient`
+        : `The SODAX hub ran the ${what}${result.hubTxHash ? ` (hub transaction ${result.hubTxHash})` : ""}, and the tokens are on their way to the recipient on ${to}`;
+  if (result.retryAfterSec !== undefined) {
+    return ongoing(
+      `${onItsWay}; ${again(result.retryAfterSec)} to confirm they arrived. ${noResend}`,
+      callTool(tool, args, result.retryAfterSec),
+    );
+  }
+  // A hub payout leaves through the destination's rate limit, shared by every user, and a used-up one stops it. The
+  // relay retries a delivery that fails only a few times, so nothing here says it arrives on its own.
+  const late =
+    service === "swap"
+      ? `; if they aren't there in ${LAST_HOP_MINUTES} minutes, to ${helpDesk(txHash)}.`
+      : `. Most arrive within ${LAST_HOP_MINUTES} minutes. A later one is most likely stopped by ${to}'s rate limit, which every user's payouts share and which can take hours or days to refill: the hub already sent the tokens, so they aren't lost, but the user should ${helpDesk(txHash)} to have the delivery checked and completed.`;
+  return done(
+    `${onItsWay}; this server can't see them arrive. Tell the user sodax_get_balance on the recipient or ${to}'s explorer shows it${late} ${noResend}`,
+    "sent",
+  );
+}
+
+function failed(
+  { what, service, cancel, txHash, args, returnsTo, noResend }: Wording,
+  { funds }: StateOf<"failed">,
+  unserved: boolean,
+): Decision {
+  switch (funds) {
+    case "returned":
+      return done(`The ${what} was cancelled: its funds are returned to ${returnsTo}. ${noResend}`, "cancelled");
+    case "returning":
+      return done(
+        `The ${what} won't be filled: its funds are being returned to ${returnsTo}. ${noResend}`,
+        "refunding",
+      );
+    case "cancel_to_recover":
       // Its cancel isn't served: as the cancel tool says, unfilled it is refunded after its deadline on its own.
-      if (words.cancellable === false) {
+      if (unserved) {
         return done(
           `The SODAX ${service} service couldn't complete this ${what}. Its funds wait in its open intent on the SODAX hub until its deadline, then are refunded to ${returnsTo} on their own. If they aren't back ${LAST_HOP_MINUTES} minutes after the deadline, tell the user to ${helpDesk(txHash)}. ${noResend}`,
           "refunding",
@@ -172,15 +237,19 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
           { label: `Cancel the ${what}`, call: { tool: cancel, args } },
         ]),
       );
-    case "needs_support": {
-      const funds =
-        result.reason === "cancel_unconfirmed"
-          ? `sodax_get_balance on the user's address on ${chain} shows whether the funds came back; if they haven't,`
-          : "the funds aren't lost;";
-      return done(
-        `${SUPPORT[result.reason](what, service)}: ${funds} tell the user to ${helpDesk(txHash)}. ${noResend}`,
-        result.reason === "stalled" || result.reason === "cancel_unconfirmed" ? "unknown" : "held",
-      );
-    }
   }
+}
+
+function needsSupport(
+  { what, service, txHash, chain, noResend }: Wording,
+  { reason }: StateOf<"needs_support">,
+): Decision {
+  const funds =
+    reason === "cancel_unconfirmed"
+      ? `sodax_get_balance on the user's address on ${chain} shows whether the funds came back; if they haven't,`
+      : "the funds aren't lost;";
+  return done(
+    `${SUPPORT[reason](what, service)}: ${funds} tell the user to ${helpDesk(txHash)}. ${noResend}`,
+    reason === "stalled" || reason === "cancel_unconfirmed" ? "unknown" : "held",
+  );
 }
