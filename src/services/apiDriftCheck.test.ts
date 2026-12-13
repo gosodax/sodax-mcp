@@ -1,15 +1,44 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./http.js", () => ({
   fetchJson: vi.fn(),
 }));
 
-import { checkApiDrift } from "./apiDriftCheck.js";
-import { diff, resolveResponseFields } from "./apiDriftCheckUtils.js";
+import { SODAX_API_BASE_URL, SODAX_BRIDGE_BASE_URL, SODAX_LEVERAGE_BASE_URL } from "../constants.js";
+import { CALLED_ROUTES, checkApiDrift } from "./apiDriftCheck.js";
+import { diff, requiredFields, resolveResponseFields } from "./apiDriftCheckUtils.js";
 import { fetchJson } from "./http.js";
 import { logger } from "./logger.js";
 
 const mockFetchJson = vi.mocked(fetchJson);
+
+/** A spec listing `routes` with the inputs CALLED_ROUTES records: GET ones as required query params, others a body. */
+function specOf(routes: Record<string, string[]>) {
+  const paths: Record<string, Record<string, unknown>> = {};
+  for (const [key, required] of Object.entries(routes)) {
+    const [method, path] = key.split(" ");
+    paths[path] = {
+      ...paths[path],
+      [method.toLowerCase()]:
+        method === "GET"
+          ? { parameters: required.map(name => ({ name, in: "query", required: true })) }
+          : { requestBody: { content: { "application/json": { schema: { type: "object", required } } } } },
+    };
+  }
+  return { paths };
+}
+
+/** Serves `be` for the data API and a matching spec per called API unless `called[base]` replaces it; "fail" throws. */
+function serve(be: unknown, called: Record<string, unknown> = {}) {
+  const specs: Record<string, unknown> = { [SODAX_API_BASE_URL]: be };
+  for (const [base, routes] of Object.entries(CALLED_ROUTES)) specs[base] = called[base] ?? specOf(routes);
+  mockFetchJson.mockImplementation(async url => {
+    const spec = specs[url.replace(/\/docs-json$/, "")];
+    if (spec === "fail") throw new Error("network down");
+    return spec;
+  });
+}
 
 describe("resolveResponseFields", () => {
   it("returns object kind with field names for an inline object schema", () => {
@@ -73,6 +102,22 @@ describe("diff", () => {
   });
 });
 
+describe("requiredFields", () => {
+  it("reads an inline schema's required list", () => {
+    expect(requiredFields({ type: "object", required: ["a", "b"] }, undefined)).toEqual(["a", "b"]);
+  });
+
+  it("reads the required list through a $ref", () => {
+    const components = { Dto: { type: "object", required: ["a"] } };
+    expect(requiredFields({ $ref: "#/components/schemas/Dto" }, components)).toEqual(["a"]);
+  });
+
+  it("returns [] without a schema or a required list", () => {
+    expect(requiredFields(undefined, undefined)).toEqual([]);
+    expect(requiredFields({ type: "object" }, undefined)).toEqual([]);
+  });
+});
+
 describe("checkApiDrift", () => {
   beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -84,7 +129,7 @@ describe("checkApiDrift", () => {
   });
 
   it("returns hasDrift: true when the spec exposes an endpoint not in TOOL_CONTRACT", async () => {
-    mockFetchJson.mockResolvedValueOnce({
+    serve({
       paths: {
         "/some/unknown/endpoint": { get: {} },
       },
@@ -98,7 +143,7 @@ describe("checkApiDrift", () => {
 
   it("logs the issues as one warning, not a record per line", async () => {
     const warn = vi.spyOn(logger, "warn");
-    mockFetchJson.mockResolvedValueOnce({ paths: { "/some/unknown/endpoint": { get: {} } } });
+    serve({ paths: { "/some/unknown/endpoint": { get: {} } } });
 
     const report = await checkApiDrift();
 
@@ -109,7 +154,7 @@ describe("checkApiDrift", () => {
 
   it("returns hasDrift: true when spec params disagree with the tool contract", async () => {
     // `/config/all` is in TOOL_CONTRACT with params: []; injecting a param triggers drift.
-    mockFetchJson.mockResolvedValueOnce({
+    serve({
       paths: {
         "/config/all": {
           get: {
@@ -126,7 +171,7 @@ describe("checkApiDrift", () => {
   });
 
   it("returns hasDrift: false when fetching the spec fails (fire-and-forget contract)", async () => {
-    mockFetchJson.mockRejectedValueOnce(new Error("network down"));
+    serve("fail");
 
     const report = await checkApiDrift();
 
@@ -138,7 +183,7 @@ describe("checkApiDrift", () => {
   it.each([{ openapi: "3.0.0" }, { openapi: "3.0.0", paths: {} }])(
     "returns checked: false for a spec without paths: %j",
     async spec => {
-      mockFetchJson.mockResolvedValueOnce(spec);
+      serve(spec);
 
       const report = await checkApiDrift();
 
@@ -150,7 +195,7 @@ describe("checkApiDrift", () => {
   it("suppresses param-extra issues for params listed in allowToolExtra", async () => {
     // `/config/hub/assets` has params: ["chainId"] and allowToolExtra: ["chainId"].
     // Spec declaring no params would normally flag chainId as an extra — allowToolExtra suppresses that.
-    mockFetchJson.mockResolvedValueOnce({
+    serve({
       paths: {
         "/config/hub/assets": {
           get: { parameters: [] },
@@ -168,7 +213,7 @@ describe("checkApiDrift", () => {
   it("still flags param-extra on endpoints without allowToolExtra (control case)", async () => {
     // `/config/hub/:chainId/assets` declares chainId as a param with no allowToolExtra.
     // Spec without that param should flag drift, confirming the suppression is targeted.
-    mockFetchJson.mockResolvedValueOnce({
+    serve({
       paths: {
         "/config/hub/{chainId}/assets": {
           get: { parameters: [] },
@@ -180,6 +225,76 @@ describe("checkApiDrift", () => {
 
     expect(report.hasDrift).toBe(true);
     expect(report.summary.paramGaps).toBeGreaterThanOrEqual(1);
+  });
+
+  describe("called routes", () => {
+    // A data-API spec without drift, as the allowToolExtra test shows.
+    const CLEAN_BE = { paths: { "/config/hub/assets": { get: { parameters: [] } } } };
+    const LEVERAGE = CALLED_ROUTES[SODAX_LEVERAGE_BASE_URL];
+
+    it("flags a called route its API's spec no longer lists", async () => {
+      const bridge = specOf(CALLED_ROUTES[SODAX_BRIDGE_BASE_URL]);
+      delete bridge.paths["/bridge/submit-tx/status"];
+      serve(CLEAN_BE, { [SODAX_BRIDGE_BASE_URL]: bridge });
+
+      const report = await checkApiDrift();
+
+      expect(report.hasDrift).toBe(true);
+      expect(report.summary.routeGaps).toBe(1);
+      expect(report.details).toContain("  - GET /bridge/submit-tx/status");
+    });
+
+    it("flags a field a called route's body now requires", async () => {
+      const leverage = specOf(LEVERAGE);
+      leverage.paths["/leverage-yield/intents/deposit"].post = {
+        requestBody: { content: { "application/json": { schema: { $ref: "#/components/schemas/Dto" } } } },
+      };
+      const Dto = { type: "object", required: [...LEVERAGE["POST /leverage-yield/intents/deposit"], "x"] };
+      serve(CLEAN_BE, { [SODAX_LEVERAGE_BASE_URL]: { ...leverage, components: { schemas: { Dto } } } });
+
+      const report = await checkApiDrift();
+
+      expect(report.hasDrift).toBe(true);
+      expect(report.summary.requiredGaps).toBe(1);
+      expect(report.details).toContain('POST /leverage-yield/intents/deposit: spec now requires "x"');
+    });
+
+    it("flags an input a called route no longer requires", async () => {
+      serve(CLEAN_BE, { [SODAX_LEVERAGE_BASE_URL]: specOf({ ...LEVERAGE, "GET /leverage-yield/total-assets": [] }) });
+
+      const report = await checkApiDrift();
+
+      expect(report.hasDrift).toBe(true);
+      expect(report.summary.requiredGaps).toBe(1);
+      expect(report.details).toContain('GET /leverage-yield/total-assets: spec no longer requires "vault"');
+    });
+
+    it("reads nothing as checked when a called API's spec can't be read", async () => {
+      serve(CLEAN_BE, { [SODAX_BRIDGE_BASE_URL]: "fail" });
+
+      const report = await checkApiDrift();
+
+      expect(report.checked).toBe(false);
+      expect(report.hasDrift).toBe(false);
+    });
+
+    it("CALLED_ROUTES names every route the bridge and leverage clients call", () => {
+      // The path literals in the clients, comments stripped first: a comment may quote a route.
+      const calledIn = (...files: string[]) => {
+        const paths = files.flatMap(file => {
+          const code = readFileSync(new URL(file, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+          return [...code.matchAll(/["'`](\/[a-z][a-z/-]*)(?=["'`?$])/g)].map(match => match[1]);
+        });
+        return [...new Set(paths)].sort();
+      };
+      const recorded = (base: string, prefix: string) =>
+        [...new Set(Object.keys(CALLED_ROUTES[base]).map(key => key.split(" ")[1].replace(prefix, "")))].sort();
+
+      expect(calledIn("./bridge/bridgeApi.ts")).toEqual(recorded(SODAX_BRIDGE_BASE_URL, "/bridge"));
+      expect(calledIn("./leverage/leverageApi.ts", "./shared/intent/api.ts")).toEqual(
+        recorded(SODAX_LEVERAGE_BASE_URL, "/leverage-yield"),
+      );
+    });
   });
 });
 
@@ -202,7 +317,7 @@ describe("checkApiDrift Discord notifier", () => {
 
   it("does not POST when notify is false, even with a webhook set and drift detected", async () => {
     process.env.DISCORD_WEBHOOK_URL = "https://discord.test/webhook";
-    mockFetchJson.mockResolvedValueOnce(DRIFT_SPEC);
+    serve(DRIFT_SPEC);
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
 
@@ -214,7 +329,7 @@ describe("checkApiDrift Discord notifier", () => {
 
   it("does not POST when notify is true but DISCORD_WEBHOOK_URL is unset (staging stays silent)", async () => {
     delete process.env.DISCORD_WEBHOOK_URL;
-    mockFetchJson.mockResolvedValueOnce(DRIFT_SPEC);
+    serve(DRIFT_SPEC);
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
 
@@ -226,7 +341,7 @@ describe("checkApiDrift Discord notifier", () => {
 
   it("does not POST when notify is true and the webhook is set but there is no drift", async () => {
     process.env.DISCORD_WEBHOOK_URL = "https://discord.test/webhook";
-    mockFetchJson.mockResolvedValueOnce({ paths: {} }); // nothing to gap on → no drift
+    serve({ paths: {} }); // nothing to gap on → no drift
     const fetchSpy = vi.fn().mockResolvedValue({ ok: true, status: 204 });
     vi.stubGlobal("fetch", fetchSpy);
 
@@ -238,7 +353,7 @@ describe("checkApiDrift Discord notifier", () => {
 
   it("POSTs exactly one drift summary with username 'Drift Watcher' when notify + drift + webhook", async () => {
     process.env.DISCORD_WEBHOOK_URL = "https://discord.test/webhook";
-    mockFetchJson.mockResolvedValueOnce(DRIFT_SPEC);
+    serve(DRIFT_SPEC);
     const fetchSpy = vi.fn().mockResolvedValue({ ok: true, status: 204 });
     vi.stubGlobal("fetch", fetchSpy);
 
@@ -253,12 +368,13 @@ describe("checkApiDrift Discord notifier", () => {
     expect(payload.username).toBe("Drift Watcher");
     expect(payload.content).toContain("issue(s) across");
     expect(payload.content).toContain("Endpoint coverage:");
+    expect(payload.content).toContain("Called routes:");
     expect(payload.content.length).toBeLessThanOrEqual(1800);
   });
 
   it("swallows a network failure on the Discord POST without throwing", async () => {
     process.env.DISCORD_WEBHOOK_URL = "https://discord.test/webhook";
-    mockFetchJson.mockResolvedValueOnce(DRIFT_SPEC);
+    serve(DRIFT_SPEC);
     const fetchSpy = vi.fn().mockRejectedValue(new Error("network down"));
     vi.stubGlobal("fetch", fetchSpy);
 

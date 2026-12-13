@@ -1,9 +1,9 @@
 /**
  * API Drift Check
  *
- * Fetches the live OpenAPI spec from the SODAX API at startup (and on demand
- * via `pnpm check:drift`) and compares it to what each MCP tool claims to
- * expose. Four sub-checks run:
+ * Fetches the live OpenAPI specs from the SODAX APIs at startup (and on demand
+ * via `pnpm check:drift`) and compares them to what each MCP tool claims to
+ * expose. Five sub-checks run:
  *
  *   1. Endpoint coverage   — every spec path has a registered tool
  *   2. Param drift         — spec's query + path params match the tool's
@@ -11,8 +11,10 @@
  *   4. Response-field drift — spec's 200 response fields match the tool's
  *                             frozen contract (only for endpoints whose
  *                             service returns a typed shape)
+ *   5. Called routes       — every bridge/leverage-yield route the MCP calls
+ *                             is in its API's spec and requires what it did
  *
- * The CLI entrypoint (`src/scripts/checkDrift.ts`) exits non-zero on drift or when the spec can't be read;
+ * The CLI entrypoint (`src/scripts/checkDrift.ts`) exits non-zero on drift or when a spec can't be read;
  * the startup call in `src/index.ts` is fire-and-forget and never throws.
  *
  * When called with `{ notify: true }` (prod server startup only) and drift is
@@ -22,8 +24,8 @@
  * The notifier catches and logs its own errors — it never crashes the server.
  */
 
-import { SODAX_API_BASE_URL } from "../constants.js";
-import { type OpenApiSchema, diff, resolveResponseFields } from "./apiDriftCheckUtils.js";
+import { SODAX_API_BASE_URL, SODAX_BRIDGE_BASE_URL, SODAX_LEVERAGE_BASE_URL } from "../constants.js";
+import { type OpenApiSchema, diff, requiredFields, resolveResponseFields } from "./apiDriftCheckUtils.js";
 import { DISCORD_CONTENT_LIMIT, postToDiscord } from "./discord.js";
 import { fetchJson } from "./http.js";
 import { logger } from "./logger.js";
@@ -321,6 +323,60 @@ export const TOOL_CONTRACT: Record<EndpointKey, ToolContract> = {
   },
 };
 
+const BRIDGE_INTENT = [
+  "srcChainKey",
+  "dstChainKey",
+  "inputToken",
+  "outputToken",
+  "inputAmount",
+  "srcAddress",
+  "dstAddress",
+];
+const LEVERAGE_DEPOSIT = ["vault", "srcChainKey", "srcAddress", "inputToken", "inputAmount", "minOutputAmount"];
+
+/** The bridge and leverage-yield routes the MCP calls, as each API's spec spells them, and the inputs each requires. */
+export const CALLED_ROUTES: Record<string, Record<EndpointKey, string[]>> = {
+  [SODAX_BRIDGE_BASE_URL]: {
+    "POST /bridge/allowance/check": BRIDGE_INTENT,
+    "POST /bridge/approve": BRIDGE_INTENT,
+    "POST /bridge/intents": BRIDGE_INTENT,
+    "POST /bridge/submit-tx": ["txHash", "srcChainKey", "walletAddress", "relayData"],
+    "GET /bridge/submit-tx/status": ["txHash", "srcChainKey"],
+  },
+  [SODAX_LEVERAGE_BASE_URL]: {
+    "GET /leverage-yield/apr/effective": ["vault"],
+    "GET /leverage-yield/total-assets": ["vault"],
+    "GET /leverage-yield/preview/redeem": ["vault", "shares"],
+    "GET /leverage-yield/preview/withdraw": ["vault", "assets"],
+    "POST /leverage-yield/quote/deposit": ["vault", "tokenSrc", "tokenSrcChainKey", "amount", "quoteType"],
+    "POST /leverage-yield/quote/withdraw": [
+      "vault",
+      "srcChainKey",
+      "tokenDst",
+      "tokenDstChainKey",
+      "amount",
+      "quoteType",
+    ],
+    "POST /leverage-yield/allowance/check": LEVERAGE_DEPOSIT,
+    "POST /leverage-yield/approve": LEVERAGE_DEPOSIT,
+    "POST /leverage-yield/intents/deposit": LEVERAGE_DEPOSIT,
+    "POST /leverage-yield/intents/withdraw": [
+      "vault",
+      "srcChainKey",
+      "srcAddress",
+      "dstChainKey",
+      "outputToken",
+      "inputAmount",
+      "minOutputAmount",
+    ],
+    "GET /leverage-yield/deadline": [],
+    "POST /leverage-yield/submit-tx": ["txHash", "srcChainKey", "walletAddress", "intent", "relayData", "operation"],
+    "GET /leverage-yield/submit-tx/status": ["txHash", "srcChainKey"],
+    "POST /leverage-yield/intents/packet": ["chainId", "fillTxHash"],
+    "POST /leverage-yield/intents/submit": ["chainId", "txHash"],
+  },
+};
+
 interface OpenApiParameter {
   name: string;
   in: "query" | "path" | "header" | "cookie";
@@ -329,6 +385,7 @@ interface OpenApiParameter {
 
 interface OpenApiOperation {
   parameters?: OpenApiParameter[];
+  requestBody?: { content?: { "application/json"?: { schema?: OpenApiSchema } } };
   responses?: {
     "200"?: {
       content?: {
@@ -354,12 +411,14 @@ interface DriftIssue {
 }
 
 export interface DriftReport {
-  /** False when the OpenAPI spec couldn't be fetched or parsed: nothing was compared. */
+  /** False when an OpenAPI spec couldn't be fetched or parsed: nothing was compared. */
   checked: boolean;
   hasDrift: boolean;
   summary: {
     totalEndpoints: number;
     endpointGaps: number;
+    /** Called bridge/leverage-yield routes missing from their API's spec. */
+    routeGaps: number;
     paramGaps: number;
     requiredGaps: number;
     fieldGaps: number;
@@ -391,23 +450,27 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
   const emptyReport: DriftReport = {
     checked: false,
     hasDrift: false,
-    summary: { totalEndpoints: 0, endpointGaps: 0, paramGaps: 0, requiredGaps: 0, fieldGaps: 0, uncovered: 0 },
+    summary: {
+      totalEndpoints: 0,
+      endpointGaps: 0,
+      routeGaps: 0,
+      paramGaps: 0,
+      requiredGaps: 0,
+      fieldGaps: 0,
+      uncovered: 0,
+    },
     details: "",
   };
 
-  let spec: OpenApiSpec;
+  const bases = Object.keys(CALLED_ROUTES);
+  let specs: OpenApiSpec[];
   try {
-    spec = await fetchJson<OpenApiSpec>(`${SODAX_API_BASE_URL}/docs-json`, { timeout: 10000 });
+    specs = await Promise.all([SODAX_API_BASE_URL, ...bases].map(readSpec));
   } catch (error) {
-    logger.warn({ err: error }, "API drift check could not fetch the OpenAPI spec");
+    logger.warn({ err: error }, "API drift check could not read an OpenAPI spec");
     return emptyReport;
   }
-
-  // A spec without paths has nothing to compare: a stub, not a clean bill.
-  if (!spec?.paths || Object.keys(spec.paths).length === 0) {
-    logger.warn("API drift check could not parse the OpenAPI spec");
-    return emptyReport;
-  }
+  const [spec, ...calledSpecs] = specs;
 
   const components = spec.components?.schemas;
 
@@ -522,24 +585,29 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
     }
   }
 
-  const hasDrift =
-    endpointGaps.length > 0 || paramIssues.length > 0 || requiredIssues.length > 0 || fieldIssues.length > 0;
+  // ── 5. Called routes ──────────────────────────────────────────────────
+  const called = bases.map((base, i) => checkCalledRoutes(calledSpecs[i], CALLED_ROUTES[base]));
+  const routeGaps = called.flatMap(c => c.routeGaps);
+  requiredIssues.push(...called.flatMap(c => c.requiredIssues));
 
   // ── Output ────────────────────────────────────────────────────────────
-  const total = coveredKeys.length + endpointGaps.length;
+  const total = coveredKeys.length + endpointGaps.length + Object.values(CALLED_ROUTES).flatMap(Object.keys).length;
 
-  const issueCount = endpointGaps.length + paramIssues.length + requiredIssues.length + fieldIssues.length;
+  const issueCount =
+    endpointGaps.length + routeGaps.length + paramIssues.length + requiredIssues.length + fieldIssues.length;
+  const hasDrift = issueCount > 0;
 
   const summary: DriftReport["summary"] = {
     totalEndpoints: total,
     endpointGaps: endpointGaps.length,
+    routeGaps: routeGaps.length,
     paramGaps: paramIssues.length,
     requiredGaps: requiredIssues.length,
     fieldGaps: fieldIssues.length,
     uncovered: uncovered.length,
   };
 
-  const details = buildDriftReportText(endpointGaps, paramIssues, requiredIssues, fieldIssues);
+  const details = buildDriftReportText(endpointGaps, routeGaps, paramIssues, requiredIssues, fieldIssues);
   if (!hasDrift) {
     logger.info({ "drift.endpoints": total, "drift.uncovered": uncovered.length }, "API drift check passed");
   } else {
@@ -567,6 +635,42 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
   return { checked: true, hasDrift, summary, details };
 }
 
+/** A spec with paths, or a throw: a stub is not a clean bill. */
+async function readSpec(base: string): Promise<OpenApiSpec> {
+  const spec = await fetchJson<OpenApiSpec>(`${base}/docs-json`, { timeout: 10000 });
+  if (!spec?.paths || Object.keys(spec.paths).length === 0) throw new Error(`${base}/docs-json lists no paths`);
+  return spec;
+}
+
+/** The called routes missing from `spec`, and those whose required inputs differ from the recorded ones. */
+function checkCalledRoutes(
+  spec: OpenApiSpec,
+  routes: Record<EndpointKey, string[]>,
+): { routeGaps: EndpointKey[]; requiredIssues: DriftIssue[] } {
+  const routeGaps: EndpointKey[] = [];
+  const requiredIssues: DriftIssue[] = [];
+  for (const [key, recorded] of Object.entries(routes)) {
+    const [method, path] = key.split(" ");
+    const op = spec.paths[restoreOpenApiPath(path, spec.paths)]?.[method.toLowerCase()];
+    if (!op) {
+      routeGaps.push(key);
+      continue;
+    }
+    const required = [
+      ...(op.parameters ?? []).filter(p => (p.in === "query" || p.in === "path") && p.required).map(p => p.name),
+      ...requiredFields(op.requestBody?.content?.["application/json"]?.schema, spec.components?.schemas),
+    ];
+    const { missing, extra } = diff(recorded, required);
+    for (const name of missing) {
+      requiredIssues.push({ endpoint: key, kind: "required-missing", detail: `spec now requires "${name}"` });
+    }
+    for (const name of extra) {
+      requiredIssues.push({ endpoint: key, kind: "required-extra", detail: `spec no longer requires "${name}"` });
+    }
+  }
+  return { routeGaps, requiredIssues };
+}
+
 /**
  * Given a normalized path like `/config/hub/:chainId/assets`, find the
  * matching raw key (`/config/hub/{chainId}/assets`) in the spec's paths
@@ -582,6 +686,7 @@ function restoreOpenApiPath(normalized: string, paths: OpenApiSpec["paths"]): st
 /** The detailed drift issues as plain text, for the log record, the CLI and the Discord fenced block. */
 function buildDriftReportText(
   endpointGaps: EndpointKey[],
+  routeGaps: EndpointKey[],
   paramIssues: DriftIssue[],
   requiredIssues: DriftIssue[],
   fieldIssues: DriftIssue[],
@@ -591,6 +696,11 @@ function buildDriftReportText(
     lines.push(`Endpoint coverage — ${endpointGaps.length} endpoint(s) have no MCP tool:`);
     for (const key of endpointGaps) lines.push(`  - ${key}`);
     lines.push("  → Add a tool in src/tools/sodaxApi.ts and a contract entry in src/services/apiDriftCheck.ts");
+  }
+  if (routeGaps.length > 0) {
+    lines.push(`Called routes — ${routeGaps.length} route(s) the MCP calls are not in their API's spec:`);
+    for (const key of routeGaps) lines.push(`  - ${key}`);
+    lines.push("  → Fix the client in src/services/{bridge,leverage,shared/intent} and its CALLED_ROUTES entry");
   }
   if (paramIssues.length > 0) {
     lines.push(`Param drift — ${paramIssues.length} issue(s):`);
@@ -613,12 +723,14 @@ function buildDriftReportText(
  * the whole payload stays within `DISCORD_CONTENT_LIMIT`.
  */
 function buildDiscordContent(summary: DriftReport["summary"], reportText: string): string {
-  const issueCount = summary.endpointGaps + summary.paramGaps + summary.requiredGaps + summary.fieldGaps;
+  const issueCount =
+    summary.endpointGaps + summary.routeGaps + summary.paramGaps + summary.requiredGaps + summary.fieldGaps;
   const header = [
     "**⚠️ API Drift Detected**",
     `${issueCount} issue(s) across ${summary.totalEndpoints} endpoint(s)`,
     "",
     `• Endpoint coverage: ${summary.endpointGaps}`,
+    `• Called routes: ${summary.routeGaps}`,
     `• Param drift: ${summary.paramGaps}`,
     `• Required-flag drift: ${summary.requiredGaps}`,
     `• Response-field drift: ${summary.fieldGaps}`,
