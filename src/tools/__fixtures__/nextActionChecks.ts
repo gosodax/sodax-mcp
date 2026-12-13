@@ -217,6 +217,15 @@ export function contractBreaks(
   }
   for (const { call, fill } of callsOf(nextAction)) breaks.push(...callBreaks(call, fill));
   if (from && AFTER_SEND_TOOLS.includes(from) && asksToResend(nextStep)) breaks.push("asks to send again after a send");
+  // A tool the sentence says to call, in the clause that says "call", is one the action calls. A done calls nothing:
+  // its sentence may point at a read, or at the agent's own call a resolved token goes back to.
+  if (nextAction.type !== "done") {
+    const called: string[] = callsOf(nextAction).map(({ call }) => call.tool);
+    for (const [, tool] of nextStep.matchAll(/\b[Cc]all\b[^.;:]*?\b(sodax_[a-z_]+)/g)) {
+      if (!called.includes(tool)) breaks.push(`the sentence says to call ${tool}, which the action doesn't`);
+    }
+  }
+  if (nextAction.type === "done" && /\bask the user\b/i.test(nextStep)) breaks.push("a done that asks the user");
   return breaks;
 }
 
