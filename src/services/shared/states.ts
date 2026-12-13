@@ -33,11 +33,30 @@ export type NeedsSupport =
   /** The hub ran the transaction's packet but the lending pool did not do the action: nothing moved back by itself. */
   | "hub_refused";
 
+/**
+ * Where an in-progress action is: a service's own step, a sent cancel, a refund past the deadline, or a step not known
+ * here.
+ */
+export const STAGES = [
+  "relaying",
+  "relayed",
+  "posting_execution",
+  "posted_execution",
+  "cancelling",
+  "refunding",
+  "unknown",
+] as const;
+export type Stage = (typeof STAGES)[number];
+
+/** A service's status as a stage: one of its `steps`, else `unknown`, waited on until the wait's bound. */
+export const stageOf = (status: string, steps: readonly Stage[]): Stage =>
+  steps.find(step => step === status) ?? "unknown";
+
 export type FollowState =
   /** No record for that id here: it expired, or this server restarted. */
   | { status: "not_found" }
   | { status: "pending"; reason: "not_mined" | "submitted" | "queued"; retryAfterSec: number }
-  | { status: "in_progress"; stage: string; hubTxHash?: string; retryAfterSec: number }
+  | { status: "in_progress"; stage: Stage; hubTxHash?: string; retryAfterSec: number }
   | {
       status: "delivered";
       arrival: Arrival;

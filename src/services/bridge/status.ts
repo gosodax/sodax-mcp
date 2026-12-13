@@ -1,6 +1,6 @@
 /** A bridge's state from the record kept at prepare and the bridge service's row for its transaction. Pure. */
 
-import { type FollowState, RETRY_AFTER_SEC, executedOnSend } from "../shared/states.js";
+import { type FollowState, RETRY_AFTER_SEC, executedOnSend, stageOf } from "../shared/states.js";
 import { isHubChain } from "../sodax.js";
 import type { BridgeTxStatus } from "./bridgeApi.js";
 import type { BridgeRecord } from "./records.js";
@@ -40,7 +40,7 @@ export function bridgeState(record: BridgeRecord, row: BridgeTxStatus): FollowSt
     default:
       return {
         status: "in_progress",
-        stage: row.status === "relaying" || row.status === "relayed" ? row.status : "unknown",
+        stage: stageOf(row.status, ["relaying", "relayed"]),
         retryAfterSec: RETRY_AFTER_SEC,
       };
   }

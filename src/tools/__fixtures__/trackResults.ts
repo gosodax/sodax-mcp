@@ -2,7 +2,7 @@
 
 import type { MmAction } from "../../services/moneyMarket/types.js";
 import type { CancelResult } from "../../services/shared/intent/cancel.js";
-import type { FollowState, NeedsSupport } from "../../services/shared/states.js";
+import { type FollowState, type NeedsSupport, STAGES } from "../../services/shared/states.js";
 import { trackDecision as bridgeTrackDecision } from "../decisions/bridge.js";
 import { trackDecision as mmTrackDecision } from "../decisions/moneyMarket.js";
 import { trackDecision } from "../decisions/swap.js";
@@ -31,9 +31,7 @@ export const STATES: FollowState[] = [
   { status: "pending", reason: "not_mined", retryAfterSec: 15 },
   { status: "pending", reason: "submitted", retryAfterSec: 15 },
   { status: "pending", reason: "queued", retryAfterSec: 15 },
-  { status: "in_progress", stage: "relaying", retryAfterSec: 15 },
-  { status: "in_progress", stage: "cancelling", retryAfterSec: 15 },
-  { status: "in_progress", stage: "refunding", retryAfterSec: 15 },
+  ...STAGES.map(stage => ({ status: "in_progress" as const, stage, retryAfterSec: 15 })),
   { status: "delivered", arrival: "confirmed", dstTxHash: "0xdd" },
   { status: "delivered", arrival: "final_hop", hubTxHash: HUB_TX, retryAfterSec: 15 },
   { status: "delivered", arrival: "final_hop", hubTxHash: HUB_TX },

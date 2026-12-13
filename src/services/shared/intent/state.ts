@@ -6,12 +6,12 @@
 import { EVM_TX_HASH_PATTERN, sameHex as same } from "../../../constants.js";
 import { intentHash, isHubChain } from "../../sodax.js";
 import { LAST_ANSWER_MS } from "../recordStore.js";
-import { type FollowState, RETRY_AFTER_SEC } from "../states.js";
+import { type FollowState, RETRY_AFTER_SEC, type Stage, stageOf } from "../states.js";
 import type { IntentRecord } from "./records.js";
 import type { SubmitTxStatus } from "./types.js";
 
 /** The swap service's steps between queued and solved, in order. */
-const STAGES: readonly string[] = ["relaying", "relayed", "posting_execution", "posted_execution"];
+const STEPS: readonly Stage[] = ["relaying", "relayed", "posting_execution", "posted_execution"];
 /** An intent is followed this long past its deadline: its refund starts within it. */
 export const INTENT_GRACE_MS = 30 * 60 * 1000;
 /** How long past its deadline a quote is kept: through the grace it is followed for, then its last answer. */
@@ -87,7 +87,7 @@ export function intentState(record: IntentRecord, row: SubmitTxStatus): FollowSt
       // A status added upstream is waited on like a step: the wait's bound ends it.
       return {
         status: "in_progress",
-        stage: STAGES.includes(row.status) ? row.status : "unknown",
+        stage: stageOf(row.status, STEPS),
         ...(hubTxHash && { hubTxHash }),
         retryAfterSec: RETRY_AFTER_SEC,
       };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { FollowState } from "../shared/states.js";
+import type { FollowState, Stage } from "../shared/states.js";
 import type { BridgeTxStatus } from "./bridgeApi.js";
 import type { BridgeRecord } from "./records.js";
 import { bridgeState } from "./status.js";
@@ -15,7 +15,7 @@ const record = (srcChainKey: string, dstChainKey: string): BridgeRecord => ({
   relayData: { address: "0x0", payload: "0x" },
 });
 const FROM_SPOKE = record("0xa4b1.arbitrum", "0x2105.base");
-const waiting = (stage: string): FollowState => ({ status: "in_progress", stage, retryAfterSec: 15 });
+const waiting = (stage: Stage): FollowState => ({ status: "in_progress", stage, retryAfterSec: 15 });
 const executed = (dstIntentTxHash?: string): BridgeTxStatus => ({
   status: "executed",
   ...(dstIntentTxHash && { result: { dstIntentTxHash } }),
