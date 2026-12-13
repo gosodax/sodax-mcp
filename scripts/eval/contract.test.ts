@@ -22,12 +22,7 @@ vi.mock("../../src/services/solver.js", () => ({
   getSolverOracle: async () => Promise.reject(new Error("no oracle")),
 }));
 
-// The hub took every deposit it ran: its calls ran and created the intent.
-vi.mock("../../src/services/shared/hubTx.js", () => ({
-  hookFailedIn: async () => false,
-  createdIntentIn: async () => true,
-  clearHubReceipts: () => undefined,
-}));
+vi.mock("../../src/services/shared/hubTx.js");
 
 await initSodax();
 

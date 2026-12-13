@@ -35,11 +35,7 @@ vi.mock("../sentTx.js", async importOriginal => ({
   checkSent: vi.fn(),
 }));
 
-vi.mock("../hubTx.js", () => ({
-  hookFailedIn: vi.fn(),
-  createdIntentIn: vi.fn(),
-  clearHubReceipts: () => undefined,
-}));
+vi.mock("../hubTx.js");
 
 await initSodax();
 
@@ -87,7 +83,6 @@ beforeEach(() => {
   vi.mocked(relaySpokeTx).mockResolvedValue(true);
   vi.mocked(getSolvedPacket).mockRejectedValue(new ActionError("UPSTREAM_UNAVAILABLE", "504"));
   vi.mocked(checkSent).mockResolvedValue("ok");
-  vi.mocked(createdIntentIn).mockReset().mockResolvedValue(true);
 });
 afterEach(() => vi.useRealTimers());
 

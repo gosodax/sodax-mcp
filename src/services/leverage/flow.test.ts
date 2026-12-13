@@ -29,11 +29,7 @@ vi.mock("../shared/sentTx.js", async importOriginal => ({
   checkSent: vi.fn(),
 }));
 
-vi.mock("../shared/hubTx.js", () => ({
-  hookFailedIn: vi.fn(),
-  createdIntentIn: vi.fn(),
-  clearHubReceipts: () => undefined,
-}));
+vi.mock("../shared/hubTx.js");
 
 await initSodax();
 
@@ -71,7 +67,6 @@ beforeEach(() => {
   vi.mocked(relaySpokeTx).mockResolvedValue(true);
   clearSubmitMemo();
   vi.mocked(checkSent).mockResolvedValue("ok");
-  vi.mocked(createdIntentIn).mockResolvedValue(true);
 });
 
 afterEach(() => {

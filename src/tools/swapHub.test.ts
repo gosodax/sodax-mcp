@@ -17,11 +17,7 @@ vi.mock("../services/shared/sentTx.js", async importOriginal => {
   const original = await importOriginal<typeof import("../services/shared/sentTx.js")>();
   return { ...original, checkSent: vi.fn(original.checkSent) };
 });
-vi.mock("../services/shared/hubTx.js", () => ({
-  hookFailedIn: async () => false,
-  createdIntentIn: async () => true,
-  clearHubReceipts: () => undefined,
-}));
+vi.mock("../services/shared/hubTx.js");
 
 await initSodax();
 
