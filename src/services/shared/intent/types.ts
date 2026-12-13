@@ -1,7 +1,7 @@
 /** The intent and its backend row, as the swap and leverage-yield APIs return them, checked with zod. */
 
 import { z } from "zod";
-import { EVM_ADDRESS_PATTERN, EVM_TX_HASH_PATTERN } from "../../../constants.js";
+import { EVM_ADDRESS_PATTERN, EVM_TX_HASH_PATTERN, TX_HASH_PATTERN } from "../../../constants.js";
 import type { PartnerFee } from "../../partnerFee.js";
 import { type EvmTx, evmTxSchema } from "../evmTx.js";
 
@@ -39,9 +39,6 @@ export type BuiltIntent = z.infer<typeof builtIntentSchema>;
 
 export type Intent = BuiltIntent["intent"];
 
-// Non-EVM destinations have their own fill hash formats.
-export const FILL_TX_HASH = /^[A-Za-z0-9:_-]{1,128}$/;
-
 // Only what track and cancel act on; `userMessage` and `failureReason` are upstream text and stay out.
 // A hash that doesn't look like one is dropped, not passed on.
 export const submitTxStatusSchema = z.object({
@@ -54,7 +51,7 @@ export const submitTxStatusSchema = z.object({
     result: z
       .object({
         dstIntentTxHash: z.string().regex(EVM_TX_HASH_PATTERN).optional().catch(undefined),
-        fillTxHash: z.string().regex(FILL_TX_HASH).optional().catch(undefined),
+        fillTxHash: z.string().regex(TX_HASH_PATTERN).optional().catch(undefined),
         // The intent the service followed for this transaction, once it knows it.
         intent_hash: z.string().regex(EVM_TX_HASH_PATTERN).optional().catch(undefined),
       })

@@ -18,7 +18,7 @@
  */
 
 import { z } from "zod";
-import { SODAX_RELAY_BASE_URL } from "../constants.js";
+import { SODAX_RELAY_BASE_URL, TX_HASH_PATTERN } from "../constants.js";
 import type { RelayGetPacketResponse, RelayPacketsResponse, RelaySubmitResponse } from "../types.js";
 import { BadResponseError, HttpError, fetchJson, timedFetch } from "./http.js";
 import { logger } from "./logger.js";
@@ -46,7 +46,6 @@ interface GetPacketParams {
 
 const RELAY_TIMEOUT_MS = 30_000;
 const PACKET_READ_MS = 8_000;
-const TX_HASH = /^[A-Za-z0-9:_-]{1,128}$/;
 
 /**
  * The relay returns a JSON body for every outcome, including 404 (used for
@@ -146,7 +145,7 @@ const packetsSchema = z.object({
       dst_chain_id: z.union([z.number(), z.string()]).transform(String),
       status: z.string(),
       // A hash that can't be one is none, as for an executed packet without one.
-      dst_tx_hash: z.string().regex(TX_HASH).optional().catch(undefined),
+      dst_tx_hash: z.string().regex(TX_HASH_PATTERN).optional().catch(undefined),
       src_address: z.string().optional().catch(undefined),
       dst_address: z.string().optional().catch(undefined),
       payload: z.string().optional().catch(undefined),

@@ -346,6 +346,31 @@ describe("trackMoneyMarket", () => {
       expect(await track(id)).toMatchObject({ status: "delivered", arrival: "confirmed", hubTxHash: HUB_TX });
     });
 
+    describe("a withdraw whose transaction has another wallet's packet to the hub first", () => {
+      const hubWallet = receipts.withdraw.hubWallet;
+      const toHub = { dst_chain_id: 146, status: "executed", src_address: SENDER, payload: PAYLOAD };
+      const other = { ...toHub, dst_address: OTHER_WALLET, dst_tx_hash: `0x${"3".repeat(64)}` };
+
+      it("follows its own packet whose sender the packet doesn't say, once its chain shows it", async () => {
+        const { id } = await prepare("withdraw");
+        const own = { ...toHub, dst_address: hubWallet, dst_tx_hash: HUB_TX, src_address: "someone" };
+        relayHas({ success: true, data: [other, own] });
+        vi.mocked(getEvmReceipt).mockResolvedValue(receipts.withdraw.receipt);
+        expect(await track(id)).toMatchObject({ status: "delivered", arrival: "final_hop", hubTxHash: HUB_TX });
+        expect(checkSent).toHaveBeenCalledOnce();
+        expect(getEvmReceipt).toHaveBeenCalledExactlyOnceWith("sonic", HUB_TX);
+      });
+
+      it("refuses it as another's when no packet to the hub is or may be its own", async () => {
+        const { id } = await prepare("withdraw");
+        const another = { ...other, dst_tx_hash: `0x${"4".repeat(64)}`, payload: "0xdeadbeef" };
+        relayHas({ success: true, data: [other, { ...another, dst_address: hubWallet }] });
+        await expect(track(id)).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { reason: "other" } });
+        expect(submitRelayTx).not.toHaveBeenCalled();
+        expect(getEvmReceipt).not.toHaveBeenCalled();
+      });
+    });
+
     it("a withdraw whose pool event pays less than it asked goes to a person", async () => {
       const { id } = await prepare("withdraw");
       vi.mocked(getEvmReceipt).mockResolvedValue(offBy("withdraw", -1n));

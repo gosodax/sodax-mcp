@@ -17,7 +17,7 @@ import type {
   CreateBridgeIntentResponseV2,
 } from "@sodax/types";
 import { z } from "zod";
-import { EVM_ADDRESS_PATTERN, SODAX_BRIDGE_BASE_URL } from "../../constants.js";
+import { EVM_ADDRESS_PATTERN, SODAX_BRIDGE_BASE_URL, TX_HASH_PATTERN } from "../../constants.js";
 import { HttpError, fetchJson, fetchJsonOrNull, routeOf } from "../http.js";
 import { logger, redact } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
@@ -55,9 +55,6 @@ const submitSchema = accepting<BridgeSubmitTxResponseV2>()(
   z.object({ success: z.boolean(), data: z.object({ status: z.enum(["inserted", "duplicate"]) }).optional() }),
 );
 
-// A transaction hash as any chain spells it: never free text.
-const DELIVERY_TX_HASH = /^[A-Za-z0-9:_-]{1,128}$/;
-
 // Only what tracking acts on: `userMessage` and `failureReason` are upstream text and stay out. A hash that doesn't
 // look like one is dropped, not passed on.
 const statusSchema = accepting<BridgeSubmitTxStatusResponseV2>()(
@@ -69,7 +66,7 @@ const statusSchema = accepting<BridgeSubmitTxStatusResponseV2>()(
       abandonedAt: z.string().max(64).optional(),
       // Where the relay delivered the transaction: the hub tx from a spoke, the destination chain's own from Sonic,
       // in that chain's spelling (base58 on Solana, a txid without 0x on Bitcoin).
-      result: z.object({ dstIntentTxHash: z.string().regex(DELIVERY_TX_HASH).optional().catch(undefined) }).optional(),
+      result: z.object({ dstIntentTxHash: z.string().regex(TX_HASH_PATTERN).optional().catch(undefined) }).optional(),
     }),
   }),
 );
