@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ARBITRUM, ORPHAN_RESERVE, USDC_RESERVE, summary } from "../../services/moneyMarket/__fixtures__/reads.js";
 import type { Market } from "../../services/moneyMarket/reserves.js";
@@ -435,6 +436,10 @@ describe("what follows a tracked money market action", () => {
         nextAction: { type: "done" },
       });
       expect(decision.nextStep).toContain("It paid nothing out and took nothing from the position");
+      // The contract's `held` must not read as funds SODAX holds here.
+      expect(readFileSync("src/public/next-action.md", "utf8").replace(/\s+/g, " ")).toContain(
+        "a money market withdraw or borrow the pool didn't carry out moved nothing",
+      );
       expect(decision.nextStep).not.toContain("hub wallet");
       expect(decision.nextStep).toContain(`give the transaction hash ${TX}`);
       expect(decision.nextStep).toContain(NO_RESEND(action));
