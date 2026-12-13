@@ -14,14 +14,20 @@ import {
   type IntentSummary,
   type ReadyIntent,
   checkIntent,
-  hubWalletOf,
   keepIntent,
   legOf,
   priceIntent,
 } from "../shared/intent/prepare.js";
 import type { IntentRequest } from "../shared/intent/types.js";
 import { intentToken } from "../shared/intent/verify.js";
-import { type AddressField, addressesNeeded, resolveAddresses, resolveSide, sourceFor } from "../shared/sides.js";
+import {
+  type AddressField,
+  addressesNeeded,
+  hubWalletOf,
+  resolveAddresses,
+  resolveSide,
+  sourceFor,
+} from "../shared/sides.js";
 import { parseUnits } from "../shared/units.js";
 import { SWAP } from "./flow.js";
 import { buildApprove, buildIntent, checkAllowance, getQuote } from "./swapsApi.js";

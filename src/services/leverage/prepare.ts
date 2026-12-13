@@ -20,7 +20,6 @@ import {
   type Priced,
   type ReadyIntent,
   checkIntent,
-  hubWalletOf,
   keepIntent,
   legOf,
   priceIntent,
@@ -36,6 +35,7 @@ import {
   chainConfigOf,
   checkNotHubWallet,
   checkSenderAddress,
+  hubWalletOf,
   resolveAddresses,
   resolveSide,
 } from "../shared/sides.js";
@@ -54,7 +54,7 @@ import {
   getWithdrawQuote,
   previewWithdraw,
 } from "./leverageApi.js";
-import { depositHubWallets, positions, sharesHeld } from "./position.js";
+import { depositChains, positions, sharesHeld } from "./position.js";
 import { type Vault, type VaultFacts, resolveVault, vaultFacts, withVaultSize } from "./vaults.js";
 
 export type Operation = IntentOperation;
@@ -342,7 +342,7 @@ async function sharesToSell(
 async function readyToSign(holding: Holding | undefined, toAddress: string | undefined, needed: () => ActionError) {
   if (!holding || !toAddress) throw needed();
   await LEVERAGE.records.checkRoom();
-  const notHub = checkNotHubWallet(toAddress, () => depositHubWallets(holding.fromAddress), "toAddress");
+  const notHub = checkNotHubWallet(toAddress, holding.fromAddress, depositChains, "toAddress");
   notHub.catch(() => {});
   return { ...holding, toAddress, notHub };
 }

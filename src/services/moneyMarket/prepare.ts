@@ -15,10 +15,15 @@ import { alertOperator } from "../shared/alerts.js";
 import { chainRead, logRelayData } from "../shared/chain.js";
 import { type Recipient, checkAccountExists, checkRecipient, readRecipient } from "../shared/destination.js";
 import { ActionError } from "../shared/errors.js";
-import { hubWalletOf } from "../shared/intent/prepare.js";
 import { ask, pickOr } from "../shared/recovery.js";
 import { chainOptions, checkAddress, resolveChain, resolveExactly, toChain } from "../shared/resolver.js";
-import { addressesNeeded, checkNotBurnAddress, checkNotHubWallet, checkSenderAddress } from "../shared/sides.js";
+import {
+  addressesNeeded,
+  checkNotBurnAddress,
+  checkNotHubWallet,
+  checkSenderAddress,
+  hubWalletOf,
+} from "../shared/sides.js";
 import { approveSpender, approveTxs, withApproves } from "../shared/sources/evm.js";
 import { pinnedSourceOf } from "../shared/sources/index.js";
 import { builtDeposit, toNonEvmStep } from "../shared/sources/nonEvm.js";
@@ -229,7 +234,7 @@ async function readOut(action: MmOutAction, input: MmBorrowInput, partnerFee: Pa
   // Read together, awaited in turn: a read that fails is thrown, even after a refusal as too large (`withinAll`).
   const position = positionOf(chain.key, address);
   const payout = payoutRoom(side.chain.key, token.address);
-  const notHub = input.toAddress ? notHubWallet(toAddress, address) : undefined;
+  const notHub = input.toAddress ? checkNotHubWallet(toAddress, address, addressChains, "toAddress") : undefined;
   for (const read of [position, payout, notHub]) read?.catch(() => {});
   const reserve = await reserveOf(side);
   const { summary } = await position;
@@ -375,7 +380,7 @@ function targetReads(target: ReturnType<typeof positionTarget>, chain: ChainInfo
   if (!target) return {};
   return {
     sender: hubWalletOf(chain.key, address),
-    notHub: notHubWallet(target.address, address),
+    notHub: checkNotHubWallet(target.address, address, addressChains, "toAddress"),
     owned: checkAccountExists({
       chainKey: target.chain.key,
       chainType: target.type,
@@ -503,14 +508,6 @@ function recipientOf(
   checkNotBurnAddress(toAddress, to, toType, input.toAddress ? "toAddress" : "address");
   return toAddress;
 }
-
-/** Results show the signer's hub wallets beside its address, one per chain it is an address on. */
-const notHubWallet = (toAddress: string, signer: string) =>
-  checkNotHubWallet(
-    toAddress,
-    () => Promise.all(addressChains(signer).map(({ key }) => hubWalletOf(key, signer))),
-    "toAddress",
-  );
 
 /** A payout goes only to a spoke a source is pinned for, where the vault's share can be read: the refusal names those. */
 function checkPayoutChain(action: MmOutAction, { chain, token }: ChainSide, field: string): void {
