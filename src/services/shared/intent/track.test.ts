@@ -345,15 +345,22 @@ describe("trackIntent", () => {
     expect(await track(id)).toMatchObject({ status: "in_progress", stage: "relayed" });
   });
 
-  it.each([
-    ["this quote's intent", intentHash(FROM_SPOKE.intent)],
-    ["another's intent", `0x${"e".repeat(64)}`],
-  ])("hands a batch of transfers to a person, though its row names %s", async (_, followed) => {
+  it("hands a batch of transfers to a person, though its row names another's intent", async () => {
     const { id } = await prepare();
-    const row = { status: "relayed", result: { dstIntentTxHash: HUB_TX, intent_hash: followed } };
+    const row = { status: "relayed", result: { dstIntentTxHash: HUB_TX, intent_hash: `0x${"e".repeat(64)}` } };
     vi.mocked(getSubmitTxStatus).mockResolvedValue(row);
     vi.mocked(checkSent).mockResolvedValue("multiple");
     expect(await track(id)).toMatchObject({ status: "needs_support", reason: "multiple_messages", alerted: true });
+    expect(submitTx).not.toHaveBeenCalled();
+  });
+
+  it("takes a row naming this quote's intent without reading the chain", async () => {
+    const { id } = await prepare();
+    const row = { status: "relayed", result: { dstIntentTxHash: HUB_TX, intent_hash: intentHash(FROM_SPOKE.intent) } };
+    vi.mocked(getSubmitTxStatus).mockResolvedValue(row);
+    vi.mocked(checkSent).mockResolvedValue("multiple");
+    expect(await track(id)).toMatchObject({ status: "in_progress", stage: "relayed" });
+    expect(checkSent).not.toHaveBeenCalled();
     expect(submitTx).not.toHaveBeenCalled();
   });
 

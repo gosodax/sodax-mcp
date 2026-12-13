@@ -153,12 +153,9 @@ describe("cancelIntent", () => {
     expect(buildCancel).not.toHaveBeenCalled();
   });
 
-  it("builds no cancel for a swap in a batch of transfers, though its row names this quote's intent", async () => {
+  it("builds no cancel for a swap in a batch of transfers whose row names no intent", async () => {
     const { id } = await prepare();
-    vi.mocked(getSubmitTxStatus).mockResolvedValue({
-      status: "failed",
-      result: { dstIntentTxHash: HUB_TX, intent_hash: intentHash(FROM_SPOKE.intent) },
-    });
+    vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "failed", result: { dstIntentTxHash: HUB_TX } });
     chainShows("unseen", "multiple");
     await expect(cancel(id)).rejects.toMatchObject({ code: "SWAP_REJECTED", retryable: false });
     expect(buildCancel).not.toHaveBeenCalled();

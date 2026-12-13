@@ -4,10 +4,10 @@ import { runWithRequestContext } from "../requestContext.js";
 import { initSodax } from "../sodax.js";
 import { clearAlerts } from "./alerts.js";
 import { ActionError } from "./errors.js";
-import { type Followed, clearSubmitMemo, follow, ownRow } from "./follow.js";
+import { type Followed, clearSubmitMemo, follow, ownRow, shown } from "./follow.js";
 import { MemoryRecordBackend, Records, type StoredRecord } from "./recordStore.js";
 import { toChain } from "./resolver.js";
-import { checkSent } from "./sentTx.js";
+import { type SentTx, checkSent } from "./sentTx.js";
 import { pinnedSourceOf } from "./sources/index.js";
 import type { Source } from "./sources/types.js";
 import type { FollowState } from "./states.js";
@@ -194,28 +194,21 @@ describe("follow", () => {
       });
     });
 
-    // Tracked again after a restart (the read memo is gone), past the wait, while the node is rate-limiting.
-    it("keeps the row's word where it says whose it is while the chain can't be read, and looks again later", async () => {
+    it("takes a row naming the record's own transfer without reading the chain, whatever it would show", async () => {
       const of = { ...OF, belongs: () => true };
       const record = (await asKey(() => records.get(kept.id))) as StoredRecord;
       const sent = { record, source: SOURCE, txHash: TX };
-      expect(await tracked(of)).toEqual(relaying);
-      clearSubmitMemo();
-      vi.setSystemTime(NOW + WAIT_MS);
-      status.mockResolvedValue({ state: delivered });
       vi.mocked(checkSent).mockRejectedValue(new ActionError("CHAIN_UNAVAILABLE", "rpc"));
-      expect(await tracked(of)).toEqual(delivered);
-      expect(await asKey(() => ownRow(of, sent))).toEqual({ state: delivered });
-      // Not taken as read: a call that can read the chain still finds a batch.
+      expect(await tracked(of)).toEqual(relaying);
+      expect(await asKey(() => ownRow(of, sent))).toEqual({ state: relaying });
       vi.mocked(checkSent).mockResolvedValue("multiple");
-      expect(await tracked(of)).toMatchObject({ status: "needs_support", reason: "multiple_messages" });
-      // A failure a retry won't mend isn't covered by the row's word.
-      vi.mocked(checkSent).mockRejectedValue(new ActionError("INTERNAL", "no mark", { retryable: false }));
-      await expect(tracked(of)).rejects.toMatchObject({ code: "INTERNAL" });
+      expect(await tracked(of)).toEqual(relaying);
+      expect(await asKey(() => ownRow(of, sent))).toEqual({ state: relaying });
+      expect(checkSent).not.toHaveBeenCalled();
     });
 
     // A smart wallet's batch: the service follows one transfer, whichever the row was stamped with.
-    it.each([true, false, undefined])(
+    it.each([false, undefined])(
       "hands a transaction sending more than one transfer to a person, its row saying %s",
       async says => {
         vi.mocked(checkSent).mockResolvedValue("multiple");
@@ -305,5 +298,41 @@ describe("follow", () => {
     expect(postToDiscord).toHaveBeenCalledOnce();
     status.mockResolvedValue({ state: { status: "delivered", arrival: "final_hop" } });
     expect(await run()).toEqual({ status: "delivered", arrival: "final_hop" });
+  });
+});
+
+describe("shown", () => {
+  const rpc = { code: "CHAIN_UNAVAILABLE" };
+  const wrong = (reason: string) => ({ code: "INVALID_TX_HASH", details: { reason } });
+  const rows: [boolean | undefined, SentTx | "unreadable", string | object][] = [
+    ...(["ok", "not_mined", "unseen", "reverted", "no_log", "other", "multiple", "unreadable"] as const).map(
+      chain => [true, chain, "ok"] as [boolean, SentTx | "unreadable", string],
+    ),
+    [false, "ok", wrong("other")],
+    [false, "not_mined", wrong("other")],
+    [false, "unseen", wrong("other")],
+    [false, "reverted", wrong("other")],
+    [false, "no_log", wrong("other")],
+    [false, "other", wrong("other")],
+    [false, "multiple", "multiple_messages"],
+    [false, "unreadable", rpc],
+    [undefined, "ok", "ok"],
+    [undefined, "not_mined", "not_mined"],
+    [undefined, "unseen", "unseen"],
+    [undefined, "reverted", wrong("reverted")],
+    [undefined, "no_log", wrong("no_log")],
+    [undefined, "other", wrong("other")],
+    [undefined, "multiple", "multiple_messages"],
+    [undefined, "unreadable", rpc],
+  ];
+
+  it.each(rows)("a row saying %s, a chain showing %s", async (belongs, chain, want) => {
+    if (chain === "unreadable") vi.mocked(checkSent).mockRejectedValue(new ActionError("CHAIN_UNAVAILABLE", "rpc"));
+    else vi.mocked(checkSent).mockResolvedValue(chain);
+    const sent = { record: kept, source: SOURCE, txHash: TX };
+    const answer = asKey(() => shown({ ...OF, belongs: () => belongs }, sent, { state: PENDING }, "memo"));
+    if (typeof want === "string") expect(await answer).toBe(want);
+    else await expect(answer).rejects.toMatchObject(want);
+    if (belongs === true) expect(checkSent).not.toHaveBeenCalled();
   });
 });

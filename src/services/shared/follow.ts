@@ -5,9 +5,9 @@
  * Solana transaction is the record's own (`sentTx.ts`), and remembers nothing between calls but when it first looked.
  *
  * The backend keys a row on its transaction alone, so nothing a row says is taken as a record's before the
- * transaction is shown to be that record's (`shown`): every read of a row goes through here (`ownRow`). Only an EVM
- * chain and Solana are read for that (`readsSent`): elsewhere the row's own intent is all there is, and a row without
- * one passes.
+ * transaction is shown to be that record's (`shown`): every read of a row goes through here (`ownRow`). A row naming
+ * the record's own intent or packet is taken at its word; any other row, and a transaction with none yet, is shown by
+ * the transaction on its chain (`readsSent`: an EVM chain or Solana; elsewhere a row without its own intent passes).
  *
  * Submitting is the backend's to dedupe: it keeps one row per transaction, so a repeat is harmless.
  */
@@ -19,7 +19,7 @@ import { alertOperator } from "./alerts.js";
 import { ActionError, ID_FIELD, NOUN, type Product, REJECTED, SERVICE } from "./errors.js";
 import { type Records, type StoredRecord, waitedUntil } from "./recordStore.js";
 import { ask } from "./recovery.js";
-import { type Mark, type SentTx, checkSent } from "./sentTx.js";
+import { type Mark, checkSent } from "./sentTx.js";
 import type { Source } from "./sources/types.js";
 import { type FollowState, RETRY_AFTER_SEC, isWaiting } from "./states.js";
 
@@ -193,14 +193,13 @@ const rowFor = <T extends StoredRecord, Row>(of: Followed<T, Row>, sent: Sent<T>
   });
 
 /**
- * Whether the transaction is shown to be this record's own, read once on its chain: one sending more than one transfer
- * is `multiple_messages` whatever its row says, as the services follow one of them only. Else the row's word, where it
- * says whose it is, stands over what the chain shows; without it the transaction must show it. `not_mined` or `unseen`
- * while its chain can't show it yet. One that can't be this record's is refused, and a chain that can't be read throws,
- * to be retried: a row isn't this record's for lack of a read that says otherwise. Where the row says it is, its word
- * stands while the chain can't be read, and the look for other transfers waits for a call that can read it.
+ * Whether the transaction is shown to be this record's own. A row naming the record's own intent or packet says so,
+ * with nothing read. Else the transaction is read once on its chain: one sending more than one transfer is
+ * `multiple_messages`, as the services follow one of them only; `not_mined` or `unseen` while its chain can't show it
+ * yet. One that can't be this record's is refused, and a chain that can't be read throws, to be retried.
+ * Exported for its table test only.
  */
-async function shown<T extends StoredRecord, Row>(
+export async function shown<T extends StoredRecord, Row>(
   of: Followed<T, Row>,
   sent: Sent<T>,
   row: Row | null,
@@ -208,20 +207,14 @@ async function shown<T extends StoredRecord, Row>(
 ): Promise<"ok" | "not_mined" | "unseen" | "multiple_messages"> {
   const { source, txHash } = sent;
   const belongs = row === null ? undefined : of.belongs?.(sent, row);
-  let onChain: SentTx;
-  try {
-    // Set only for a transaction shown to send this record's transfer alone.
-    onChain = verified.get<true>(memo) ? "ok" : await checkSent(source, txHash, of.product, of.mark(sent));
-  } catch (error) {
-    if (belongs === true && error instanceof ActionError && error.retryable) return "ok";
-    throw error;
-  }
+  if (belongs === true) return "ok";
+  // Set only for a transaction shown to send this record's transfer alone.
+  const onChain = verified.get<true>(memo) ? "ok" : await checkSent(source, txHash, of.product, of.mark(sent));
   // It carries this record's transfer (else `other`), so a row naming another intent followed another one in it.
   if (onChain === "multiple") return "multiple_messages";
   if (belongs === false) throw wrongTx(of.product, source, "other");
   if (onChain === "ok") verified.set(memo, true);
-  if (belongs === true || onChain === "ok") return "ok";
-  if (onChain === "not_mined" || onChain === "unseen") return onChain;
+  if (onChain === "ok" || onChain === "not_mined" || onChain === "unseen") return onChain;
   throw wrongTx(of.product, source, onChain);
 }
 

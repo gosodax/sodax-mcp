@@ -610,8 +610,8 @@ describe("whose a relay packet is", () => {
     relayHas({ success: true, data: [{ ...kase.packet, status: "executing" }] });
     vi.mocked(checkSent).mockResolvedValue("no_log");
     expect(await track(id)).toMatchObject({ status: "in_progress", stage: "relaying" });
-    // The chain is still read, for other transfers in the transaction; what it shows doesn't override the packet.
-    expect(checkSent).toHaveBeenCalled();
+    // The packet says whose it is: the chain isn't read.
+    expect(checkSent).not.toHaveBeenCalled();
     await expect(track(othersId)).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { reason: "other" } });
     expect(submitRelayTx).not.toHaveBeenCalled();
   });
