@@ -63,6 +63,7 @@ import { MM_KEEP_MS, mmRecords } from "./records.js";
 import { payoutRoom, reserveFor, tokensOf, vaultOf } from "./reserves.js";
 import { isMmChain, mmChains, mmSourceFor } from "./sources.js";
 import type {
+  HealthFactors,
   MmAction,
   MmBorrowInput,
   MmInAction,
@@ -96,34 +97,25 @@ export const prepareRepay = (input: MmRepayInput): Promise<MmQuote> => prepareIn
  * call list, which supplies to or repays the position of `toAddress` on `toChain`: the sender's own by default.
  */
 async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQuote> {
+  const read = await readIn(action, input);
+  const healthFactor = await checkIn(action, read);
+  return buildIn(action, read, healthFactor);
+}
+
+type InRead = Awaited<ReturnType<typeof readIn>>;
+
+async function readIn(action: MmInAction, input: MmSupplyInput) {
   const { chain, token } = resolveExactly(getMoneyMarketCatalog(), input.chain, input.token, "token");
   const side = { chain, token };
   const { source, address } = senderOf(action, chain, input.address);
   const target = positionTarget(input, { chain, source, address });
-  const owner = target ?? { chain, address };
   const asked = askedAmount(input.amount, token, true);
   if (asked === undefined && action === "supply" && token.isNative) throw nativeMax(side);
   await mmRecords.checkRoom();
   // A repay's debt is read before anything is asked of the chain: "max" is that debt. Read beside the reserve, and
-  // awaited after it: a refusal of the reserve stands. Another position's call list runs in the sender's hub wallet,
-  // where the deposit lands.
-  const held =
-    action === "repay"
-      ? positionOf(owner.chain.key, owner.address).then(({ summary }) => ({
-          position: summary,
-          ownerHubWallet: summary.hubWallet,
-        }))
-      : hubWalletOf(owner.chain.key, owner.address).then(ownerHubWallet => ({ position: undefined, ownerHubWallet }));
-  const sender = target && hubWalletOf(chain.key, address);
-  const notHub = target && notHubWallet(target.address, address);
-  const owned =
-    target &&
-    checkAccountExists({
-      chainKey: target.chain.key,
-      chainType: target.type,
-      chainName: target.chain.name,
-      address: target.address,
-    });
+  // awaited after it: a refusal of the reserve stands.
+  const held = heldBy(action, target ?? { chain, address });
+  const { sender, notHub, owned } = targetReads(target, chain, address);
   const max = asked === undefined;
   // A supply of "max" is the wallet's balance, read before the guards that weigh the amount.
   const whole = action === "supply" && max ? checkBalance(side, address, undefined) : undefined;
@@ -135,7 +127,10 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
   await owned;
   const debt = position && positionAmount(position, reserve, side, "borrowed");
   const amount = asked ?? debt ?? (await whole) ?? 0n;
+  return { side, source, address, target, max, whole, reserve, position, ownerHubWallet, hubWallet, debt, amount };
+}
 
+async function checkIn(action: MmInAction, { side, address, whole, reserve, position, debt, amount }: InRead) {
   // Read beside the vault's room; `withinAll` awaits it, so a rejection is always handled.
   const balance = whole ?? checkBalance(side, address, amount);
   balance.catch(() => {});
@@ -146,11 +141,14 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
     () => balance,
   ]);
   // A repay's health factor is only shown: where the pool gives no price to work it out, it is left out.
-  const healthFactor =
-    position && reserve.priceUsd !== null
-      ? checkHealthFactor(position, reserve, side, { action: "repay", amount })
-      : undefined;
+  return position && reserve.priceUsd !== null
+    ? checkHealthFactor(position, reserve, side, { action: "repay", amount })
+    : undefined;
+}
 
+async function buildIn(action: MmInAction, read: InRead, healthFactor: HealthFactors | undefined): Promise<MmQuote> {
+  const { side, source, address, target, max, reserve, ownerHubWallet, hubWallet, amount } = read;
+  const { chain, token } = side;
   const payload = mmInPayload(action, {
     srcChainKey: chain.key,
     token: token.address,
@@ -207,6 +205,13 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
  * that lowers the health factor to under the warn line carries `confirm`, said to the user before signing.
  */
 async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?: PartnerFee): Promise<MmQuote> {
+  const read = await readOut(action, input, partnerFee);
+  return buildOut(action, read, await checkOut(action, read));
+}
+
+type OutRead = Awaited<ReturnType<typeof readOut>>;
+
+async function readOut(action: MmOutAction, input: MmBorrowInput, partnerFee: PartnerFee | undefined) {
   const catalog = getMoneyMarketCatalog();
   const chain = resolveChain(catalog, input.chain);
   const { source, address } = senderOf(action, chain, input.address);
@@ -215,19 +220,9 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
     : resolveExactly(catalog, chain.key, input.token, "token");
   const { token } = side;
   const toType = catalog.chains[side.chain.key]?.type ?? "";
-  checkPayoutChain(action, side, input.toChain ? "toChain" : "chain");
-  // A recipient that can't hold the token would strand the payout, so one that can't be checked isn't paid.
-  if (toType === "STELLAR" && !stellarRecipientCheckable(token.address)) {
-    throw new ActionError(
-      "RESTRICTED_TOKEN",
-      `This server can't check that a Stellar account can receive ${token.symbol}.`,
-      {
-        explain: `A ${action} paid out in ${token.symbol} on Stellar isn't available here for now.`,
-        details: { field: "token" },
-        recovery: ask(input.toChain ? "toChain" : "token"),
-      },
-    );
-  }
+  const field = input.toChain ? "toChain" : "chain";
+  checkPayoutChain(action, side, field);
+  checkStellarPayout(action, token, toType, field);
   const toAddress = recipientOf(input, { chain, source, address }, side.chain, toType);
   const asked = askedAmount(input.amount, token, action === "withdraw");
   await mmRecords.checkRoom();
@@ -246,7 +241,29 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
   const dstToken = { chainKey: side.chain.key, address: token.address };
   // What the recipient gets: a borrow pays the partner fee out of the amount, as the SDK takes a bridge's.
   const received = partnerFee ? bridgeAmounts(amount, dstToken, dstToken, partnerFee).delivered : amount;
+  return {
+    chain,
+    source,
+    address,
+    side,
+    toType,
+    toAddress,
+    max,
+    reserve,
+    summary,
+    hubWallet,
+    payout,
+    supplied,
+    amount,
+    dstToken,
+    received,
+    partnerFee,
+  };
+}
 
+async function checkOut(action: MmOutAction, read: OutRead) {
+  const { source, address, side, toType, toAddress, reserve, summary, payout, supplied, amount, dstToken } = read;
+  const { received, partnerFee } = read;
   const amountFor = partnerFee
     ? (paidOut: bigint) => beforeFee(paidOut, gross => bridgeAmounts(gross, dstToken, dstToken, partnerFee).delivered)
     : undefined;
@@ -265,14 +282,24 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
       chainKey: side.chain.key,
       chainType: toType,
       chainName: side.chain.name,
-      token,
+      token: side.token,
       address: toAddress,
       amount: received,
     },
     source,
     address,
   );
+  return { room, healthFactor, register };
+}
 
+async function buildOut(
+  action: MmOutAction,
+  read: OutRead,
+  { room, healthFactor, register }: Awaited<ReturnType<typeof checkOut>>,
+): Promise<MmQuote> {
+  const { chain, source, address, side, toAddress, max, reserve, summary, hubWallet, amount, dstToken } = read;
+  const { received, partnerFee } = read;
+  const { token } = side;
   const payload = mmOutPayload(action, {
     hubWallet,
     dstChainKey: dstToken.chainKey,
@@ -325,6 +352,54 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
       healthFactor,
       ...(low && { lowHealthFactor: true as const }),
       steps: register ? [register, step] : [step],
+    },
+  );
+}
+
+/**
+ * What a supply or a repay reads of the position it goes to: a repay's debt, else the owner's hub wallet. Another
+ * position's call list runs in the sender's hub wallet, where the deposit lands.
+ */
+function heldBy(action: MmInAction, owner: { chain: ChainInfo; address: string }) {
+  if (action === "repay") {
+    return positionOf(owner.chain.key, owner.address).then(({ summary }) => ({
+      position: summary,
+      ownerHubWallet: summary.hubWallet,
+    }));
+  }
+  return hubWalletOf(owner.chain.key, owner.address).then(ownerHubWallet => ({ position: undefined, ownerHubWallet }));
+}
+
+/** Another position's reads: the sender's hub wallet, that the owner isn't one of its hub wallets, and its account. */
+function targetReads(target: ReturnType<typeof positionTarget>, chain: ChainInfo, address: string) {
+  if (!target) return {};
+  return {
+    sender: hubWalletOf(chain.key, address),
+    notHub: notHubWallet(target.address, address),
+    owned: checkAccountExists({
+      chainKey: target.chain.key,
+      chainType: target.type,
+      chainName: target.chain.name,
+      address: target.address,
+    }),
+  };
+}
+
+/** A recipient that can't hold the token would strand the payout, so one that can't be checked isn't paid. */
+function checkStellarPayout(
+  action: MmOutAction,
+  token: CatalogToken,
+  toType: string,
+  field: "toChain" | "chain",
+): void {
+  if (toType !== "STELLAR" || stellarRecipientCheckable(token.address)) return;
+  throw new ActionError(
+    "RESTRICTED_TOKEN",
+    `This server can't check that a Stellar account can receive ${token.symbol}.`,
+    {
+      explain: `A ${action} paid out in ${token.symbol} on Stellar isn't available here for now.`,
+      details: { field: "token" },
+      recovery: ask(field === "toChain" ? "toChain" : "token"),
     },
   );
 }
