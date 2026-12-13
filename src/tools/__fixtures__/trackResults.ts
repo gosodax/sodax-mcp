@@ -79,5 +79,4 @@ export const CANCEL_RESULTS: CancelResult[] = [
   },
   { ...base, status: "cancelling", cancelTxHash: CANCEL_TX, retryAfterSec: 15 },
   { ...base, status: "cancelled", cancelTxHash: CANCEL_TX },
-  { ...base, status: "cancel_unconfirmed", cancelTxHash: CANCEL_TX },
 ];

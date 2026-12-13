@@ -210,15 +210,17 @@ every transaction; the server never signs.
    more than once, and the recipient's balance says whether it arrived.
 5. To cancel a submitted swap that hasn't been filled, `sodax_swap_cancel` with the same `txHash` and `quoteId`
    returns the cancel transaction for the wallet to send, built from the quote's own intent and checked before anyone
-   signs it; then call it again with `cancelTxHash`. From a spoke the server hands the sent cancel to the relay; from
-   Sonic it runs on the hub and needs none. The answer is then the swap service's: `cancelled` once it shows the swap
-   cancelled, `cancelling` until then, and `cancel_unconfirmed` ten minutes on, when `sodax_get_balance` on the
-   source address shows whether the funds came back. One cancel is taken per swap: once its hash was given (kept on
-   the quote before it is mined, and handed to the relay again if the relay didn't take it), no other is built, even
-   by a call without it. A cancel sent from an EVM chain must carry this swap's cancel (its call in the spoke's message, the
-   intent's hash on Sonic); the swap's own transaction is refused as its cancel. `not_cancellable` says why there is
-   nothing to cancel (`not_submitted`, `not_on_hub_yet`, `solved`, `cancelled`, `refunding`, or `too_late`: 30
-   minutes past the deadline, when this server stops following the swap).
+   signs it; then call it again with `cancelTxHash`. A cancel only gets the funds back sooner: a swap nobody fills will
+   be refunded after its deadline anyway. The hash is read on its chain before anything is kept: one not mined yet is
+   asked for again until the deadline (a sped-up cancel has a new hash); one that reverted, or isn't this swap's cancel
+   (its call in the spoke's message, the intent's hash on Sonic), is refused with `INVALID_TX_HASH`, nothing kept. This
+   swap's cancel is kept once and, from a spoke, handed to the relay; on a chain this server can't read, it is kept and
+   handed over as named. A relay failure that may pass is retried with the same call; a relay refusal leaves the swap to
+   its refund. Once a cancel is kept, no other is built, even by a call without its hash, and
+   `sodax_swap_submit_and_track` follows it. `not_cancellable` says why there is nothing to cancel (`solved`,
+   `cancelled`, `refunding`), or why track follows it instead (`not_submitted`; `not_on_hub_yet`, also for a deposit
+   whose hub transaction didn't create this quote's intent; `too_late`: the deadline has passed and it will be
+   refunded). The swap's own transaction is refused as its cancel.
 
 `sodax_get_balance` reads a wallet's balance when the user isn't sure they hold enough (neither price nor prepare checks), and
 `sodax_resolve_token` looks a token up when another swap tool returns `UNKNOWN_TOKEN`. Swaps start on Sonic (the hub),
@@ -380,7 +382,7 @@ The swap tools never sign or move funds. They also:
 | `sodax_swap_price` | Price a cross-chain swap; builds and holds nothing |
 | `sodax_swap_prepare` | Prepare a swap: the transactions for the user's wallet to sign, and its quoteId |
 | `sodax_swap_submit_and_track` | Submit a sent swap to the swap service and report that service's status of it; safe to call again |
-| `sodax_swap_cancel` | Cancel a submitted swap that hasn't been filled: the cancel transaction to sign, then the swap service's status of it. One cancel per swap |
+| `sodax_swap_cancel` | Cancel a submitted swap that hasn't been filled: the cancel transaction to sign, then its hash, read on its chain and handed to the relay; `sodax_swap_submit_and_track` follows it. One cancel per swap |
 | `sodax_get_balance` | A wallet's native balance on a chain and, optionally, one token's |
 | `sodax_resolve_token` | Look up a token on a chain: address, decimals and hub asset |
 
@@ -413,7 +415,7 @@ EVM chains and Sonic.
 | `sodax_leverage_deposit_prepare` | Prepare a deposit: approve if needed and the deposit, the intent checked field by field against the quote, and its quoteId |
 | `sodax_leverage_withdraw_prepare` | Prepare a withdraw: one message from the wallet to its hub wallet, which sells the shares; signed on the chain and from the address that deposited, and no token leaves the wallet. A withdraw of more than is held, or from a chain that holds none, is refused naming where the shares are |
 | `sodax_leverage_submit_and_track` | Submit a sent deposit or withdraw and report the swap service's status of it, in the swap's six states; safe to call again. A delivered deposit reads the shares now held once |
-| `sodax_leverage_cancel` | Cancel a submitted deposit that hasn't been filled: the cancel message to sign, then the swap service's status of it. One cancel per deposit. A withdraw's cancel isn't served yet: an unfilled withdraw is refunded to the hub wallet after its deadline |
+| `sodax_leverage_cancel` | Cancel a submitted deposit that hasn't been filled: the cancel message to sign, then its hash, read on its chain and handed to the relay; `sodax_leverage_submit_and_track` follows it. One cancel per deposit. A withdraw's cancel isn't served yet: an unfilled withdraw is refunded to the hub wallet after its deadline |
 
 `sodax_get_balance` and `sodax_resolve_token` serve the leverage tools as they do the swap tools: a deposit takes any
 token a swap does on the chains it starts from.
@@ -674,9 +676,9 @@ carry (see [Logging](#logging)). `nixpacks.toml` is kept for a nixpacks build, w
 
 ### Operating the swap tools
 
-A prepared swap or bridge leaves a record for its track and cancel calls: the data submit-tx takes back, the key that prepared it, and facts set once (when it was first tracked, the cancel its user sent, and the deposit relayed for its refund). Records live in the server's memory, where a restart loses them, unless `REDIS_URL` keeps them in Redis (below). `GET /health` says which: `swapQuotes.store` and `bridges.store` are `memory` or `redis`, with `open` (the records kept) and `openUntil` (when the last of them expires).
+A prepared swap or bridge leaves a record for its track and cancel calls: the data submit-tx takes back, the key that prepared it, and facts set once (when it was first tracked, the cancel its user sent once read on its chain, and the deposit relayed for its refund). Records live in the server's memory, where a restart loses them, unless `REDIS_URL` keeps them in Redis (below). `GET /health` says which: `swapQuotes.store` and `bridges.store` are `memory` or `redis`, with `open` (the records kept) and `openUntil` (when the last of them expires).
 
-- A swap's record lives until 40 minutes past its deadline; a bridge's 80 minutes from its prepare (5 to send, 30 of grace, 45 of tracking). A store holds at most 10,000 records and evicts none: a full one refuses new prepares (`RATE_LIMITED`, `reason: "store"`) until records expire. There is no cap per API key, so one key can fill it; keys are enforced, so find it by `caller.key_hash` on the tool-call records and revoke it.
+- A swap's record lives until 32 minutes past its deadline (30 of grace, 2 for its last answer); a bridge's 80 minutes from its prepare (5 to send, 30 of grace, 45 of tracking). A store holds at most 10,000 records and evicts none: a full one refuses new prepares (`RATE_LIMITED`, `reason: "store"`) until records expire. There is no cap per API key, so one key can fill it; keys are enforced, so find it by `caller.key_hash` on the tool-call records and revoke it.
 - A lost record only matters if its transaction was sent and never tracked: track then answers `not_found`, and nothing has submitted it. The swap or bridge service doesn't know the transaction, so a person relays it (`sodax_relay_submit_tx`; the chain's relay id is in `sodax_get_relay_chain_id_map`). Solana's chain keeps only the hash of the relay data, so the relay takes the data too (`data`): each prepare from Solana logs it ("Kept the relay data of a prepare whose chain commits only its hash", found by its `quote.id`, `bridge.id` or money market `action.id`). A transaction already submitted is the service's from then on, record or not. A lost record also takes the cancel away (`not_found`): a swap on the hub that isn't filled is refunded by the swap service once its deadline passes, so only an early cancel is lost.
 - A deploy that loses records (any restart while they live in memory, or a release that changes their layout, Redis or not) goes by one procedure. The person who merges (into `development` for staging, into `master` for production; a merge deploys at once) does the wait:
   1. Read `GET /health` and wait until its `openUntil` has passed: new prepares keep pushing it later, so pick a quiet moment.
@@ -692,7 +694,7 @@ A prepared swap or bridge leaves a record for its track and cancel calls: the da
 #### Keeping the records in Redis
 
 - Run Redis as its own resource, one per environment, outside this app's deploy unit: deploying the server must not restart it. Settings: a pinned image (CI tests against `redis:8.2.10-alpine`), `appendonly yes` so a Redis restart keeps the records, `maxmemory-policy noeviction` so a full Redis refuses new records rather than evicting a live one, a password, and the internal network only: never a public port. One Redis, not a cluster. No backups: a record lives a couple of hours at most. Size: at most 10,000 swap records of about 4 KB, 10,000 bridge records of about 1 KB, 10,000 vault swap records of about 4 KB and 10,000 money market records of about 1 KB, so about 100 MB.
-- The keys start with `sodax-mcp:swaps:v2:<SODAX_ENV>:`, `sodax-mcp:bridges:v2:<SODAX_ENV>:`, `sodax-mcp:leverage:v1:<SODAX_ENV>:` and `sodax-mcp:moneyMarket:v1:<SODAX_ENV>:`, so a canary record can't reach production even on a Redis shared by mistake; nothing else should write there. Each record is a hash that Redis expires a minute after the record's own expiry, and a sorted set of ids by expiry counts them. Plain commands are used, but for two small Lua scripts that replace or drop a swap's sent cancel only while it is still the one kept: the Redis must allow `EVAL`. A record's expiry is weighed by the server's clock: where two servers share a Redis for a moment (an old and a new one during a deploy), their clocks need to be synced (NTP). Keys of the earlier `quotes:v1` / `bridges:v1` layout are never read again and expire by themselves.
+- The keys start with `sodax-mcp:swaps:v2:<SODAX_ENV>:`, `sodax-mcp:bridges:v2:<SODAX_ENV>:`, `sodax-mcp:leverage:v1:<SODAX_ENV>:` and `sodax-mcp:moneyMarket:v1:<SODAX_ENV>:`, so a canary record can't reach production even on a Redis shared by mistake; nothing else should write there. Each record is a hash that Redis expires a minute after the record's own expiry, and a sorted set of ids by expiry counts them. Only plain commands are used, in transactions. A record's expiry is weighed by the server's clock: where two servers share a Redis for a moment (an old and a new one during a deploy), their clocks need to be synced (NTP). Keys of the earlier `quotes:v1` / `bridges:v1` layout are never read again and expire by themselves.
 - At startup the server waits up to 5 seconds for Redis to connect, then starts without it. If Redis can't be reached, new prepares are refused and track and cancel return a retryable error (`UPSTREAM_UNAVAILABLE`); the server never falls back to memory. `/health` shows `swapQuotes.reachable: false` and the logs warn at most once a minute.
 - This release changed the record layout and its keys (`swaps:v2`, `bridges:v2`): a swap or bridge prepared before the deploy can't be tracked after it, with Redis too. Deploy it by the procedure above, whichever store the server runs with.
 - Rollout: ship with `REDIS_URL` unset (no change), set it on staging, check that `/health` shows `swapQuotes.store: "redis"` and make one swap, then do the same in production. Setting it takes a restart, which still loses the records in memory: follow the procedure above. Rollback: unset `REDIS_URL` by the same procedure; the records in Redis stay until they expire, so setting it again before then finds them.

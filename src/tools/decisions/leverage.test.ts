@@ -96,10 +96,4 @@ describe("a withdrawal's cancel result", () => {
     expect(decision.nextAction).toMatchObject({ type: "call_tool", tool: "sodax_leverage_submit_and_track" });
     expect(decision.nextStep).toContain("the user's SODAX account");
   });
-
-  it("reads the shares back with the position tool, not a wallet balance", () => {
-    const { nextStep } = withdrawal("cancel_unconfirmed");
-    expect(nextStep).toContain("sodax_leverage_position shows whether the funds came back");
-    expect(nextStep).not.toContain("sodax_get_balance");
-  });
 });

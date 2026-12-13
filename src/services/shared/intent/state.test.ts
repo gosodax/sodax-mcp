@@ -84,7 +84,7 @@ describe("intentState", () => {
   });
 
   describe("with a cancel sent", () => {
-    const sent = (ago: number) => record({ cancelTxHash: "0xc", cancelSentAt: NOW - ago });
+    const sent = record({ cancelTxHash: "0xc" });
     const cancelling: FollowState = { status: "in_progress", stage: "cancelling", retryAfterSec: 15 };
 
     it.each<[string, Partial<SubmitTxStatus>]>([
@@ -93,13 +93,12 @@ describe("intentState", () => {
       ["failed, not shown cancelled", { status: "failed", result: { dstIntentTxHash: HUB_TX } }],
       ["given up, the flag gone", { status: "failed", abandonedAt: "t", result: { dstIntentTxHash: HUB_TX } }],
     ])("follows a kept cancel as a step, however long ago it was sent: %s", (_name, r) => {
-      expect(state(r, sent(60_000))).toEqual(cancelling);
-      expect(state(r, sent(24 * 60 * 60_000))).toEqual(cancelling);
+      expect(state(r, sent)).toEqual(cancelling);
     });
 
     it("never offers a second cancel", () => {
       const failed = { status: "failed", result: { dstIntentTxHash: HUB_TX } };
-      expect(state(failed, sent(60 * 60_000))).not.toMatchObject({ funds: "cancel_to_recover" });
+      expect(state(failed, sent)).not.toMatchObject({ funds: "cancel_to_recover" });
     });
 
     it.each<[string, Partial<SubmitTxStatus>, FollowState["status"]]>([
@@ -108,7 +107,7 @@ describe("intentState", () => {
       ["filled first", { status: "solved" }, "delivered"],
       ["refunding", { status: "failed", relayedForRefundAt: "t" }, "failed"],
     ])("lets the row's own end stand: %s", (_name, r, status) => {
-      expect(state(r, sent(60 * 60_000)).status).toBe(status);
+      expect(state(r, sent).status).toBe(status);
     });
   });
 });

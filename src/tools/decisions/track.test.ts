@@ -163,7 +163,7 @@ describe("what follows a tracked bridge", () => {
 
 describe("what follows a cancel", () => {
   const RESULTS = CANCEL_RESULTS;
-  const SENT = ["cancelling", "cancelled", "cancel_unconfirmed"];
+  const SENT = ["cancelling", "cancelled"];
   /** The one result of that status (and, not cancellable, of that reason). */
   const one = (status: string, reason?: string) => {
     const found = RESULTS.find(
@@ -178,6 +178,7 @@ describe("what follows a cancel", () => {
     expect(contractBreaks(decision, { from: "sodax_swap_cancel", sends: result.status === "ready" })).toEqual([]);
     expect(asksToResend(decision.nextStep)).toBe(false);
     if (decision.terminal) expect(decision.outcome).toBeDefined();
+    expect(decision.nextStep).not.toMatch(/refunded by/);
   });
 
   it("keeps a sent cancel's hash in the call that asks for the right quoteId", () => {
@@ -211,6 +212,37 @@ describe("what follows a cancel", () => {
       const { nextAction } = cancelDecision(result);
       expect(nextAction.type).not.toBe("wallet_send");
     }
-    expect(cancelDecision(one("cancel_unconfirmed"))).toMatchObject({ terminal: true, outcome: "unknown" });
+  });
+
+  it("follows a kept cancel with track, as handed over", () => {
+    const decision = cancelDecision(one("cancelling"));
+    expect(decision).toMatchObject({
+      terminal: false,
+      nextAction: {
+        type: "call_tool",
+        tool: "sodax_swap_submit_and_track",
+        args: { txHash: TX, quoteId: ID },
+        afterSec: 15,
+      },
+    });
+    expect(decision.nextStep).toContain("handed over");
+    expect(decision.nextStep).toContain("will be refunded");
+    expect(decision.nextStep).not.toContain("is cancelled");
+  });
+
+  it.each(["not_submitted", "not_on_hub_yet", "too_late"])(
+    "has track follow one with nothing to cancel yet (%s)",
+    reason => {
+      const decision = cancelDecision(one("not_cancellable", reason));
+      expect(decision).toMatchObject({
+        terminal: false,
+        nextAction: { type: "call_tool", tool: "sodax_swap_submit_and_track", args: { txHash: TX, quoteId: ID } },
+      });
+      if (reason === "too_late") expect(decision.nextStep).toContain("will be refunded");
+    },
+  );
+
+  it.each(["solved", "cancelled", "refunding"])("ends with one there is nothing to cancel for (%s)", reason => {
+    expect(cancelDecision(one("not_cancellable", reason))).toMatchObject({ terminal: true });
   });
 });

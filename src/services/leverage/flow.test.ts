@@ -179,7 +179,7 @@ describe("the leverage flow", () => {
       });
       vi.mocked(createdIntentIn).mockResolvedValue(false);
       const cancel = () => asKey(() => cancelIntent(LEVERAGE, { txHash: SECOND, quoteId: id }));
-      await expect(cancel()).rejects.toMatchObject({ code: "SWAP_REJECTED", retryable: false });
+      expect(await cancel()).toMatchObject({ status: "not_cancellable", reason: "not_on_hub_yet" });
       vi.mocked(createdIntentIn).mockResolvedValue(true);
       expect(await cancel()).toMatchObject({ status: "ready" });
     });

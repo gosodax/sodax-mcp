@@ -157,8 +157,7 @@ export const quoteDecision = (quote: LeverageQuote): Decision =>
 const nounOf = (operation?: Operation) => (operation ? NOUNS[operation] : NOUN.leverage);
 
 /** A withdrawal's shares go back to the account that held them, whether refunded or cancelled. */
-const WITHDRAWAL_RETURNS_TO = "the user's SODAX account, as the vault shares it held";
-const WITHDRAWAL = { returnsTo: WITHDRAWAL_RETURNS_TO, readBack: POSITION } as const;
+const WITHDRAWAL = { returnsTo: "the user's SODAX account, as the vault shares it held" } as const;
 
 export function trackDecision(result: LeverageTrackResult): Decision {
   const words = {
@@ -166,7 +165,7 @@ export function trackDecision(result: LeverageTrackResult): Decision {
     what: nounOf(result.operation),
     tool: TRACK,
     id: result.quoteId,
-    ...(result.operation === "withdraw" && { returnsTo: WITHDRAWAL.returnsTo }),
+    ...(result.operation === "withdraw" && WITHDRAWAL),
     ...(result.cancellable === false && { cancellable: false }),
   } as const;
   const decision = stateDecision(words, result);

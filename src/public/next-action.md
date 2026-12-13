@@ -38,9 +38,12 @@ What to keep to:
 - **Money market.** A supply, repay, borrow or withdraw is not an intent: it has no cancel, and nothing it sent comes
   back by itself. A withdraw or a borrow that would leave the position's health factor under 1.5 carries
   `low_health_factor` in its `confirm.warnings`: the user agrees to it before their wallet opens.
-- **Cancels.** One cancel is taken per swap or vault deposit: once a sent cancel's hash was given, every later answer follows it and
-  no other is built, even when a call leaves the hash out. A cancel that failed on chain cancelled nothing, and its
-  result says to build another.
+- **Cancels.** A cancel only gets the funds back sooner: a swap or vault deposit nobody fills will be refunded after
+  its deadline anyway. A sent cancel's hash is read on its chain before it is kept: one not mined yet is asked for
+  again until the deadline; one that failed on chain or isn't this intent's cancel is refused and nothing is kept (a
+  cancel that failed on chain cancelled nothing, and its result says to build another). Once one is kept no other is
+  built, even when a call leaves the hash out, and track follows it. From the deadline on nothing is cancelled: the
+  funds will be refunded.
 - **No contract.** A result with no `nextAction` came from the MCP SDK refusing the arguments before the tool ran (a
   text error with no `structuredContent`): fix the arguments only when the message says the input was invalid,
   otherwise stop, keeping any hash already sent.

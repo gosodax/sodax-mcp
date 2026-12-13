@@ -7,7 +7,7 @@
  * The backend keys a row on its transaction alone, so nothing a row says is taken as a record's before the
  * transaction is shown to be that record's (`shown`): every read of a row goes through here (`ownRow`). A row naming
  * the record's own intent or packet is taken at its word; any other row, and a transaction with none yet, is shown by
- * the transaction on its chain (`readsSent`: an EVM chain or Solana; elsewhere a row without its own intent passes).
+ * the transaction on its chain (`checkSent`: an EVM chain or Solana; elsewhere a row without its own intent passes).
  *
  * Submitting is the backend's to dedupe: it keeps one row per transaction, so a repeat is harmless.
  */

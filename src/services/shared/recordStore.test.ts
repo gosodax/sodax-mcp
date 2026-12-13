@@ -108,60 +108,18 @@ describe.each(BACKENDS)("records in $kind", ({ kind, open }) => {
 
   it("keeps the first cancel sent, whatever comes after", async () => {
     const kept = await put();
-    const first = await notes.cancelSent(kept, TX);
-    expect(first).toMatchObject({ cancelTxHash: TX, cancelSentAt: NOW });
+    expect(await notes.cancelSent(kept, TX)).toMatchObject({ cancelTxHash: TX });
     vi.setSystemTime(NOW + 5_000);
-    const second = await notes.cancelSent(kept, `0x${"b".repeat(64)}`);
-    expect(second).toMatchObject({ cancelTxHash: TX, cancelSentAt: NOW });
-    expect(await asKey("sodax_a", () => notes.get(kept.id))).toMatchObject({ cancelTxHash: TX, cancelSentAt: NOW });
+    expect(await notes.cancelSent(kept, `0x${"b".repeat(64)}`)).toMatchObject({ cancelTxHash: TX });
+    expect(await asKey("sodax_a", () => notes.get(kept.id))).toMatchObject({ cancelTxHash: TX });
   });
 
-  it("drops a sent cancel only while it is the one kept, and then takes another", async () => {
+  it("keeps one of two cancels kept at once: both read the one kept", async () => {
     const OTHER = `0x${"b".repeat(64)}`;
     const kept = await put();
-    const first = await notes.cancelSent(kept, TX);
-    // Another cancel than the one kept is never dropped in its place.
-    await notes.cancelDropped(first, OTHER);
-    expect(await asKey("sodax_a", () => notes.get(kept.id))).toMatchObject({ cancelTxHash: TX });
-    const dropped = await notes.cancelDropped(first, TX);
-    expect(dropped).not.toHaveProperty("cancelTxHash");
-    const read = await asKey("sodax_a", () => notes.get(kept.id));
-    expect(read).not.toHaveProperty("cancelTxHash");
-    expect(read).not.toHaveProperty("cancelSentAt");
-    vi.setSystemTime(NOW + 5_000);
-    expect(await notes.cancelSent(dropped, OTHER)).toMatchObject({ cancelTxHash: OTHER, cancelSentAt: NOW + 5_000 });
-  });
-
-  it("replaces a sent cancel only while it is the one kept, keeping when it was first named", async () => {
-    const OTHER = `0x${"b".repeat(64)}`;
-    const kept = await notes.cancelSent(await put(), TX);
-    vi.setSystemTime(NOW + 5_000);
-    expect(await notes.cancelReplaced(kept, OTHER, `0x${"d".repeat(64)}`)).toMatchObject({ cancelTxHash: TX });
-    expect(await notes.cancelReplaced(kept, TX, OTHER)).toMatchObject({ cancelTxHash: OTHER, cancelSentAt: NOW });
-    expect(await asKey("sodax_a", () => notes.get(kept.id))).toMatchObject({ cancelTxHash: OTHER, cancelSentAt: NOW });
-  });
-
-  it("sets when a sent cancel was taken, and drops it with the cancel", async () => {
-    const sent = await notes.cancelSent(await put(), TX);
-    const taken = await notes.cancelTaken(sent, TX);
-    expect(taken).toMatchObject({ cancelTxHash: TX, cancelTakenAt: NOW });
-    await notes.cancelDropped(taken, TX);
-    expect(await asKey("sodax_a", () => notes.get(sent.id))).not.toHaveProperty("cancelTakenAt");
-  });
-
-  it("marks no cancel taken that is no longer the one kept", async () => {
-    const OTHER = `0x${"b".repeat(64)}`;
-    const sent = await notes.cancelSent(await put(), TX);
-    // Dropped by another call meanwhile: nothing is left taken for the next cancel named to inherit.
-    await notes.cancelDropped(sent, TX);
-    await notes.cancelTaken(sent, TX);
-    expect(await asKey("sodax_a", () => notes.get(sent.id))).not.toHaveProperty("cancelTakenAt");
-    // Replaced meanwhile: the one kept now was never handed on.
-    const again = await notes.cancelSent((await asKey("sodax_a", () => notes.get(sent.id))) as typeof sent, TX);
-    await notes.cancelReplaced(again, TX, OTHER);
-    await notes.cancelTaken(again, TX);
-    expect(await asKey("sodax_a", () => notes.get(sent.id))).toMatchObject({ cancelTxHash: OTHER });
-    expect(await asKey("sodax_a", () => notes.get(sent.id))).not.toHaveProperty("cancelTakenAt");
+    const [first, second] = await Promise.all([notes.cancelSent(kept, TX), notes.cancelSent(kept, OTHER)]);
+    expect(second.cancelTxHash).toBe(first.cancelTxHash);
+    expect(await asKey("sodax_a", () => notes.get(kept.id))).toMatchObject({ cancelTxHash: first.cancelTxHash });
   });
 
   it("writes no fact to a record that expired, and doesn't bring it back", async () => {
@@ -210,8 +168,6 @@ describe("a full store", () => {
       put: async () => "full",
       get: async () => undefined,
       setOnce: async () => ({}),
-      unsetIf: async () => {},
-      replaceIf: async () => ({}),
       count: async () => ({ kept: MAX_RECORDS, until: NOW + 90_000 }),
       countNow: () => ({ kept: MAX_RECORDS, until: NOW + 90_000 }),
       clear: async () => {},
