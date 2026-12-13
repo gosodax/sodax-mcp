@@ -9,6 +9,7 @@ import { catalogFetch } from "../services/shared/__fixtures__/catalog.js";
 import { ActionError } from "../services/shared/errors.js";
 import { clearSubmitMemo } from "../services/shared/follow.js";
 import { clearSwapCatalogCache } from "../services/shared/intent/catalog.js";
+import { deadlineMs } from "../services/shared/intent/state.js";
 import { checkSent } from "../services/shared/sentTx.js";
 import { HUB_RELAY_ID, decodeSendMessage } from "../services/shared/sourceTx.js";
 import type { EvmStep } from "../services/shared/sources/types.js";
@@ -562,6 +563,30 @@ describe("a vault deposit", () => {
       type: "call_tool",
       tool: "sodax_leverage_submit_and_track",
       args: { txHash: TX, quoteId },
+    });
+  });
+
+  it("retries a cancel the relay doesn't take, then from the deadline sends the agent to track the refund", async () => {
+    const calls = stubLeverage({
+      respond: path => (path === "/intents/submit" ? Response.json({ result: { success: false } }) : undefined),
+    });
+    const { quoteId } = await call("sodax_leverage_deposit_prepare", { ...DEPOSIT, fromAddress: USER });
+    const args = { txHash: TX, quoteId, cancelTxHash: `0x${"b".repeat(64)}` };
+    const out = await call("sodax_leverage_cancel", args);
+    expect(calls.some(({ path }) => path === "/intents/submit")).toBe(true);
+    expect(out).toMatchObject({
+      error: { code: "UPSTREAM_UNAVAILABLE" },
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_leverage_cancel", args },
+    });
+    const record = await leverageRecords.get(quoteId as string);
+    if (!record || record === "key_mismatch") throw new Error("no record");
+    vi.setSystemTime(deadlineMs(record));
+    expect(await call("sodax_leverage_cancel", args)).toMatchObject({
+      status: "not_cancellable",
+      reason: "too_late",
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_leverage_submit_and_track", args: { txHash: TX, quoteId } },
     });
   });
 

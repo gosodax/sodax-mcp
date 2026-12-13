@@ -9,7 +9,7 @@
 import { cancelPayload, intentHash } from "../../sodax.js";
 import type { ChainInfo } from "../../sodaxApi.js";
 import { sourceTxHash } from "../chain.js";
-import { ActionError, NOUN, type Product, REJECTED } from "../errors.js";
+import { ActionError, NOUN, type Product } from "../errors.js";
 import { afterSend, once } from "../follow.js";
 import { ask, callAgain } from "../recovery.js";
 import { checkSent } from "../sentTx.js";
@@ -103,8 +103,10 @@ async function handOn(flow: IntentFlow, record: IntentRecord, source: Source, ha
   if (source.kind === "hub") return;
   const data = { address: record.intent.creator, payload: mark };
   if (await relaySent(flow, { record, source, txHash: hash }, data)) return;
-  throw new ActionError(REJECTED[flow.product], "The SODAX relay didn't take the cancel.", {
-    explain: `Nothing was cancelled: the ${NOUN[flow.product]}'s funds will be refunded after its deadline.`,
+  // Retried like a relay that's down: from the deadline the same call answers too_late, which hands over to track.
+  throw new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX relay didn't take the cancel.", {
+    explain: `Nothing was cancelled yet: unfilled, the ${NOUN[flow.product]}'s funds will be refunded after its deadline.`,
+    details: { retryAfterSec: RETRY_AFTER_SEC },
   });
 }
 

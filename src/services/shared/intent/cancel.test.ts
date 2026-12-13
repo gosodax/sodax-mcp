@@ -371,12 +371,12 @@ describe("cancelIntent", () => {
         () => vi.mocked(relaySpokeTx).mockRejectedValue(new ActionError("SWAP_REJECTED", "400", { retryable: false })),
       ],
       ["doesn't take", () => vi.mocked(relaySpokeTx).mockResolvedValue(false)],
-    ])("keeps nothing when the relay %s the cancel: another can be named", async (_name, relay) => {
+    ])("keeps nothing and retries when the relay %s the cancel: another can be named", async (_name, relay) => {
       const { id } = await prepare();
       relay();
       await expect(cancel(id, CANCEL_TX)).rejects.toMatchObject({
-        code: "SWAP_REJECTED",
-        retryable: false,
+        code: "UPSTREAM_UNAVAILABLE",
+        retryable: true,
         explain: expect.stringContaining("will be refunded"),
       });
       expect(await stored(id)).not.toHaveProperty("cancelTxHash");
@@ -448,7 +448,7 @@ describe("cancelIntent", () => {
       const { id } = await prepare(FROM_SPOKE, "stellar");
       chainShows("ok");
       vi.mocked(relaySpokeTx).mockResolvedValue(false);
-      await expect(from(id, swap, wrong)).rejects.toMatchObject({ code: "SWAP_REJECTED" });
+      await expect(from(id, swap, wrong)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
       expect(await stored(id)).not.toHaveProperty("cancelTxHash");
       vi.mocked(relaySpokeTx).mockResolvedValue(true);
       expect(await from(id, swap, right)).toMatchObject({ status: "cancelling", cancelTxHash: right });
