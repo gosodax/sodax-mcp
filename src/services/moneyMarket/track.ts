@@ -211,10 +211,9 @@ async function hubRan(sent: Sent<MmRecord>, hubTxHash: string, now: number): Pro
     }
     poolRan.set(record.id, hubTxHash);
   }
-  if (isInAction(record.action)) {
-    return { status: "delivered", arrival: "confirmed", hubTxHash };
-  }
-  const dstChainKey = record.dstChainKey ?? record.srcChainKey;
+  // A supply or a repay ends on the hub; a payout names its chain.
+  const { dstChainKey } = record;
+  if (!dstChainKey) return { status: "delivered", arrival: "confirmed", hubTxHash };
   if (isHubChain(dstChainKey)) return { status: "delivered", arrival: "confirmed", hubTxHash, dstTxHash: hubTxHash };
   if (source.kind === "hub") await relayFromHub(sent);
   return arrival({ dstChainKey }, { status: "delivered", arrival: "final_hop", hubTxHash }, now);
