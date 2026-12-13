@@ -16,7 +16,6 @@ import {
   type ConfirmSummary,
   MONEY_MARKET_WARNINGS,
   type NextAction,
-  OUTCOMES,
   QUOTE_WARNINGS,
 } from "./nextAction.js";
 
@@ -105,7 +104,6 @@ const summaryUnion = z.discriminatedUnion("kind", [
     })
     .passthrough(),
   z.object({ kind: z.literal("cancel"), chain: z.string(), txHash: z.string() }).passthrough(),
-  z.object({ kind: z.literal("amount"), amount: z.string(), symbol: z.string() }).passthrough(),
 ]);
 const summarySchema: z.ZodType<ConfirmSummary> = summaryUnion;
 
@@ -162,7 +160,7 @@ const actionUnion = z.discriminatedUnion("type", [
     .passthrough()
     .describe("The user's wallet sends the result's steps (or its batch) in order, each mined before the next."),
   z
-    .object({ type: z.literal("done"), outcome: z.enum(OUTCOMES).optional() })
+    .object({ type: z.literal("done") })
     .passthrough()
     .describe("Nothing more to call: nextStep is what to tell the user."),
 ]);

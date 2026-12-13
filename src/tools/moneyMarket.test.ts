@@ -635,7 +635,7 @@ describe("sodax_mm_submit_and_track", () => {
     tracks({ ...sent, status: "needs_support", reason: "hub_refused", alerted: true, stranded });
     const out = await call(TRACK, ARGS);
     expect(out).toMatchObject({ status: "needs_support", reason: "hub_refused", stranded, terminal: true });
-    expect(out).toMatchObject({ outcome: "held", nextAction: { type: "done", outcome: "held" } });
+    expect(out).toMatchObject({ outcome: "held", nextAction: { type: "done" } });
     expect(out.nextStep).toContain("1.5 USDC");
   });
 

@@ -168,7 +168,7 @@ const ACTION_KEYS: Record<NextAction["type"], string[]> = {
   call_tool: ["type", "tool", "args", "afterSec"],
   ask_user: ["type", "question", "options", "answer", "retry"],
   wallet_send: ["type", "chain", "stepsAt", "batchAt", "confirm", "expiresAt", "afterSend"],
-  done: ["type", "outcome"],
+  done: ["type"],
 };
 
 const extraKeys = (value: object, allowed: string[]) => Object.keys(value).filter(key => !allowed.includes(key));
@@ -203,9 +203,7 @@ export function contractBreaks(
   const breaks: string[] = [];
   const { nextAction, terminal, outcome, nextStep } = decision;
   if (terminal !== (nextAction.type === "done")) breaks.push(`terminal is ${terminal} with a ${nextAction.type}`);
-  if (outcome !== (nextAction.type === "done" ? nextAction.outcome : undefined)) {
-    breaks.push("the decision's outcome isn't the action's");
-  }
+  if (outcome && nextAction.type !== "done") breaks.push(`an outcome on a ${nextAction.type}`);
   if (!nextStep) breaks.push("no nextStep");
   for (const issue of nextActionSchema.safeParse(nextAction).error?.issues ?? []) {
     breaks.push(`schema: ${issue.path.join(".")} ${issue.message}`);

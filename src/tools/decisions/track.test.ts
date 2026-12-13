@@ -87,10 +87,11 @@ describe("what follows a tracked swap", () => {
 
   it("sends a swap a person must look at to the help desk, and ends the calls", () => {
     const held = swap({ status: "needs_support", reason: "failed", alerted: false });
-    expect(held).toMatchObject({ terminal: true, outcome: "held", nextAction: { type: "done", outcome: "held" } });
+    expect(held).toMatchObject({ terminal: true, outcome: "held", nextAction: { type: "done" } });
     expect(held.nextStep).toContain(`give the transaction hash ${TX} and this result's requestId to`);
     expect(swap({ status: "needs_support", reason: "submit_refused", alerted: true })).toMatchObject({
-      nextAction: { type: "done", outcome: "held" },
+      outcome: "held",
+      nextAction: { type: "done" },
     });
     expect(swap({ status: "needs_support", reason: "stalled", alerted: false })).toMatchObject({ outcome: "unknown" });
   });

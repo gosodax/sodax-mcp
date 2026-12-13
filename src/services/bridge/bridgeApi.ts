@@ -23,6 +23,7 @@ import { logger, redact } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
 import { ActionError } from "../shared/errors.js";
 import { type EvmTx, asEvmTx, withoutIds } from "../shared/evmTx.js";
+import { userActs } from "../shared/recovery.js";
 import { type SdkBridgeRequest, bridgeWireParams } from "../sodax.js";
 
 // Above bridge-api's own 15 s deadline on a build's chain reads, so its 504 arrives before our timeout.
@@ -200,11 +201,7 @@ function toActionError(error: unknown, route: string): ActionError {
       explain:
         "That key was made before bridging was added: a new one carries it. An organisation's Owner or Admin creates one in the partner portal, https://portal.sodax.com (API keys, then Create key).",
       details: { reason: "missing_bridge_scope" },
-      recovery: {
-        kind: "user_acts",
-        question: "Can you connect with a new SODAX API key that allows bridging, then tell me?",
-        after: "resume",
-      },
+      recovery: userActs("Can you connect with a new SODAX API key that allows bridging, then tell me?"),
     });
   }
   if (status === 401 || status === 403) {

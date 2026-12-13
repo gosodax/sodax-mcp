@@ -272,7 +272,7 @@ There are four types, none nested in another, each call with its arguments in fu
   "afterSend": { "tool": "sodax_swap_submit_and_track", "args": { "quoteId": "…" }, "needs": "txHash" } }
 
 // Nothing more to call: nextStep is what to tell the user.
-{ "type": "done", "outcome": "succeeded" }
+{ "type": "done" }
 ```
 
 An agent counts nothing and merges nothing: the server bounds every wait by its own clock, and a result that still

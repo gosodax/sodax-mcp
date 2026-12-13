@@ -279,7 +279,7 @@ const SPECIAL: [name: string, on: ActionToolName[], error: () => ActionError][] 
   ...(
     [
       ["no_route", ask("amount", { name: "toToken", optional: true })],
-      ["trustline_room", { kind: "user_acts", question: "Can you raise it?", after: "resume" }],
+      ["trustline_room", { kind: "user_acts", question: "Can you raise it?" }],
       ["same_chain", ask("toChain")],
       ["above_limit", ask("amount")],
       ["other", undefined],
