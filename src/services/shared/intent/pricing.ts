@@ -33,9 +33,8 @@ export interface SuggestOptions {
 /**
  * AMOUNT_TOO_LOW names an amount of the token worth about USUAL_MIN_USD, offered to the user as the one choice, so
  * the agent asks once instead of guessing. Unpriced, or already worth that much, it stays the plain ask for an amount.
- * With `held` it never names more: all of it is the most it offers, and all of it worth less than the usual least ends
- * the flow. All of it asked for and unpriced, nothing says why it is too little: the same call is retried, which a
- * price once read answers either way (an ask for an amount would loop, any larger one being more than held).
+ * With `held` it never names more, and it ends the flow where no amount can pass: all of it asked for, priced or not
+ * (any larger amount is more than held), or all of it worth less than the usual least.
  */
 export function suggestAmount(
   error: ActionError,
@@ -45,23 +44,16 @@ export function suggestAmount(
   { verb = "swap", held, pickArgs }: SuggestOptions = {},
 ): ActionError {
   const all = formatUnits(held ?? 0n, token.decimals);
-  if (usd === null || usd <= 0) {
-    if (held === undefined || amount < held) return error;
-    return new ActionError("AMOUNT_TOO_LOW", error.message, {
-      explain: `All ${all} ${token.symbol} held quotes too little now, and with no USD price for it yet, nothing says whether it is worth too little to ${verb}.`,
-      details: { held: all, symbol: token.symbol },
-      retryable: true,
-      recovery: { kind: "retry" },
-    });
+  const end = (explain: string) =>
+    new ActionError("AMOUNT_TOO_LOW", error.message, { explain, details: { held: all, symbol: token.symbol } });
+  if (usd === null || usd <= 0 || usd >= USUAL_MIN_USD) {
+    const allHeld = held !== undefined && amount >= held;
+    return allHeld ? end(`All ${all} ${token.symbol} held quotes too little to ${verb} now.`) : error;
   }
-  if (usd >= USUAL_MIN_USD) return error;
   const base = BigInt(Math.ceil((USUAL_MIN_USD / usd) * Number(amount)));
   const usual = `The swap service usually quotes swaps worth about $${USUAL_MIN_USD} or more`;
   if (held !== undefined && held < base) {
-    return new ActionError("AMOUNT_TOO_LOW", error.message, {
-      explain: `${usual}, and all ${all} ${token.symbol} held is worth less: too little to ${verb} on its own.`,
-      details: { held: all, symbol: token.symbol },
-    });
+    return end(`${usual}, and all ${all} ${token.symbol} held is worth less: too little to ${verb} on its own.`);
   }
   // Up to three significant digits, so the agent quotes a round figure.
   const step = 10n ** BigInt(Math.max(base.toString().length - 3, 0));

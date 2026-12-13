@@ -653,13 +653,18 @@ describe("a vault withdraw", () => {
     },
   );
 
-  it("tries again when every share held quotes to nothing and has no USD price, rather than asking again", async () => {
+  // Any larger amount is more than held, so neither a retry nor an ask for another amount can pass.
+  it.each([
+    ["no USD price", []],
+    ["a price above the usual least", [[VAULT.address, 100]]],
+  ] as [string, [string, number][]][])("ends when every share held quotes to nothing, with %s", async (_, prices) => {
+    priced(...prices);
     stubLeverage({ quotedAmount: "0" });
     holding(SHARES);
-    const quote = { action: "withdraw", ...WITHDRAW, amount: "max" };
-    const out = await call("sodax_leverage_quote", quote);
+    const out = await call("sodax_leverage_quote", { action: "withdraw", ...WITHDRAW, amount: "max" });
     expect(out.error).toMatchObject({ code: "AMOUNT_TOO_LOW", held: "2" });
-    expect(out.nextAction).toMatchObject({ type: "call_tool", tool: "sodax_leverage_quote", args: { amount: "max" } });
+    expect(out.error?.suggestedAmount).toBeUndefined();
+    expect(out.nextAction).toEqual({ type: "done" });
     expect(out.nextStep).not.toContain("$");
   });
 
