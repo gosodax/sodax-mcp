@@ -1,12 +1,10 @@
 /**
  * The last hop of anything the hub pays out to another chain (a bridge, a money market withdraw or borrow): whether
- * the relay delivered the hub transaction's packet there. Asked of the relay alone; the destination chain isn't read.
+ * the relay delivered the hub transaction's packet there. Asked of the relay alone, through `relayPackets` in
+ * `../relay.ts`; the destination chain isn't read.
  */
 
-import { z } from "zod";
-import { SODAX_RELAY_BASE_URL } from "../../constants.js";
-import { fetchJsonOrNull } from "../http.js";
-import { logger } from "../logger.js";
+import { relayPackets } from "../relay.js";
 import { intentChainId, isHubChain } from "../sodax.js";
 import { TtlCache } from "../ttlCache.js";
 import { ActionError } from "./errors.js";
@@ -20,8 +18,6 @@ export const HUB_ID = HUB_RELAY_ID.toString();
 export const LAST_HOP_WAIT_MS = 3 * 60 * 1000;
 /** How long, from the same call, a relay that can't be read is waited for: it says nothing either way. */
 export const LAST_HOP_UNREAD_MS = 15 * 60 * 1000;
-const PACKET_READ_MS = 8_000;
-const TX_HASH = /^[A-Za-z0-9:_-]{1,128}$/;
 // When this server first saw the hub run a payout, by hub transaction: a second deposit under one record has its own.
 // Kept here, not on the record: a restart only waits again.
 const hubRanSince = new TtlCache(60 * 60 * 1000, 10_000);
@@ -57,44 +53,6 @@ export async function arrival({ dstChainKey }: PaidOut, state: FollowState, now:
     "UPSTREAM_UNAVAILABLE",
     `The SODAX hub sent the payout on (hub transaction ${state.hubTxHash}), but the SODAX relay can't be read to tell whether it arrived.`,
   );
-}
-
-const packetsSchema = z.object({
-  success: z.literal(true),
-  data: z.array(
-    z.object({
-      // A number on the wire; compared as relay chain ids are kept here, as text.
-      dst_chain_id: z.union([z.number(), z.string()]).transform(String),
-      status: z.string(),
-      // A hash that can't be one is none, as for an executed packet without one.
-      dst_tx_hash: z.string().regex(TX_HASH).optional().catch(undefined),
-      src_address: z.string().optional().catch(undefined),
-      dst_address: z.string().optional().catch(undefined),
-      payload: z.string().optional().catch(undefined),
-    }),
-  ),
-});
-export type RelayPacket = z.infer<typeof packetsSchema>["data"][number];
-
-export const relayDown = () => new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX relay can't be reached right now.");
-
-/**
- * The relay's packets of `txHash` sent from chain `chainId`: none while it has none (its 404). Anything but its list,
- * or no answer within `PACKET_READ_MS`, is `UPSTREAM_UNAVAILABLE`, carrying none of its text.
- */
-export async function relayPackets(chainId: string, txHash: string): Promise<RelayPacket[]> {
-  const body = await fetchJsonOrNull<unknown>(`${SODAX_RELAY_BASE_URL}/`, {
-    method: "POST",
-    body: { action: "get_transaction_packets", params: { chain_id: chainId, tx_hash: txHash } },
-    timeout: PACKET_READ_MS,
-  }).catch(() => {
-    throw relayDown();
-  });
-  if (body === null) return [];
-  const parsed = packetsSchema.safeParse(body);
-  if (parsed.success) return parsed.data.data;
-  logger.warn({ "tx.hash": txHash }, "The relay answered a packet read with no packet list");
-  throw relayDown();
 }
 
 /**

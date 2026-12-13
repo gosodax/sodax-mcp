@@ -25,7 +25,10 @@ vi.mock("../http.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../http.js")>()),
   fetchJsonOrNull: vi.fn(),
 }));
-vi.mock("../relay.js", () => ({ submitRelayTx: vi.fn() }));
+vi.mock("../relay.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../relay.js")>()),
+  submitRelayTx: vi.fn(),
+}));
 vi.mock("../shared/sentTx.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../shared/sentTx.js")>()),
   checkSent: vi.fn(),

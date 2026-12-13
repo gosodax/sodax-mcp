@@ -13,13 +13,16 @@
  * chain_id values are intent-relay chain IDs (decimal strings), not the
  * formal spoke chain keys — use sodax_get_relay_chain_id_map to translate.
  *
- * Tracking reads packets through `relayPackets` (`shared/lastHop.ts`); these calls
- * serve the `sodax_relay_*` tools and the money market's submit.
+ * Trackers read packets through `relayPackets`, typed and bounded. `callRelay` hands
+ * the relay's body back as it is, for the `sodax_relay_*` tools and the money market's submit.
  */
 
+import { z } from "zod";
 import { SODAX_RELAY_BASE_URL } from "../constants.js";
 import type { RelayGetPacketResponse, RelayPacketsResponse, RelaySubmitResponse } from "../types.js";
-import { BadResponseError, HttpError, timedFetch } from "./http.js";
+import { BadResponseError, HttpError, fetchJsonOrNull, timedFetch } from "./http.js";
+import { logger } from "./logger.js";
+import { ActionError } from "./shared/errors.js";
 
 interface SubmitParams {
   chain_id: string;
@@ -42,6 +45,8 @@ interface GetPacketParams {
 }
 
 const RELAY_TIMEOUT_MS = 30_000;
+const PACKET_READ_MS = 8_000;
+const TX_HASH = /^[A-Za-z0-9:_-]{1,128}$/;
 
 /**
  * The relay returns a JSON body for every outcome, including 404 (used for
@@ -131,4 +136,42 @@ export async function getRelayPacket(params: GetPacketParams): Promise<RelayGetP
       cause: error,
     });
   }
+}
+
+const packetsSchema = z.object({
+  success: z.literal(true),
+  data: z.array(
+    z.object({
+      // A number on the wire; compared as relay chain ids are kept here, as text.
+      dst_chain_id: z.union([z.number(), z.string()]).transform(String),
+      status: z.string(),
+      // A hash that can't be one is none, as for an executed packet without one.
+      dst_tx_hash: z.string().regex(TX_HASH).optional().catch(undefined),
+      src_address: z.string().optional().catch(undefined),
+      dst_address: z.string().optional().catch(undefined),
+      payload: z.string().optional().catch(undefined),
+    }),
+  ),
+});
+export type RelayPacket = z.infer<typeof packetsSchema>["data"][number];
+
+export const relayDown = () => new ActionError("UPSTREAM_UNAVAILABLE", "The SODAX relay can't be reached right now.");
+
+/**
+ * The relay's packets of `txHash` sent from chain `chainId`: none while it has none (its 404). Anything but its list,
+ * or no answer within `PACKET_READ_MS`, is `UPSTREAM_UNAVAILABLE`, carrying none of its text.
+ */
+export async function relayPackets(chainId: string, txHash: string): Promise<RelayPacket[]> {
+  const body = await fetchJsonOrNull<unknown>(`${SODAX_RELAY_BASE_URL}/`, {
+    method: "POST",
+    body: { action: "get_transaction_packets", params: { chain_id: chainId, tx_hash: txHash } },
+    timeout: PACKET_READ_MS,
+  }).catch(() => {
+    throw relayDown();
+  });
+  if (body === null) return [];
+  const parsed = packetsSchema.safeParse(body);
+  if (parsed.success) return parsed.data.data;
+  logger.warn({ "tx.hash": txHash }, "The relay answered a packet read with no packet list");
+  throw relayDown();
 }
