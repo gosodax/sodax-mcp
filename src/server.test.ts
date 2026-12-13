@@ -7,7 +7,7 @@ import { logger } from "./services/logger.js";
 import { type ToolSelection, type Toolsets, describeProfiles, selectToolsets } from "./services/profiles.js";
 import { TOOLSET_NAMES, perToolset, readSwitches } from "./services/toolsets.js";
 
-// With the docs MCP unreachable only the docs meta-tools register, so the list is stable.
+// The network is down: a tool that calls out fails.
 beforeEach(() => {
   // What fetch rejects with when the network is down.
   vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("fetch failed"));
@@ -19,7 +19,7 @@ afterEach(() => {
 
 /** A client connected in memory to a server with these toolsets. */
 async function connect(toolsets: ToolSelection, takesPartnerFee = false): Promise<Client> {
-  const server = await createServer(toolsets, undefined, takesPartnerFee);
+  const server = createServer(toolsets, undefined, takesPartnerFee);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: "test", version: "0.0.0" });
@@ -344,7 +344,6 @@ describe("server.json", () => {
     tools: { name: string; description: string }[];
   };
 
-  // The proxied docs tools change with docs.sodax.com, so only the docs meta-tools are listed.
   it("lists every static tool a keyed connection gets with no switch set, and nothing else", async () => {
     const served = (await toolList({ builder: true, ...readSwitches({}) })).map(tool => tool.name);
     expect(meta.tools.map(tool => tool.name).sort()).toEqual(served.sort());

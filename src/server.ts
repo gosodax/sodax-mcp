@@ -28,7 +28,7 @@ import {
   toolsetLabel,
 } from "./services/toolsets.js";
 import { registerBridgeTools } from "./tools/bridge.js";
-import { registerDocsProxyTools } from "./tools/docsProxy.js";
+import { registerDocsTools } from "./tools/docsProxy.js";
 import { registerLeverageTools } from "./tools/leverage.js";
 import { registerMoneyMarketTools } from "./tools/moneyMarket.js";
 import { NEXT_ACTION_JSON_SCHEMA, NEXT_ACTION_SCHEMA_URI, NEXT_ACTION_URI } from "./tools/nextActionSchema.js";
@@ -211,7 +211,7 @@ export const STORES: Record<KeyedToolset, ToolsetStore> = {
  */
 const COMPOSITION: Record<ToolsetName, { registrars: Registrar[]; instructions: string; withBuilder?: string }> = {
   builder: {
-    registrars: [registerSodaxApiTools, registerSolverRelayTools],
+    registrars: [registerSodaxApiTools, registerSolverRelayTools, registerDocsTools],
     instructions: BUILDER_INSTRUCTIONS,
   },
   swap: {
@@ -290,12 +290,12 @@ function instructionsFor(toolsets: ToolSelection, takesPartnerFee: boolean): str
  * Used per-request in HTTP mode to avoid transport conflicts
  * when handling parallel requests.
  */
-export async function createServer(
+export function createServer(
   toolsets: ToolSelection,
   clientId?: string,
   /** Whether the connection set a partner fee: passed in, since the server is made before its calls' context. */
   takesPartnerFee = false,
-): Promise<McpServer> {
+): McpServer {
   const server = new McpServer(
     {
       name: "sodax-mcp",
@@ -312,8 +312,6 @@ export async function createServer(
 
   for (const register of registrarsFor(toolsets)) register(server);
   if (anyKeyed(toolsets)) registerNextActionContract(server, toolsets);
-  // The SDK docs proxy tools are dynamic (fetched from the docs MCP), so they're never seeded.
-  if (toolsets.builder) await registerDocsProxyTools(server);
 
   return server;
 }
@@ -345,16 +343,12 @@ function registerNextActionContract(server: McpServer, toolsets: Toolsets): void
 
 /**
  * Seed the module-level tool registry that `/health`, `/api`, and the landing
- * page read their counts from, without touching the docs MCP. Only the static
- * tools feed those counts — `getStaticToolCounts()` and `getToolNamesByModule()`
- * skip the `sdkDocs` module, whose live total comes from the docs tools cache.
+ * page read their counts from.
  *
  * `registerAppTool()` records `{name, module, description}` in the registry as a
  * side effect, so a no-op recording server (whose `tool()` does nothing) is
  * enough — no real `McpServer` is built and no MCP registration runs here; that
- * only happens on the per-request servers. This also skips
- * `registerDocsProxyTools()`, whose blocking SDK docs fetch (up to 30s) would otherwise delay HTTP boot when
- * the docs MCP is unavailable and `warmDocsCache()` left the cache empty.
+ * only happens on the per-request servers.
  */
 export function seedToolRegistry(toolsets: Toolsets): void {
   // Both overloads registerAppTool uses: one with an output schema goes through registerTool.

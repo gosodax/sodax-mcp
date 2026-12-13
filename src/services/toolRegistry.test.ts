@@ -13,7 +13,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { seedToolRegistry } from "../server.js";
 import { TOOL_CONTRACT } from "./apiDriftCheck.js";
 import { renderLandingPage } from "./landingPage.js";
-import { getRegisteredTools, getStaticToolCounts, getToolNamesByModule } from "./toolRegistry.js";
+import { getRegisteredTools, getToolCounts, getToolNamesByModule } from "./toolRegistry.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const INDEX_HTML_PATH = join(__dirname, "..", "public", "index.html");
@@ -37,11 +37,12 @@ describe("tool registry", () => {
     }
   });
 
-  it("static api/relay/swap counts add up to the grouped /api lists", () => {
-    const { api, relay, swap } = getStaticToolCounts();
+  it("api/relay/swap/sdkDocs counts add up to the grouped /api lists", () => {
+    const { api, relay, swap, sdkDocs } = getToolCounts();
     const groups = getToolNamesByModule();
     expect(relay).toBe(groups.relay.length);
     expect(swap).toBe(groups.swap.length);
+    expect(sdkDocs).toBe(groups.sdkDocs.length);
     expect(api).toBe(
       groups.config.length +
         groups.intents.length +
@@ -116,27 +117,35 @@ describe("landing page template", () => {
   });
 
   it("renders with every placeholder substituted", () => {
-    const html = renderLandingPage(template, { networks: 24, sdkDocsToolCount: 5 });
+    const html = renderLandingPage(template, { networks: 24 });
     expect(html).not.toMatch(/\{\{[A-Z_]+\}\}/);
     expect(html).toContain("24+");
   });
 
   it("falls back to the evergreen network floor when the live count is unavailable", () => {
-    const html = renderLandingPage(template, { networks: null, sdkDocsToolCount: 3 });
+    const html = renderLandingPage(template, { networks: null });
     expect(html).toContain("19+");
     expect(html).not.toMatch(/\{\{[A-Z_]+\}\}/);
   });
 
-  it("derives the total tool count from the registry plus the live docs count", () => {
-    const { api, relay, swap, bridge, leverage, moneyMarketActions, total } = getStaticToolCounts();
-    expect(total).toBe(api + relay + swap + bridge + leverage + moneyMarketActions);
-    const html = renderLandingPage("{{TOTAL_TOOLS}}", { networks: null, sdkDocsToolCount: 5 });
-    expect(html).toBe(String(total + 5));
+  it("counts every registered tool once, the docs tools included", () => {
+    const { total, ...groups } = getToolCounts();
+    expect(total).toBe(getRegisteredTools().length);
+    expect(Object.values(groups).reduce((sum, count) => sum + count, 0)).toBe(total);
+    const html = renderLandingPage("{{TOTAL_TOOLS}} {{SDK_DOCS_TOOLS}}", { networks: null });
+    expect(html).toBe(`${total} ${groups.sdkDocs}`);
+    expect(getToolNamesByModule().sdkDocs).toEqual([
+      "docs_health",
+      "docs_refresh",
+      "docs_list_tools",
+      "docs_search_sodax_docs",
+      "docs_query_docs_filesystem_sodax_docs",
+    ]);
   });
 
   it("shows the Swaps card once the registry has swap tools", () => {
-    expect(getStaticToolCounts().swap).toBeGreaterThan(0);
-    const html = renderLandingPage("<details {{SWAP_CARD_HIDDEN}}>", { networks: null, sdkDocsToolCount: 0 });
+    expect(getToolCounts().swap).toBeGreaterThan(0);
+    const html = renderLandingPage("<details {{SWAP_CARD_HIDDEN}}>", { networks: null });
     expect(html).toBe("<details >");
   });
 });

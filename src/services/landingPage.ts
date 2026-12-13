@@ -10,13 +10,11 @@
  * in the page remains as a graceful fallback.
  */
 
-import { getStaticToolCounts, getToolNamesByModule, moduleOf } from "./toolRegistry.js";
+import { getToolCounts, getToolNamesByModule, moduleOf } from "./toolRegistry.js";
 
 export interface LandingPageData {
   /** Live integrated-networks count, or null when the backend fetch failed. */
   networks: number | null;
-  /** Runtime count of docs_* tools (SDK docs proxies + meta-tools). */
-  sdkDocsToolCount: number;
 }
 
 /** Evergreen floor used when the live network count is unavailable. */
@@ -31,12 +29,11 @@ export function formatNetworkCount(networks: number | null): string {
 /** Substitute every {{PLACEHOLDER}} in the landing-page template. */
 export function renderLandingPage(template: string, data: LandingPageData): string {
   const tools = getToolNamesByModule();
-  const totalTools = getStaticToolCounts().total + data.sdkDocsToolCount;
   const moneyMarketActions = tools[moduleOf("moneyMarket")].length;
 
   const values: Record<string, string> = {
     NETWORK_COUNT: formatNetworkCount(data.networks),
-    TOTAL_TOOLS: String(totalTools),
+    TOTAL_TOOLS: String(getToolCounts().total),
     CONFIG_TOOLS: String(tools.config.length),
     INTENTS_TOOLS: String(tools.intents.length),
     RELAY_TOOLS: String(tools.relay.length),
@@ -55,7 +52,7 @@ export function renderLandingPage(template: string, data: LandingPageData): stri
     MONEY_MARKET_ACTION_TOOLS: String(moneyMarketActions),
     // And the money market's own tools, apart from the builder's reads of it.
     MONEY_MARKET_CARD_HIDDEN: moneyMarketActions > 0 ? "" : "hidden",
-    SDK_DOCS_TOOLS: String(data.sdkDocsToolCount),
+    SDK_DOCS_TOOLS: String(tools.sdkDocs.length),
   };
 
   return template.replace(/\{\{([A-Z_]+)\}\}/g, (match, key: string) => values[key] ?? match);

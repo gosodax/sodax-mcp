@@ -472,9 +472,9 @@ A payout chain's rate limit is one bucket every user shares: another user's payo
 the last hop, which then can't be delivered until it refills. The relay retries a failed delivery only a few times, so
 a payout still unseen when the wait ends is sent to the help desk, never promised to arrive on its own.
 
-### Cross-Chain SDK Documentation (dynamic)
+### Cross-Chain SDK Documentation
 
-Tools prefixed with `docs_` are automatically proxied from the SODAX docs MCP at docs.sodax.com. They update automatically when documentation changes — no manual sync needed.
+Tools prefixed with `docs_` are proxied to the SODAX docs MCP at docs.sodax.com, so their answers follow the live docs. The two proxied tools and their inputs are fixed in the server; `pnpm check:docs`, which the Drift Check runs daily, fails when docs.sodax.com changes those inputs or stops listing one of them.
 
 | Tool | Description |
 |------|-------------|
@@ -482,7 +482,7 @@ Tools prefixed with `docs_` are automatically proxied from the SODAX docs MCP at
 | `docs_query_docs_filesystem_sodax_docs` | Read a full documentation page from the docs filesystem |
 | `docs_list_tools` | List all available documentation tools |
 | `docs_health` | Check SDK docs MCP connection status |
-| `docs_refresh` | Refresh the tools list from the docs MCP |
+| `docs_refresh` | Reconnect to the docs MCP (at most once a minute) |
 
 ## Example Prompts
 
@@ -530,7 +530,7 @@ Once connected, try asking your AI coding assistant:
 | SODAX Swaps API (api.sodax.com/v1/swaps) | Swap token list, quotes and transactions (swap tools) | 2 min for the token list (up to 30 min while the API is down) |
 | SODAX SDK (`@sodax/sdk`, `@sodax/types`) | Swap tools: wallet balances, source-tx receipts, NEAR / Stellar recipient checks, address encoding, the pinned swap contracts | Packaged with the release; balance reads kept 5 s; other chain reads uncached |
 | Aggregator | Cross-chain swap token data | 2 min |
-| SODAX Docs MCP (docs.sodax.com) | SDK documentation | Auto-sync |
+| SODAX Docs MCP (docs.sodax.com) | SDK documentation | none |
 
 ## Local Development
 
@@ -737,7 +737,7 @@ Logs go to stderr as JSON (one line per record, URLs and keys redacted). With `O
 | `Swaps API call failed` | warn | a Swaps API error answer | `url.template`, `http.response.status_code`, `upstream.code`, `upstream.message` (ids masked) |
 | an operator alert, titled by its kind | error | someone should look: a sent transaction submit-tx refused for good or stuck (`funds_stuck`), a swap or bridge the service built wrong (`SWAP_MISMATCH`, `BRIDGE_MISMATCH`) or quoted off market (`PRICE_OFF_MARKET`), a tool's unexpected failure. It also goes to Discord, which shows the first 12 characters of `caller.key_hash` | `alert` (the kind), `product`, `chain.key`, `tx.hash`, `record.id`, `gen_ai.tool.name`, `error.type`, `reason`, `caller.key_hash` |
 | `Rate limited` | warn | a limiter's first refusal per client per window | `http.route`, `rate_limit.limit`, `rate_limit.window_ms`, `client.ip_hash` as above |
-| `Unified logging heartbeat` | info | every five minutes, whatever `LOG_LEVEL` says | `unified_logging.written`, `unified_logging.exported`, `unified_logging.failed`, and the gauges `swap_quotes.open`, `sse.sessions`, `process.memory.rss_bytes`, `process.memory.heap_used_bytes`, `event_loop.delay_p99_ms` (since the last beat), `swap_catalog.age_s` (the catalog refreshes when a swap tool asks, so it grows on an idle server), `docs_proxy.healthy`, `keyset.age_s` and `keyset.poll_failures` while keys are checked; `unified_logging.gauges_failed` when they couldn't be read |
+| `Unified logging heartbeat` | info | every five minutes, whatever `LOG_LEVEL` says | `unified_logging.written`, `unified_logging.exported`, `unified_logging.failed`, and the gauges `swap_quotes.open`, `sse.sessions`, `process.memory.rss_bytes`, `process.memory.heap_used_bytes`, `event_loop.delay_p99_ms` (since the last beat), `swap_catalog.age_s` (the catalog refreshes when a swap tool asks, so it grows on an idle server), `docs_proxy.healthy` (the latest probe of docs.sodax.com, at most 10 minutes old), `keyset.age_s` and `keyset.poll_failures` while keys are checked; `unified_logging.gauges_failed` when they couldn't be read |
 
 A record's body is a constant (`Body = 'Tool call'`); what varies is in its attributes. One failure is one record of each kind: the data services don't log what `Upstream call`, `Chain read` and `Tool call` already say.
 
