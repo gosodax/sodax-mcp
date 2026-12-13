@@ -41,12 +41,23 @@ describe("hasPoolEvent", () => {
 
   it.each(MM_ACTIONS)("finds none for another amount in a real %s", action => {
     const { receipt, hubWallet, reserve, amount } = receipts[action];
-    for (const off of [-1n, 1n]) {
+    // The pool repays at most the debt: a repay is done by any amount up to what it asked.
+    for (const off of action === "repay" ? [-1n] : [-1n, 1n]) {
       expect(hasPoolEvent(receipt, { action, hubWallet, reserve, amount: (BigInt(amount) + off).toString() })).toBe(
         false,
       );
     }
     expect(hasPoolEvent(receipt, { action, hubWallet, reserve, amount: undefined as unknown as string })).toBe(false);
+  });
+
+  it("finds a repay the pool capped at the debt, but not one of nothing", () => {
+    const { receipt, hubWallet, reserve, amount } = receipts.repay;
+    const repay = { action: "repay", hubWallet, reserve, amount: (BigInt(amount) * 2n).toString() } as const;
+    expect(hasPoolEvent(receipt, repay)).toBe(true);
+    const zero = receipt.logs.map(log =>
+      log.topics[0] === POOL_EVENT_TOPICS.repay ? { ...log, data: `0x${"0".repeat(64)}${log.data.slice(66)}` } : log,
+    );
+    expect(hasPoolEvent({ ...receipt, logs: zero }, repay)).toBe(false);
   });
 
   it("takes the event only from the lending pool itself", () => {

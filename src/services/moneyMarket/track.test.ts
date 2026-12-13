@@ -61,10 +61,10 @@ const packet = (status: string, dst_chain_id = 146, dst_tx_hash = status === "ex
   data: [{ dst_chain_id, status, dst_tx_hash }],
 });
 const NO_EVENT: EvmReceipt = { reverted: false, logs: [] };
-/** That action's hub receipt, its pool event one vault unit short of what the action asked. */
-const short = (action: "withdraw" | "repay") => {
+/** That action's hub receipt, its pool event `off` vault units from what the action asked. */
+const offBy = (action: "withdraw" | "repay", off: bigint) => {
   const { receipt, amount } = receipts[action];
-  const word = (BigInt(amount) - 1n).toString(16).padStart(64, "0");
+  const word = (BigInt(amount) + off).toString(16).padStart(64, "0");
   const logs = receipt.logs.map(log =>
     sameHex(log.topics[0] ?? "", POOL_EVENT_TOPICS[action]) ? { ...log, data: `0x${word}${log.data.slice(66)}` } : log,
   );
@@ -345,17 +345,24 @@ describe("trackMoneyMarket", () => {
 
     it("a withdraw whose pool event pays less than it asked goes to a person", async () => {
       const { id } = await prepare("withdraw");
-      vi.mocked(getEvmReceipt).mockResolvedValue(short("withdraw"));
+      vi.mocked(getEvmReceipt).mockResolvedValue(offBy("withdraw", -1n));
       expect(await track(id)).toMatchObject({ status: "needs_support", reason: "failed" });
       expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ "record.id": id }), expect.any(String));
     });
 
-    it("a repay the pool did short says where its funds are, without an amount", async () => {
+    it("a repay the pool capped at a debt that shrank since it was read is done", async () => {
       const { id } = await prepare("repay");
-      vi.mocked(getEvmReceipt).mockResolvedValue(short("repay"));
+      vi.mocked(getEvmReceipt).mockResolvedValue(offBy("repay", -1n));
+      expect(await track(id)).toMatchObject({ status: "delivered", arrival: "confirmed", hubTxHash: HUB_TX });
+      expect(hubBalances).not.toHaveBeenCalled();
+    });
+
+    it("a repay whose pool event is more than it sent says where its funds are, without an amount", async () => {
+      const { id } = await prepare("repay");
+      vi.mocked(getEvmReceipt).mockResolvedValue(offBy("repay", 1n));
       vi.mocked(hubBalances).mockResolvedValue([[0n]]);
       const result = await track(id);
-      expect(result).toMatchObject({ status: "needs_support" });
+      expect(result).toMatchObject({ status: "needs_support", reason: "held_on_hub" });
       expect(result).not.toHaveProperty("stranded");
     });
 

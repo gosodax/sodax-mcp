@@ -223,7 +223,7 @@ async function strandedOf(record: MmRecord): Promise<MmRef["stranded"]> {
   const balance = await hubBalances([record.hubWallet], [token.hubAsset])
     .then(([row]) => row?.[0])
     .catch(() => undefined);
-  // A repay the pool did short leaves vault tokens, not the asset read here: holding none of it says nothing.
+  // What the calls left may be vault tokens, not the asset read here: holding none of it says nothing.
   if (typeof balance !== "bigint" || balance === 0n) return undefined;
   return { amount: formatUnits(balance, token.decimals), symbol, hubWallet: record.hubWallet };
 }
