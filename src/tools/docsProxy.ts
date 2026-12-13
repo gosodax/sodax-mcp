@@ -4,17 +4,10 @@
  */
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { DOCS_TOOLS, type DocsTool, callDocsTool, probeDocs } from "../services/docsProxy.js";
 import { type ToolFailure, failureOf, markFailure } from "../services/toolFailure.js";
-import { registerAppTool } from "../services/toolRegistry.js";
-
-const DOCS_READ_ONLY: ToolAnnotations = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  openWorldHint: true,
-};
+import { READ_ONLY, registerAppTool } from "../services/toolRegistry.js";
 
 /** The name a docs tool is served under. */
 export const proxyName = (tool: DocsTool) => `docs_${tool.name}`;
@@ -89,7 +82,7 @@ export function registerDocsTools(server: McpServer): void {
     "docs_health",
     "Check SDK documentation availability. Call this first if docs tools seem unavailable.",
     {},
-    DOCS_READ_ONLY,
+    READ_ONLY,
     async () => {
       const { up } = await probeDocs();
       return text(
@@ -125,7 +118,7 @@ export function registerDocsTools(server: McpServer): void {
     "docs_list_tools",
     "List all SDK documentation tools with parameters. Essential for discovering what's available.",
     {},
-    DOCS_READ_ONLY,
+    READ_ONLY,
     async () =>
       text(
         `# SDK Documentation Tools\n\n${DOCS_TOOLS.length} tools from docs.sodax.com:\n\n---\n\n${DOCS_TOOLS.map(toolSection).join("\n\n---\n\n")}`,
@@ -139,7 +132,7 @@ export function registerDocsTools(server: McpServer): void {
       proxyName(tool),
       `[SDK Docs] ${tool.description}`,
       shapeOf(tool),
-      DOCS_READ_ONLY,
+      READ_ONLY,
       args => callProxied(tool, args),
     );
   }
