@@ -310,6 +310,7 @@ describe("sodax_leverage_vaults and sodax_leverage_position", () => {
   });
 
   it("refuses a 64-hex address before any read, as it may be a private key", async () => {
+    stubLeverage();
     const out = await call("sodax_leverage_position", { address: `0x${"ab".repeat(32)}`, chain: "0xa4b1.arbitrum" });
     expect(out.error?.code).toBe("SECRET_REJECTED");
     expect(vi.mocked(hubBalances)).not.toHaveBeenCalled();

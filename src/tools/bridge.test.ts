@@ -1,6 +1,7 @@
 import { EvmHubProvider } from "@sodax/sdk";
 import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeRecords } from "../services/bridge/records.js";
+import { catalogFetch } from "../services/shared/__fixtures__/catalog.js";
 import { clearBalanceCache } from "../services/shared/balance.js";
 import {
   approveCalldata,
@@ -473,6 +474,8 @@ describe("the token tools, for a bridge", () => {
   });
 
   it("fail in a bridge's words, next to the swap tools too", async () => {
+    // The swap lookup reads the swap catalog.
+    fetchSpy.mockImplementation(catalogFetch());
     const client = await mcpClient({ builder: false, swap: true, bridge: true, leverage: false, moneyMarket: false });
     const lookup = (purpose: string) =>
       client.callTool({ name: "sodax_resolve_token", arguments: { chain: "nowhere", query: "USDC", for: purpose } });
