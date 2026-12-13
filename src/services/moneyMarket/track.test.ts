@@ -506,6 +506,18 @@ describe("trackMoneyMarket", () => {
       await expect(track(id)).rejects.toMatchObject({ code: "INVALID_TX_HASH", details: { reason: "no_log" } });
       expect(submitRelayTx).not.toHaveBeenCalled();
     });
+
+    it("hands a transaction that sends two SODAX messages to a person, with the operator alerted", async () => {
+      const { id } = await prepare("supply");
+      const [log] = message(PAYLOAD).logs;
+      vi.mocked(getEvmReceipt).mockResolvedValue({ reverted: false, logs: [log, log] });
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "multiple_messages" });
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ alert: "funds_stuck", reason: "multiple_messages" }),
+        expect.any(String),
+      );
+      expect(submitRelayTx).not.toHaveBeenCalled();
+    });
   });
 });
 
