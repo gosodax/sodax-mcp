@@ -12,6 +12,9 @@
  *
  * chain_id values are intent-relay chain IDs (decimal strings), not the
  * formal spoke chain keys — use sodax_get_relay_chain_id_map to translate.
+ *
+ * Tracking reads packets through `relayPackets` (`shared/lastHop.ts`); these calls
+ * serve the `sodax_relay_*` tools and the money market's submit.
  */
 
 import { SODAX_RELAY_BASE_URL } from "../constants.js";
