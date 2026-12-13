@@ -25,37 +25,54 @@ function makeUpstream() {
 
 type Handler = () => Promise<{ content: Array<{ text: string }> }>;
 
-/** Registers the docs tools on a fake server and returns docs_refresh's handler. */
-async function loadDocsRefresh(): Promise<Handler> {
+/** Registers the docs tools on a fake server and returns the named tool's handler. */
+async function loadDocsTool(name: string): Promise<Handler> {
   const { registerDocsProxyTools } = await import("./docsProxy.js");
   const handlers = new Map<string, Handler>();
   const server = {
     tool: (...args: unknown[]) => handlers.set(args[0] as string, args[args.length - 1] as Handler),
   } as unknown as McpServer;
   await registerDocsProxyTools(server);
-  const refresh = handlers.get("docs_refresh");
-  if (!refresh) throw new Error("docs_refresh not registered");
-  return refresh;
+  const handler = handlers.get(name);
+  if (!handler) throw new Error(`${name} not registered`);
+  return handler;
 }
 
+const realFetch = globalThis.fetch;
+let upstream: ReturnType<typeof makeUpstream>["upstream"];
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const fake = makeUpstream();
+  upstream = fake.upstream;
+  globalThis.fetch = fake.fetchMock as unknown as typeof fetch;
+});
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  vi.useRealTimers();
+});
+
+describe("docs_health", () => {
+  it("lists the docs tools when upstream is up", async () => {
+    const health = await loadDocsTool("docs_health");
+
+    expect((await health()).content[0]?.text).toBe(
+      "✅ SDK Docs available. 2 tools ready.\n\nExample tools: docs_search_sodax_docs, docs_query_docs_filesystem_sodax_docs\n\nUse docs_list_tools for the full list, or call any docs_* tool directly.",
+    );
+  });
+
+  it("says the docs are unavailable when upstream is down", async () => {
+    upstream.down = true;
+    const health = await loadDocsTool("docs_health");
+
+    expect((await health()).content[0]?.text).toMatch(/^⚠️ SDK Docs temporarily unavailable\./);
+  });
+});
+
 describe("docs_refresh", () => {
-  const realFetch = globalThis.fetch;
-  let upstream: ReturnType<typeof makeUpstream>["upstream"];
-
-  beforeEach(() => {
-    vi.resetModules();
-    vi.useFakeTimers({ toFake: ["Date"] });
-    const fake = makeUpstream();
-    upstream = fake.upstream;
-    globalThis.fetch = fake.fetchMock as unknown as typeof fetch;
-  });
-  afterEach(() => {
-    globalThis.fetch = realFetch;
-    vi.useRealTimers();
-  });
-
   it("reaches upstream at most once per minute however often it is called", async () => {
-    const refresh = await loadDocsRefresh();
+    const refresh = await loadDocsTool("docs_refresh");
     const callsAfterWarmup = upstream.listCalls;
 
     await refresh();
@@ -69,7 +86,7 @@ describe("docs_refresh", () => {
   });
 
   it("keeps the cached tools for other callers while a refresh is in flight", async () => {
-    const refresh = await loadDocsRefresh();
+    const refresh = await loadDocsTool("docs_refresh");
     const { fetchDocsTools } = await import("../services/docsProxy.js");
     let release = () => {};
     upstream.hang = new Promise(resolve => {
@@ -85,7 +102,7 @@ describe("docs_refresh", () => {
   });
 
   it("says when it reuses a refresh from the last minute", async () => {
-    const refresh = await loadDocsRefresh();
+    const refresh = await loadDocsTool("docs_refresh");
 
     expect((await refresh()).content[0]?.text).toMatch(/^✅ Refreshed\. 2 /);
     expect((await refresh()).content[0]?.text).toMatch(/^Not refreshed: a refresh already ran in the last minute\. 2 /);
@@ -93,7 +110,7 @@ describe("docs_refresh", () => {
 
   it("does not report a failed connection when it reuses a refresh from the last minute", async () => {
     upstream.down = true;
-    const refresh = await loadDocsRefresh();
+    const refresh = await loadDocsTool("docs_refresh");
 
     expect((await refresh()).content[0]?.text).toContain("Could not connect");
     const reused = (await refresh()).content[0]?.text;
@@ -102,7 +119,7 @@ describe("docs_refresh", () => {
   });
 
   it("keeps serving the cached tools when a refresh fails", async () => {
-    const refresh = await loadDocsRefresh();
+    const refresh = await loadDocsTool("docs_refresh");
     const { fetchDocsTools, getCachedDocsHealth } = await import("../services/docsProxy.js");
     upstream.down = true;
 

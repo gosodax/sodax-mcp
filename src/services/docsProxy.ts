@@ -305,18 +305,6 @@ export async function callDocsTool(toolName: string, args: Record<string, unknow
 }
 
 /**
- * Check if the docs MCP is reachable
- */
-export async function checkDocsHealth(): Promise<{ healthy: boolean; toolCount: number }> {
-  try {
-    await fetchDocsTools();
-    return getCachedDocsHealth();
-  } catch {
-    return { healthy: false, toolCount: 0 };
-  }
-}
-
-/**
  * Names of the currently cached docs tools WITHOUT triggering a network
  * fetch. Returns a fresh array of the cached tool names (even if expired), or an
  * empty array if nothing has been cached yet. Names are immutable strings and
@@ -336,7 +324,7 @@ export function getCachedDocsToolNames(): string[] {
  * goes down after a good fetch is still reported. `toolCount` is the cached
  * proxy-tool count. Lets `/health` report proxy
  * status without blocking up to 30s on a live fetch when the docs MCP is
- * unreachable — unlike `checkDocsHealth()`, which awaits `fetchDocsTools()`.
+ * unreachable.
  */
 export function getCachedDocsHealth(): { healthy: boolean; toolCount: number } {
   const toolCount = cachedTools?.length ?? 0;

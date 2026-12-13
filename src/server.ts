@@ -347,7 +347,7 @@ function registerNextActionContract(server: McpServer, toolsets: Toolsets): void
  * Seed the module-level tool registry that `/health`, `/api`, and the landing
  * page read their counts from, without touching the docs MCP. Only the static
  * tools feed those counts — `getStaticToolCounts()` and `getToolNamesByModule()`
- * skip the `sdkDocs` module, whose live total comes from `getDocsToolNames()`.
+ * skip the `sdkDocs` module, whose live total comes from the docs tools cache.
  *
  * `registerAppTool()` records `{name, module, description}` in the registry as a
  * side effect, so a no-op recording server (whose `tool()` does nothing) is

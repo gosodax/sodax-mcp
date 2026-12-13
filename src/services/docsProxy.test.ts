@@ -71,11 +71,6 @@ describe("docsProxy allowlist", () => {
     expect(failureOf(result)).toEqual({ code: "DOCS_UNAVAILABLE" });
   });
 
-  it("reports healthy with the allowlisted tool count", async () => {
-    const { checkDocsHealth } = await import("./docsProxy.js");
-    expect(await checkDocsHealth()).toEqual({ healthy: true, toolCount: 2 });
-  });
-
   it("does not cache an empty allowlisted result — re-fetches after upstream recovers", async () => {
     // First response: only a non-allowlisted tool → allowlisted set is empty.
     const state = { onlyWrite: true };

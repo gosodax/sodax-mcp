@@ -11,7 +11,6 @@ import { z } from "zod";
 import {
   DocsTool,
   callDocsTool,
-  checkDocsHealth,
   fetchDocsTools,
   getCachedDocsHealth,
   getCachedDocsToolNames as getCachedRawDocsToolNames,
@@ -184,8 +183,8 @@ function registerDocsMetaTools(server: McpServer): void {
     {},
     DOCS_READ_ONLY,
     async () => {
-      const health = await checkDocsHealth();
       const tools = await fetchDocsTools();
+      const health = getCachedDocsHealth();
 
       if (health.healthy && tools.length > 0) {
         const toolNames = tools
@@ -307,23 +306,8 @@ function registerDocsMetaTools(server: McpServer): void {
 const DOCS_META_TOOL_NAMES = ["docs_health", "docs_refresh", "docs_list_tools"];
 
 /**
- * Get list of registered docs tool names for API response
- */
-export async function getDocsToolNames(): Promise<string[]> {
-  try {
-    const tools = await fetchDocsTools();
-    const proxyTools = tools.map(t => `docs_${t.name}`);
-    return [...proxyTools, ...DOCS_META_TOOL_NAMES];
-  } catch {
-    return [...DOCS_META_TOOL_NAMES];
-  }
-}
-
-/**
- * Non-blocking variant of getDocsToolNames: derives the docs_* names from the
- * current tools cache (plus the always-available meta-tools) WITHOUT triggering
- * a docs fetch. Used by display-count callers (e.g. the landing page) so a
- * cold or expired cache never makes the response wait on a 30s docs request.
+ * The docs_* tool names from the current tools cache plus the meta-tools, without a docs fetch, so a display
+ * count never waits on a 30s docs request.
  */
 export function getCachedDocsToolNames(): string[] {
   const proxyTools = getCachedRawDocsToolNames().map(name => `docs_${name}`);

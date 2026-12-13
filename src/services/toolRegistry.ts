@@ -9,9 +9,9 @@
  * updates them all with no manual count edits.
  *
  * Dynamic SDK docs proxy tools (`docs_search_sodax_docs`, …) are intentionally NOT in
- * the registry: they change at runtime and are counted via
- * `getDocsToolNames()` where needed. Only the three docs_* meta-tools
- * are registered here (module "sdkDocs") so analytics can group them.
+ * the registry: they change at runtime and are counted from the docs tools cache
+ * where needed. Only the three docs_* meta-tools are registered here (module
+ * "sdkDocs") so analytics can group them.
  */
 
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -42,9 +42,6 @@ type ToolGroup = "api" | "relay" | KeyedModule | "sdkDocs";
 type StaticGroup = Exclude<ToolGroup, "sdkDocs">;
 const STATIC_GROUPS: readonly StaticGroup[] = ["api", "relay", ...KEYED_MODULES];
 const STANDALONE_GROUPS: readonly ToolModule[] = ["relay", "sdkDocs", ...KEYED_MODULES];
-
-const perStaticModule = <T>(value: () => T) =>
-  Object.fromEntries(STATIC_MODULES.map(module => [module, value()])) as Record<StaticModule, T>;
 
 export interface RegisteredToolInfo {
   name: string;
@@ -97,28 +94,19 @@ export function getToolModule(toolName: string): ToolModule | undefined {
 }
 
 /**
- * Tool names grouped by module, in registration order — feeds the `/api`
- * route. `sdkDocs` is excluded (the caller appends the live SDK docs list).
+ * Tool names grouped by module, in registration order: `/api` lists them and the landing
+ * page counts them. `sdkDocs` is left out (counted from the docs tools cache).
  */
 export function getToolNamesByModule(): Record<StaticModule, string[]> {
-  const groups = perStaticModule<string[]>(() => []);
+  const groups = Object.fromEntries(STATIC_MODULES.map(module => [module, [] as string[]])) as Record<
+    StaticModule,
+    string[]
+  >;
   for (const tool of registry) {
     if (tool.module === "sdkDocs") continue;
     groups[tool.module].push(tool.name);
   }
   return groups;
-}
-
-/** Per-module counts for the landing-page badges (sdkDocs counted at runtime).
- * Counts in a single pass rather than materializing name arrays just to read
- * their length. */
-export function getToolCountsByModule(): Record<StaticModule, number> {
-  const counts = perStaticModule(() => 0);
-  for (const tool of registry) {
-    if (tool.module === "sdkDocs") continue;
-    counts[tool.module]++;
-  }
-  return counts;
 }
 
 /**

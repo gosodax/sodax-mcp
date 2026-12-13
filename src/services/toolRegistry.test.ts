@@ -13,12 +13,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { seedToolRegistry } from "../server.js";
 import { TOOL_CONTRACT } from "./apiDriftCheck.js";
 import { renderLandingPage } from "./landingPage.js";
-import {
-  getRegisteredTools,
-  getStaticToolCounts,
-  getToolCountsByModule,
-  getToolNamesByModule,
-} from "./toolRegistry.js";
+import { getRegisteredTools, getStaticToolCounts, getToolNamesByModule } from "./toolRegistry.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const INDEX_HTML_PATH = join(__dirname, "..", "public", "index.html");
@@ -36,10 +31,9 @@ describe("tool registry", () => {
     expect(new Set(names).size).toBe(names.length);
   });
 
-  it("has at least one tool in every static module", () => {
-    const counts = getToolCountsByModule();
-    for (const [module, count] of Object.entries(counts)) {
-      expect(count, `module "${module}" has no tools`).toBeGreaterThan(0);
+  it("has at least one tool in every module", () => {
+    for (const [module, names] of Object.entries(getToolNamesByModule())) {
+      expect(names.length, `module "${module}" has no tools`).toBeGreaterThan(0);
     }
   });
 
