@@ -40,6 +40,9 @@ export interface RegisteredToolInfo {
 
 const registry: RegisteredToolInfo[] = [];
 
+/** Annotations of a tool that only reads from the network. */
+export const READ_ONLY: ToolAnnotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
+
 /**
  * Register a tool with the MCP server AND record it in the registry.
  * Signature mirrors the `server.tool(name, description, schema, annotations, cb)`

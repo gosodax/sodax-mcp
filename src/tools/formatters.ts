@@ -7,6 +7,9 @@
  * addresses and hashes stay exact; a nested object is shortened, marked with "…".
  */
 
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { failedResult } from "../services/toolFailure.js";
 import { ResponseFormat } from "../types.js";
 
 const TABLE_MAX_COLUMNS = 6;
@@ -21,9 +24,28 @@ export function formatResponse(data: unknown, format: ResponseFormat, header = "
   return JSON.stringify(data, null, 2);
 }
 
-/** A lookup that found nothing: `null` as JSON, so it still parses, else `message`. */
-export function formatNotFound(format: ResponseFormat, message: string): string {
-  return format === ResponseFormat.JSON ? "null" : message;
+/** A lookup's answer: `data` under `header`, or when it found nothing, `null` as JSON (so it parses), else `notFound`. */
+export function formatLookup(data: unknown, format: ResponseFormat, header: string, notFound: string): string {
+  if (data) return formatResponse(data, format, header);
+  return format === ResponseFormat.JSON ? "null" : notFound;
+}
+
+/** The `format` input every data tool takes. */
+export const FORMAT = z
+  .nativeEnum(ResponseFormat)
+  .optional()
+  .default(ResponseFormat.MARKDOWN)
+  .describe("Response format: 'json' for raw data or 'markdown' for formatted text");
+
+/** A data tool's handler: `answer`'s text as the result, a throw as a failed result. */
+export function dataTool<Args>(answer: (args: Args) => Promise<string>): (args: Args) => Promise<CallToolResult> {
+  return async args => {
+    try {
+      return { content: [{ type: "text", text: await answer(args) }] };
+    } catch (error) {
+      return failedResult(error);
+    }
+  };
 }
 
 export function formatAsMarkdown(data: unknown): string {
