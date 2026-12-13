@@ -100,7 +100,8 @@ const SWAP_INSTRUCTIONS = [
   `the \`${NEXT_ACTION_URI}\` resource says how to run it.`,
   "Never send the same swap again, except as its result says once its own transaction failed on chain (that moved",
   "nothing). A `failed` status is not that: its `funds` say where they are, and with `cancel_to_recover` they wait in",
-  "the swap's open intent until `sodax_swap_cancel` returns them. To cancel a submitted swap, use `sodax_swap_cancel`.",
+  "the swap's open intent until its deadline, then come back on their own; `sodax_swap_cancel` gets them back sooner.",
+  "To cancel a submitted swap, use `sodax_swap_cancel`.",
   SWAP_HELP,
 ].join(" ");
 

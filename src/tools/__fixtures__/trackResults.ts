@@ -24,7 +24,6 @@ const SUPPORT = Object.keys({
   multiple_messages: true,
   held_on_hub: true,
   stalled: true,
-  cancel_unconfirmed: true,
   hub_refused: true,
 } satisfies Record<NeedsSupport, true>) as NeedsSupport[];
 export const STATES: FollowState[] = [
@@ -34,6 +33,7 @@ export const STATES: FollowState[] = [
   { status: "pending", reason: "queued", retryAfterSec: 15 },
   { status: "in_progress", stage: "relaying", retryAfterSec: 15 },
   { status: "in_progress", stage: "cancelling", retryAfterSec: 15 },
+  { status: "in_progress", stage: "refunding", retryAfterSec: 15 },
   { status: "delivered", arrival: "confirmed", dstTxHash: "0xdd" },
   { status: "delivered", arrival: "final_hop", hubTxHash: HUB_TX, retryAfterSec: 15 },
   { status: "delivered", arrival: "final_hop", hubTxHash: HUB_TX },
@@ -50,13 +50,12 @@ export const trackedBridge = (state: FollowState) =>
 export const MM_ACTIONS: MmAction[] = ["supply", "repay", "borrow", "withdraw"];
 /**
  * The states a money market action can answer with. It is no intent: nothing is cancelled, and nothing it sent comes
- * back by itself, so a cancel on its way or unconfirmed and a `failed` with its funds never occur.
+ * back by itself, so a cancel or a refund on its way and a `failed` with its funds never occur.
  */
 export const MM_STATES: FollowState[] = STATES.filter(
   state =>
     state.status !== "failed" &&
-    !(state.status === "in_progress" && state.stage === "cancelling") &&
-    !(state.status === "needs_support" && state.reason === "cancel_unconfirmed"),
+    !(state.status === "in_progress" && (state.stage === "cancelling" || state.stage === "refunding")),
 );
 /** A payout names where it goes only when that is another chain. */
 export const trackedMoneyMarket = (action: MmAction, state: FollowState, toChain?: typeof BASE) =>

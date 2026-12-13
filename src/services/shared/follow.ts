@@ -277,10 +277,7 @@ async function read<T extends StoredRecord, Row>(
   const row = await rowFor(of, sent);
   const now = Date.now();
   const bounded = async (state: FollowState): Promise<FollowState> =>
-    // A cancel on its way is bounded by its own wait (the product's `toState`), not by the swap's.
-    isWaiting(state) && !("stage" in state && state.stage === "cancelling") && now >= clock.until()
-      ? stuck(product, sent, "stalled")
-      : state;
+    isWaiting(state) && now >= clock.until() ? stuck(product, sent, "stalled") : state;
   const memo = memoOf(sent);
   const queued: FollowState = { status: "pending", reason: "submitted", retryAfterSec: RETRY_AFTER_SEC };
   if (!row && submitted.get<true>(memo)) return bounded(queued);

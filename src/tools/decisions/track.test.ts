@@ -35,7 +35,7 @@ describe("what follows a tracked swap", () => {
 
   it("calls the same tool again with the full arguments while the swap waits", () => {
     const waiting = STATES.filter(s => s.status === "pending" || s.status === "in_progress");
-    for (const state of waiting.filter(s => !("stage" in s && s.stage === "cancelling"))) {
+    for (const state of waiting) {
       expect(swap(state)).toMatchObject({
         terminal: false,
         nextAction: {
@@ -48,11 +48,28 @@ describe("what follows a tracked swap", () => {
     }
   });
 
-  it("follows a sent cancel with the cancel tool, which also hands it on", () => {
-    expect(swap({ status: "in_progress", stage: "cancelling", retryAfterSec: 15 })).toMatchObject({
+  it("follows a sent cancel with the track tool, never another cancel", () => {
+    const cancelling = swap({ status: "in_progress", stage: "cancelling", retryAfterSec: 15 });
+    expect(cancelling).toMatchObject({
       terminal: false,
-      nextAction: { type: "call_tool", tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID }, afterSec: 15 },
+      nextAction: {
+        type: "call_tool",
+        tool: "sodax_swap_submit_and_track",
+        args: { txHash: TX, quoteId: ID },
+        afterSec: 15,
+      },
     });
+    expect(cancelling.nextStep).toContain("must not send another cancel");
+  });
+
+  it("waits for the refund past the deadline", () => {
+    const refunding = swap({ status: "in_progress", stage: "refunding", retryAfterSec: 15 });
+    expect(refunding).toMatchObject({
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_swap_submit_and_track", args: { txHash: TX, quoteId: ID } },
+    });
+    expect(refunding.nextStep).toContain("the refund");
+    expect(JSON.stringify(refunding.nextAction)).not.toContain("cancel");
   });
 
   it("says arrived only when the arrival is confirmed", () => {
@@ -74,13 +91,17 @@ describe("what follows a tracked swap", () => {
   });
 
   it("offers a cancel only for funds that wait in an open intent", () => {
-    expect(swap({ status: "failed", funds: "cancel_to_recover" })).toMatchObject({
+    const recover = swap({ status: "failed", funds: "cancel_to_recover" });
+    expect(recover).toMatchObject({
       terminal: false,
       nextAction: {
         type: "ask_user",
         options: [{ label: "Cancel the swap", call: { tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID } } }],
       },
     });
+    // Unfilled, it is refunded after its deadline anyway: a cancel only makes it sooner.
+    expect(recover.nextStep).toContain("on their own after its deadline");
+    expect(recover.nextStep).toContain("sooner");
     expect(swap({ status: "failed", funds: "returned" })).toMatchObject({ terminal: true, outcome: "cancelled" });
     expect(swap({ status: "failed", funds: "returning" })).toMatchObject({ terminal: true, outcome: "refunding" });
   });

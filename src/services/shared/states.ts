@@ -30,8 +30,6 @@ export type NeedsSupport =
   | "held_on_hub"
   /** Still not finished long past the time it should take. */
   | "stalled"
-  /** A cancel was sent and the backend hasn't shown it cancelled. */
-  | "cancel_unconfirmed"
   /** The hub ran the transaction's packet but the lending pool did not do the action: nothing moved back by itself. */
   | "hub_refused";
 
@@ -50,7 +48,10 @@ export type FollowState =
       /** With `final_hop`, while a later call can still confirm the arrival. */
       retryAfterSec?: number;
     }
-  /** It won't complete, and the funds are back, on their way back, or the user's to get back by cancelling. */
+  /**
+   * It won't complete, and the funds are back, on their way back, or in its open intent: refunded after its deadline,
+   * sooner by a cancel.
+   */
   | { status: "failed"; funds: "returned" | "returning" | "cancel_to_recover" }
   | { status: "needs_support"; reason: NeedsSupport; alerted: boolean };
 

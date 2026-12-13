@@ -57,8 +57,6 @@ const SUPPORT: Record<NeedsSupport, (what: string, service: string) => string> =
   held_on_hub: what =>
     `The SODAX hub received this ${what}'s tokens but couldn't go on with them: they are held on the hub for the user, and SODAX's operators were alerted to recover them`,
   stalled: what => `This ${what} is taking far longer than it should, and SODAX's operators were alerted`,
-  cancel_unconfirmed: (what, service) =>
-    `A cancel was sent for this ${what}, but the SODAX ${service} service doesn't show it cancelled`,
   hub_refused: what =>
     `The SODAX hub ran this ${what}'s transaction, but the lending pool did not carry it out, and nothing moves back by itself`,
 };
@@ -118,7 +116,7 @@ export function stateDecision(words: Words, result: Tracked & FollowState): Deci
     case "delivered":
       return delivered(w, result);
     case "failed":
-      return failed(w, result, words.cancellable === false);
+      return failed(w, result);
     case "needs_support":
       return needsSupport(w, result);
   }
@@ -148,20 +146,24 @@ function pending(
 }
 
 function inProgress(
-  { what, tool, field, cancel, args, noResend, again }: Wording,
+  { what, service, tool, args, returnsTo, noResend, again }: Wording,
   { stage, retryAfterSec }: StateOf<"in_progress">,
 ): Decision {
-  // A sent cancel is followed by the cancel tool, which also hands it on if that hasn't happened yet.
-  if (stage === "cancelling" && cancel) {
-    return ongoing(
-      `A cancel was sent for this ${what}: call ${cancel} in about ${retryAfterSec} seconds with the same txHash and ${field}, which follows it. The user must not send another cancel or the ${what} again.`,
-      callTool(cancel, args, retryAfterSec),
-    );
+  const call = callTool(tool, args, retryAfterSec);
+  switch (stage) {
+    case "cancelling":
+      return ongoing(
+        `A cancel was sent for this ${what} and is on its way to the SODAX hub; ${again(retryAfterSec)}. The user must not send another cancel or the ${what} again.`,
+        call,
+      );
+    case "refunding":
+      return ongoing(
+        `The SODAX ${service} service couldn't complete this ${what}, and its deadline has passed: the refund to ${returnsTo} is on its way; ${again(retryAfterSec)}. ${noResend}`,
+        call,
+      );
+    default:
+      return ongoing(`The ${what} is being processed (${stage}); ${again(retryAfterSec)}. ${noResend}`, call);
   }
-  return ongoing(
-    `The ${what} is being processed (${stage}); ${again(retryAfterSec)}. ${noResend}`,
-    callTool(tool, args, retryAfterSec),
-  );
 }
 
 function delivered(
@@ -206,7 +208,6 @@ function delivered(
 function failed(
   { what, service, cancel, txHash, args, returnsTo, noResend }: Wording,
   { funds }: StateOf<"failed">,
-  unserved: boolean,
 ): Decision {
   switch (funds) {
     case "returned":
@@ -217,39 +218,25 @@ function failed(
         "refunding",
       );
     case "cancel_to_recover":
-      // Its cancel isn't served: as the cancel tool says, unfilled it is refunded after its deadline on its own.
-      if (unserved) {
+      // Its cancel isn't served (a withdraw's): as the cancel tool says, unfilled it is refunded after its deadline.
+      if (!cancel) {
         return done(
           `The SODAX ${service} service couldn't complete this ${what}. Its funds wait in its open intent on the SODAX hub until its deadline, then are refunded to ${returnsTo} on their own. If they aren't back ${LAST_HOP_MINUTES} minutes after the deadline, tell the user to ${helpDesk(txHash)}. ${noResend}`,
           "refunding",
         );
       }
-      // Only a product with a cancel can act on this: a bridge never reports it, and is handed off if it does.
-      if (!cancel) {
-        return done(
-          `${SUPPORT.failed(what, service)}: the funds aren't lost; tell the user to ${helpDesk(txHash)}. ${noResend}`,
-          "held",
-        );
-      }
       return ongoing(
-        `The SODAX ${service} service couldn't complete this ${what}, and its funds wait in the ${what}'s open intent on the SODAX hub: the user gets them back by cancelling it. Ask whether to cancel, then call ${cancel} with the same arguments. ${noResend}`,
-        askOptions(`Do you want to cancel the ${what} to get its funds back?`, [
+        `The SODAX ${service} service couldn't complete this ${what}. Its funds wait in its open intent on the SODAX hub and come back to ${returnsTo} on their own after its deadline; cancelling it gets them back sooner. Ask whether to cancel, then call ${cancel} with the same arguments. ${noResend}`,
+        askOptions(`Do you want to cancel the ${what} to get its funds back sooner?`, [
           { label: `Cancel the ${what}`, call: { tool: cancel, args } },
         ]),
       );
   }
 }
 
-function needsSupport(
-  { what, service, txHash, chain, noResend }: Wording,
-  { reason }: StateOf<"needs_support">,
-): Decision {
-  const funds =
-    reason === "cancel_unconfirmed"
-      ? `sodax_get_balance on the user's address on ${chain} shows whether the funds came back; if they haven't,`
-      : "the funds aren't lost;";
+function needsSupport({ what, service, txHash, noResend }: Wording, { reason }: StateOf<"needs_support">): Decision {
   return done(
-    `${SUPPORT[reason](what, service)}: ${funds} tell the user to ${helpDesk(txHash)}. ${noResend}`,
-    reason === "stalled" || reason === "cancel_unconfirmed" ? "unknown" : "held",
+    `${SUPPORT[reason](what, service)}: the funds aren't lost; tell the user to ${helpDesk(txHash)}. ${noResend}`,
+    reason === "stalled" ? "unknown" : "held",
   );
 }

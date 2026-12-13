@@ -364,15 +364,43 @@ describe("trackIntent", () => {
     expect(submitTx).not.toHaveBeenCalled();
   });
 
-  it("waits out a cancel sent late in the grace, rather than call the swap stalled", async () => {
-    const kept = await prepare();
-    vi.setSystemTime(DEADLINE + INTENT_GRACE_MS - 2 * 60_000);
-    await asKey("sodax_a", () => swapRecords.cancelSent(kept, `0x${"c".repeat(64)}`));
-    vi.mocked(getSubmitTxStatus).mockResolvedValue({ status: "failed", result: { dstIntentTxHash: HUB_TX } });
-    vi.setSystemTime(DEADLINE + INTENT_GRACE_MS + 60_000);
-    expect(await track(kept.id)).toMatchObject({ status: "in_progress", stage: "cancelling" });
-    vi.setSystemTime(DEADLINE + INTENT_GRACE_MS + 9 * 60_000);
-    expect(await track(kept.id)).toMatchObject({ status: "needs_support", reason: "cancel_unconfirmed" });
+  describe("a failed intent on the hub", () => {
+    const FAILED = {
+      status: "failed",
+      result: { dstIntentTxHash: HUB_TX, intent_hash: intentHash(FROM_SPOKE.intent) },
+    };
+    beforeEach(() => {
+      vi.mocked(getSubmitTxStatus).mockResolvedValue(FAILED);
+    });
+
+    it("follows a kept cancel to the end of the swap's wait, then hands it to a person", async () => {
+      const kept = await prepare();
+      await asKey("sodax_a", () => swapRecords.cancelSent(kept, `0x${"c".repeat(64)}`));
+      vi.setSystemTime(DEADLINE + INTENT_GRACE_MS - 1);
+      expect(await track(kept.id)).toMatchObject({ status: "in_progress", stage: "cancelling" });
+      vi.setSystemTime(DEADLINE + INTENT_GRACE_MS);
+      expect(await track(kept.id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
+      vi.mocked(getSubmitTxStatus).mockResolvedValue({ ...FAILED, intentCancelled: true });
+      expect(await track(kept.id)).toMatchObject({ status: "failed", funds: "returned" });
+    });
+
+    it("offers a cancel before the deadline, then waits for the refund, and hands it to a person half an hour on", async () => {
+      const { id } = await prepare();
+      expect(await track(id)).toMatchObject({ status: "failed", funds: "cancel_to_recover" });
+      vi.setSystemTime(DEADLINE);
+      expect(await track(id)).toMatchObject({ status: "in_progress", stage: "refunding" });
+      vi.setSystemTime(DEADLINE + INTENT_GRACE_MS);
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled", alerted: true });
+      vi.mocked(getSubmitTxStatus).mockResolvedValue({ ...FAILED, relayedForRefundAt: "t" });
+      expect(await track(id)).toMatchObject({ status: "failed", funds: "returning" });
+    });
+
+    it("holds a deposit whose hub transaction didn't create the intent, past the deadline too", async () => {
+      const { id } = await prepare();
+      vi.mocked(createdIntentIn).mockResolvedValue(false);
+      vi.setSystemTime(DEADLINE);
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "held_on_hub", alerted: true });
+    });
   });
 
   it("offers a cancel only for an intent the deposit created on the hub, else hands it to a person", async () => {

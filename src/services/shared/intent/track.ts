@@ -97,6 +97,9 @@ export async function intentOnHub(record: IntentRecord, row: SubmitTxStatus): Pr
   return hubTx !== undefined && createdIntentIn(hubTx, intentHash(record.intent));
 }
 
+// Unfilled past its deadline: refunded on its own, waited for as a step until the intent's wait ends.
+const REFUND_WAIT: FollowState = { status: "in_progress", stage: "refunding", retryAfterSec: RETRY_AFTER_SEC };
+
 const followed = (flow: IntentFlow): Followed<IntentRecord, SubmitTxStatus> => ({
   product: flow.product,
   records: flow.records,
@@ -116,11 +119,11 @@ const followed = (flow: IntentFlow): Followed<IntentRecord, SubmitTxStatus> => (
   mark: ({ record, source }) => intentMark(record, source),
   belongs: ({ record }, row) => rowIsOf(record, row),
   async toState(sent, row, now) {
-    const state = intentState(sent.record, row, now);
-    if (state.status === "failed" && state.funds === "cancel_to_recover" && !(await intentOnHub(sent.record, row))) {
-      return stuck(flow.product, sent, "held_on_hub");
-    }
-    return arrival(flow, sent.record, state, now);
+    const state = intentState(sent.record, row);
+    if (state.status !== "failed" || state.funds !== "cancel_to_recover") return arrival(flow, sent.record, state, now);
+    // Its funds come back through the intent only if this transaction created it.
+    if (!(await intentOnHub(sent.record, row))) return stuck(flow.product, sent, "held_on_hub");
+    return now < deadlineMs(sent.record) ? state : REFUND_WAIT;
   },
   waitUntil: followedUntil,
 });

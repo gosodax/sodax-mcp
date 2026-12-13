@@ -62,9 +62,9 @@ export const followedUntil = (record: Pick<IntentRecord, "intent">) => deadlineM
 
 /**
  * The row's own end comes first, whatever was sent since: filled, cancelled, or being refunded. Then a cancel the user
- * sent, which no other state may hide: it is waited for, then a person's, and never offered again.
+ * kept, waited for as a step and never offered again.
  */
-export function intentState(record: IntentRecord, row: SubmitTxStatus, now: number): FollowState {
+export function intentState(record: IntentRecord, row: SubmitTxStatus): FollowState {
   const hubTxHash = row.result?.dstIntentTxHash;
   if (row.status === "solved") {
     // The fill is on the hub: to another chain the tokens travel one more hop, confirmed apart (`track.ts`).
@@ -81,18 +81,13 @@ export function intentState(record: IntentRecord, row: SubmitTxStatus, now: numb
   }
   if (row.intentCancelled) return { status: "failed", funds: "returned" };
   if (row.relayedForRefundAt) return { status: "failed", funds: "returning" };
-  if (record.cancelTxHash) {
-    return cancelWaited(record, now)
-      ? { status: "in_progress", stage: "cancelling", retryAfterSec: RETRY_AFTER_SEC }
-      : { status: "needs_support", reason: "cancel_unconfirmed", alerted: false };
-  }
+  if (record.cancelTxHash) return { status: "in_progress", stage: "cancelling", retryAfterSec: RETRY_AFTER_SEC };
   switch (row.status) {
     case "failed":
-      // A cancel is offered while this server can still wait for it: past that the quote is about to go.
-      if (whyNotCancellable(row) === undefined && now < followedUntil(record)) {
-        return { status: "failed", funds: "cancel_to_recover" };
-      }
-      return { status: "needs_support", reason: row.abandonedAt ? "abandoned" : "failed", alerted: false };
+      // On the hub its open intent holds the funds (`track.ts` checks it's this transaction's); before, a person looks.
+      return hubTxHash
+        ? { status: "failed", funds: "cancel_to_recover" }
+        : { status: "needs_support", reason: row.abandonedAt ? "abandoned" : "failed", alerted: false };
     case "pending":
       return { status: "pending", reason: "queued", retryAfterSec: RETRY_AFTER_SEC };
     default:
