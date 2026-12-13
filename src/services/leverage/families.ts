@@ -6,7 +6,7 @@
  * (`flow.ts`), so switching a family's deposit on switches that cancel on too.
  */
 
-import { isBitcoinChainKeyType } from "@sodax/sdk";
+import { type SpokeChainKey, isBitcoinChainKey } from "@sodax/types";
 import { ActionError } from "../shared/errors.js";
 import { ask, pickOr } from "../shared/recovery.js";
 import { catalogChains } from "../shared/resolver.js";
@@ -96,7 +96,7 @@ export function leverageSource(
 
 /** A withdraw's destination the SDK won't build one for (Bitcoin): refused at the quote, not first at the prepare. */
 export function checkWithdrawTo(chain: ChainInfo): void {
-  if (!isBitcoinChainKeyType(chain.key as Parameters<typeof isBitcoinChainKeyType>[0])) return;
+  if (!isBitcoinChainKey(chain.key as SpokeChainKey)) return;
   throw new ActionError("UNSUPPORTED_CHAIN", `A vault withdraw can't pay out on ${chain.name}.`, {
     explain: "Pick another chain, and a token on it, to receive on.",
     details: { field: "toChain", chainKey: chain.key },
