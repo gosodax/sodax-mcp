@@ -191,7 +191,7 @@ every transaction; the server never signs.
    | `pending` | Not mined yet (`reason: "not_mined"`), or with the swap service and not started (`reason: "queued"`). |
    | `in_progress` | The swap service is working on it (`stage`), a cancel is on its way (`stage: "cancelling"`, until the deadline), or, unfilled past its deadline, its refund is (`stage: "refunding"`; a vault withdraw, whose cancel isn't served, from its failure on). |
    | `delivered` | Filled. `arrival` is `confirmed` once the tokens are known to be at the recipient (`dstTxHash`), else `final_hop`: on their way from the hub. |
-   | `failed` | It won't complete. `funds` says where they are: `returned` (cancelled), `returning` (being refunded) or `cancel_to_recover` (in the swap's open intent: refunded on its own after the deadline, sooner by cancelling it; its result asks whether to cancel or keep tracking it to the refund). |
+   | `failed` | It won't complete. `funds` says where they are: `returned` (cancelled), `returning` (being refunded) or `cancel_to_recover` (in the swap's open intent: refunded on its own after the deadline, sooner by cancelling it; its result asks whether to cancel). |
    | `needs_support` | Only a person can say more (`reason`). The funds aren't lost; the user gives the transaction hash and the result's `requestId` to SODAX. Never a reason to send again. |
 
    Follow each result's `nextAction` (see [Next actions](#next-actions)) until it's `terminal`. Only the API key that

@@ -210,7 +210,7 @@ function delivered(
 }
 
 function failed(w: Wording, { funds }: StateOf<"failed">): Decision {
-  const { what, service, tool, cancel, args, returnsTo, noResend } = w;
+  const { what, service, cancel, args, returnsTo, noResend } = w;
   switch (funds) {
     case "returned":
       return done(`The ${what} was cancelled: its funds are returned to ${returnsTo}. ${noResend}`, "cancelled");
@@ -223,14 +223,11 @@ function failed(w: Wording, { funds }: StateOf<"failed">): Decision {
       // Its cancel isn't served (a withdraw's): followed to its refund, as the cancel tool says.
       if (!cancel) return refunding(w, RETRY_AFTER_SEC);
       return ongoing(
-        `The SODAX ${service} service couldn't complete this ${what}. Its funds wait in its open intent on the SODAX hub and come back to ${returnsTo} on their own after its deadline; cancelling it gets them back sooner. Ask whether to cancel or wait for the refund: to cancel, call ${cancel} with the same arguments; to wait, call ${tool} with them, which asks again until the deadline and then follows the refund. ${noResend}`,
-        askOptions(
-          `Do you want to cancel the ${what} to get its funds back sooner, or wait for its refund after the deadline?`,
-          [
-            { label: `Cancel the ${what}`, call: { tool: cancel, args } },
-            { label: "Wait for the refund", call: { tool, args } },
-          ],
-        ),
+        `The SODAX ${service} service couldn't complete this ${what}. Its funds wait in its open intent on the SODAX hub and come back to ${returnsTo} on their own after its deadline; cancelling it gets them back sooner. Ask whether to cancel, then call ${cancel} with the same arguments. ${noResend}`,
+        // An ask option can't wait, so a "wait" option would only ask this again until the deadline.
+        askOptions(`Do you want to cancel the ${what} to get its funds back sooner?`, [
+          { label: `Cancel the ${what}`, call: { tool: cancel, args } },
+        ]),
       );
   }
 }

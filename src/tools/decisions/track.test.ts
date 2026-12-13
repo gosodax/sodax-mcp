@@ -99,14 +99,7 @@ describe("what follows a tracked swap", () => {
       terminal: false,
       nextAction: {
         type: "ask_user",
-        options: [
-          { label: "Cancel the swap", call: { tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID } } },
-          // Declined, it is still followed to its refund and the stall alert past it.
-          {
-            label: "Wait for the refund",
-            call: { tool: "sodax_swap_submit_and_track", args: { txHash: TX, quoteId: ID } },
-          },
-        ],
+        options: [{ label: "Cancel the swap", call: { tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID } } }],
       },
     });
     // Unfilled, it is refunded after its deadline anyway: a cancel only makes it sooner.
