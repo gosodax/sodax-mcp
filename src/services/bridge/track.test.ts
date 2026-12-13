@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { postToDiscord } from "../discord.js";
-import { fetchJsonOrNull } from "../http.js";
+import { fetchJson } from "../http.js";
 import { runWithRequestContext } from "../requestContext.js";
 import { NOT_FOUND, answerRelay, relayReads } from "../shared/__fixtures__/relay.js";
 import { clearAlerts } from "../shared/alerts.js";
@@ -28,7 +28,7 @@ vi.mock("./bridgeApi.js", async importOriginal => ({
 }));
 vi.mock("../http.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../http.js")>()),
-  fetchJsonOrNull: vi.fn(),
+  fetchJson: vi.fn(),
 }));
 vi.mock("../shared/sentTx.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../shared/sentTx.js")>()),
@@ -77,7 +77,7 @@ beforeEach(() => {
   clearSubmitMemo();
   clearLastHopMemo();
   clearAlerts();
-  vi.mocked(fetchJsonOrNull).mockReset();
+  vi.mocked(fetchJson).mockReset();
   answerRelay(() => NOT_FOUND);
   vi.mocked(getBridgeTxStatus).mockResolvedValue(null);
   vi.mocked(submitBridgeTx).mockResolvedValue("inserted");

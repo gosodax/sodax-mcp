@@ -20,7 +20,7 @@
 import { z } from "zod";
 import { SODAX_RELAY_BASE_URL } from "../constants.js";
 import type { RelayGetPacketResponse, RelayPacketsResponse, RelaySubmitResponse } from "../types.js";
-import { BadResponseError, HttpError, fetchJsonOrNull, timedFetch } from "./http.js";
+import { BadResponseError, HttpError, fetchJson, timedFetch } from "./http.js";
 import { logger } from "./logger.js";
 import { ActionError } from "./shared/errors.js";
 
@@ -162,14 +162,18 @@ export const relayDown = () => new ActionError("UPSTREAM_UNAVAILABLE", "The SODA
  * or no answer within `PACKET_READ_MS`, is `UPSTREAM_UNAVAILABLE`, carrying none of its text.
  */
 export async function relayPackets(chainId: string, txHash: string): Promise<RelayPacket[]> {
-  const body = await fetchJsonOrNull<unknown>(`${SODAX_RELAY_BASE_URL}/`, {
-    method: "POST",
-    body: { action: "get_transaction_packets", params: { chain_id: chainId, tx_hash: txHash } },
-    timeout: PACKET_READ_MS,
-  }).catch(() => {
+  let body: unknown;
+  try {
+    body = await fetchJson<unknown>(`${SODAX_RELAY_BASE_URL}/`, {
+      method: "POST",
+      body: { action: "get_transaction_packets", params: { chain_id: chainId, tx_hash: txHash } },
+      timeout: PACKET_READ_MS,
+    });
+  } catch (error) {
+    // Only the relay's 404 is none; an empty 2xx says nothing.
+    if (error instanceof HttpError && error.status === 404) return [];
     throw relayDown();
-  });
-  if (body === null) return [];
+  }
   const parsed = packetsSchema.safeParse(body);
   if (parsed.success) return parsed.data.data;
   logger.warn({ "tx.hash": txHash }, "The relay answered a packet read with no packet list");

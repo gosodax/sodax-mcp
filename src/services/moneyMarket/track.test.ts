@@ -1,7 +1,7 @@
 import { hubConfig } from "@sodax/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sameHex } from "../../constants.js";
-import { HttpError, fetchJsonOrNull } from "../http.js";
+import { HttpError, fetchJson } from "../http.js";
 import { logger } from "../logger.js";
 import { submitRelayTx } from "../relay.js";
 import { runWithRequestContext } from "../requestContext.js";
@@ -23,7 +23,7 @@ import type { MmAction, MmRecord } from "./types.js";
 
 vi.mock("../http.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../http.js")>()),
-  fetchJsonOrNull: vi.fn(),
+  fetchJson: vi.fn(),
 }));
 vi.mock("../relay.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../relay.js")>()),
@@ -120,7 +120,7 @@ beforeEach(() => {
   clearPoolRanMemo();
   clearAlerts();
   vi.spyOn(logger, "error").mockImplementation(() => undefined);
-  vi.mocked(fetchJsonOrNull).mockReset();
+  vi.mocked(fetchJson).mockReset();
   answerRelay(() => NOT_FOUND);
   vi.mocked(submitRelayTx).mockReset().mockResolvedValue({ success: true, message: "ok" });
   vi.mocked(checkSent).mockReset().mockResolvedValue("ok");

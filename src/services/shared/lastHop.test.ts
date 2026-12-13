@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchJsonOrNull } from "../http.js";
+import { fetchJson } from "../http.js";
 import { initSodax } from "../sodax.js";
 import { NOT_FOUND, answerRelay, relayReads } from "./__fixtures__/relay.js";
 import { LAST_HOP_UNREAD_MS, LAST_HOP_WAIT_MS, arrival, clearLastHopMemo } from "./lastHop.js";
@@ -7,7 +7,7 @@ import type { FollowState } from "./states.js";
 
 vi.mock("../http.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../http.js")>()),
-  fetchJsonOrNull: vi.fn(),
+  fetchJson: vi.fn(),
 }));
 
 await initSodax();
@@ -25,7 +25,7 @@ const packet = (dst_chain_id: number, status = "executed") => ({
 
 beforeEach(() => {
   clearLastHopMemo();
-  vi.mocked(fetchJsonOrNull).mockReset();
+  vi.mocked(fetchJson).mockReset();
   answerRelay(() => NOT_FOUND);
 });
 

@@ -1,14 +1,8 @@
 import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SODAX_RELAY_BASE_URL } from "../constants.js";
-import { BadResponseError, fetchJsonOrNull } from "./http.js";
+import { BadResponseError } from "./http.js";
 import { getRelayTransactionPackets, relayPackets, submitRelayTx } from "./relay.js";
 import { runWithRequestContext } from "./requestContext.js";
-import { NOT_FOUND, answerRelay } from "./shared/__fixtures__/relay.js";
-
-vi.mock("./http.js", async importOriginal => ({
-  ...(await importOriginal<typeof import("./http.js")>()),
-  fetchJsonOrNull: vi.fn(),
-}));
 
 type FetchSpy = MockInstance<typeof fetch>;
 
@@ -72,39 +66,42 @@ describe("relay client", () => {
 
 describe("relayPackets", () => {
   const HUB_TX = `0x${"1".repeat(64)}`;
-
-  beforeEach(() => {
-    vi.mocked(fetchJsonOrNull).mockReset();
-    answerRelay(() => NOT_FOUND);
-  });
+  const NOT_FOUND = () => new Response('{"success":false,"message":"requested packet not found"}', { status: 404 });
+  const answer = (body: unknown) => fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify(body)));
 
   it("posts get_transaction_packets to the relay with an 8 s bound", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    fetchSpy.mockResolvedValueOnce(NOT_FOUND());
     await relayPackets("146", HUB_TX);
-    expect(fetchJsonOrNull).toHaveBeenCalledWith(`${SODAX_RELAY_BASE_URL}/`, {
-      method: "POST",
-      body: { action: "get_transaction_packets", params: { chain_id: "146", tx_hash: HUB_TX } },
-      timeout: 8_000,
+    const [url, init] = fetchSpy.mock.calls[0] ?? [];
+    expect(url).toBe(`${SODAX_RELAY_BASE_URL}/`);
+    expect(init).toMatchObject({ method: "POST" });
+    expect(JSON.parse(String(init?.body))).toEqual({
+      action: "get_transaction_packets",
+      params: { chain_id: "146", tx_hash: HUB_TX },
     });
+    expect(timeout).toHaveBeenCalledWith(8_000);
+    timeout.mockRestore();
   });
 
   it("reads the relay's 404 as no packets, and a list as its packets, chain ids as text", async () => {
+    fetchSpy.mockResolvedValueOnce(NOT_FOUND());
     expect(await relayPackets("146", HUB_TX)).toEqual([]);
-    answerRelay(() => ({ success: true, data: [{ dst_chain_id: 30, status: "executed", dst_tx_hash: "a b" }] }));
+    answer({ success: true, data: [{ dst_chain_id: 30, status: "executed", dst_tx_hash: "a b" }] });
     expect(await relayPackets("146", HUB_TX)).toEqual([{ dst_chain_id: "30", status: "executed" }]);
   });
 
-  it.each<[string, () => unknown]>([
-    ["a refusal", () => ({ success: false, message: "unsupported chain_id: 1" })],
-    ["packets that aren't a list", () => ({ success: true, data: null })],
-    ["a packet with no status", () => ({ success: true, data: [{ dst_chain_id: 30 }] })],
-    [
-      "a read that fails",
-      () => {
-        throw new Error("HTTP 502 for https://relay.example");
-      },
-    ],
-  ])("is UPSTREAM_UNAVAILABLE on %s, carrying none of the relay's text", async (_name, answer) => {
-    answerRelay(answer);
+  it.each<[string, () => Response | Promise<never>]>([
+    ["a refusal", () => new Response('{"success":false,"message":"unsupported chain_id: 1"}')],
+    ["packets that aren't a list", () => new Response('{"success":true,"data":null}')],
+    ["a packet with no status", () => new Response('{"success":true,"data":[{"dst_chain_id":30}]}')],
+    ["a 204", () => new Response(null, { status: 204 })],
+    ["an empty body", () => new Response(" \n")],
+    ["a JSON null", () => new Response("null")],
+    ["a 502", () => new Response("bad gateway at relay.example", { status: 502 })],
+    ["a dropped connection", () => Promise.reject(new TypeError("fetch failed: relay.example"))],
+  ])("is UPSTREAM_UNAVAILABLE on %s, carrying none of the relay's text", async (_name, reply) => {
+    fetchSpy.mockImplementationOnce(async () => reply());
     const error = await relayPackets("146", HUB_TX).catch(e => e);
     expect(error).toMatchObject({ code: "UPSTREAM_UNAVAILABLE", retryable: true });
     expect(error.message).not.toMatch(/relay\.example|unsupported/);
