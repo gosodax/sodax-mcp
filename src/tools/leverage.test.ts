@@ -482,6 +482,20 @@ describe("a vault deposit", () => {
     });
   });
 
+  // Only an ask that offers another toToken becomes one for another fromToken; the plain ask for an amount stays.
+  it("keeps the plain ask for an amount when a deposit quote is too small, offering no other token", async () => {
+    stubLeverage({
+      respond: path =>
+        path === "/quote/deposit"
+          ? Response.json({ message: "Input amount too low", code: -23 }, { status: 422 })
+          : undefined,
+    });
+    const out = await call("sodax_leverage_quote", { action: "deposit", ...DEPOSIT });
+    expect(out.error?.code).toBe("AMOUNT_TOO_LOW");
+    expect(out.nextAction).toMatchObject({ type: "ask_user", answer: { fields: [{ name: "amount" }] } });
+    expect(out.nextAction).not.toHaveProperty("answer.fields.1");
+  });
+
   it("refuses to prepare a deposit while the store is full, before any quote, but still prices", async () => {
     const calls = stubLeverage();
     storeFull();
