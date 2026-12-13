@@ -189,7 +189,7 @@ every transaction; the server never signs.
    |---|---|
    | `not_found` | No quote with that `quoteId` here: it expired, or the server restarted without Redis. |
    | `pending` | Not mined yet (`reason: "not_mined"`), or with the swap service and not started (`reason: "queued"`). |
-   | `in_progress` | The swap service is working on it (`stage`), a cancel is on its way (`stage: "cancelling"`), or, unfilled past its deadline, its refund is (`stage: "refunding"`). |
+   | `in_progress` | The swap service is working on it (`stage`), a cancel is on its way (`stage: "cancelling"`, until the deadline), or, unfilled past its deadline, its refund is (`stage: "refunding"`). |
    | `delivered` | Filled. `arrival` is `confirmed` once the tokens are known to be at the recipient (`dstTxHash`), else `final_hop`: on their way from the hub. |
    | `failed` | It won't complete. `funds` says where they are: `returned` (cancelled), `returning` (being refunded) or `cancel_to_recover` (in the swap's open intent: refunded on its own after the deadline, sooner by cancelling it). |
    | `needs_support` | Only a person can say more (`reason`). The funds aren't lost; the user gives the transaction hash and the result's `requestId` to SODAX. Never a reason to send again. |
@@ -213,10 +213,11 @@ every transaction; the server never signs.
    signs it; then call it again with `cancelTxHash`. A cancel only gets the funds back sooner: a swap nobody fills will
    be refunded after its deadline anyway. The hash is read on its chain before anything is kept: one not mined yet is
    asked for again until the deadline (a sped-up cancel has a new hash); one that reverted, or isn't this swap's cancel
-   (its call in the spoke's message, the intent's hash on Sonic), is refused with `INVALID_TX_HASH`, nothing kept. This
-   swap's cancel is kept once and, from a spoke, handed to the relay; on a chain this server can't read, it is kept and
-   handed over as named. A relay failure that may pass is retried with the same call; a relay refusal leaves the swap to
-   its refund. Once a cancel is kept, no other is built, even by a call without its hash, and
+   (its call in the spoke's message, the intent's hash on Sonic), is refused with `INVALID_TX_HASH`, nothing kept. From
+   a spoke this swap's cancel is handed to the relay (on a chain this server can't read, as named), and kept once the
+   relay took it. A relay failure that may pass is retried with the same call; a relay refusal keeps nothing either, so
+   a corrected hash can still be named, and otherwise the swap is refunded after its deadline. One cancel is kept: then
+   no other is built, even by a call without its hash, and
    `sodax_swap_submit_and_track` follows it. `not_cancellable` says why there is nothing to cancel (`solved`,
    `cancelled`, `refunding`), or why track follows it instead (`not_submitted`; `not_on_hub_yet`, also for a deposit
    whose hub transaction didn't create this quote's intent; `too_late`: the deadline has passed and it will be

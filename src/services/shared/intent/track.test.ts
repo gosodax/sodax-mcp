@@ -370,11 +370,16 @@ describe("trackIntent", () => {
       vi.mocked(getSubmitTxStatus).mockResolvedValue(FAILED);
     });
 
-    it("follows a kept cancel to the end of the swap's wait, then hands it to a person", async () => {
+    it("follows a kept cancel until the deadline, then waits for the refund, and hands it to a person half an hour on", async () => {
       const kept = await prepare();
       await asKey("sodax_a", () => swapRecords.cancelSent(kept, `0x${"c".repeat(64)}`));
-      vi.setSystemTime(DEADLINE + INTENT_GRACE_MS - 1);
+      vi.setSystemTime(DEADLINE - 1);
       expect(await track(kept.id)).toMatchObject({ status: "in_progress", stage: "cancelling" });
+      vi.setSystemTime(DEADLINE);
+      expect(await track(kept.id)).toMatchObject({ status: "in_progress", stage: "refunding" });
+      vi.setSystemTime(DEADLINE + INTENT_GRACE_MS - 1);
+      expect(await track(kept.id)).toMatchObject({ status: "in_progress", stage: "refunding" });
+      expect(postToDiscord).not.toHaveBeenCalled();
       vi.setSystemTime(DEADLINE + INTENT_GRACE_MS);
       expect(await track(kept.id)).toMatchObject({ status: "needs_support", reason: "stalled" });
       expect(postToDiscord).toHaveBeenCalled();

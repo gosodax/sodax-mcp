@@ -128,6 +128,10 @@ const followed = (flow: IntentFlow): Followed<IntentRecord, SubmitTxStatus> => (
   belongs: ({ record }, row) => rowIsOf(record, row),
   async toState(sent, row, now) {
     const state = intentState(sent.record, row);
+    // A kept cancel that hasn't landed by the deadline leaves the intent to its refund.
+    if (state.status === "in_progress" && state.stage === "cancelling") {
+      return now < deadlineMs(sent.record) ? state : REFUND_WAIT;
+    }
     if (state.status !== "failed" || state.funds !== "cancel_to_recover") return arrival(flow, sent.record, state, now);
     // Its funds come back through the intent only if this transaction created it.
     if (!(await intentOnHub(sent.record, row))) return stuck(flow.product, sent, "held_on_hub");

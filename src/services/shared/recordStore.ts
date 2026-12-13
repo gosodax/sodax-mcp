@@ -38,7 +38,7 @@ export interface RecordFacts {
   trackedSince?: number;
   /**
    * The cancel its user's wallet sent, kept once its chain shows it is this record's (on a chain this server can't
-   * read, as named).
+   * read, as named) and, from a spoke, the relay took it.
    */
   cancelTxHash?: string;
   /**
@@ -226,8 +226,8 @@ export class Records<T extends StoredRecord> {
   }
 
   /**
-   * Keeps the cancel its user's wallet sent, once read on its chain; the first one kept stands. Returns the record with
-   * the cancel it holds.
+   * Keeps the cancel its user's wallet sent, once read on its chain and handed on; the first one kept stands. Returns
+   * the record with the cancel it holds.
    */
   async cancelSent(record: T, cancelTxHash: string): Promise<T> {
     if (record.cancelTxHash) return record;

@@ -2,8 +2,8 @@
  * `sodax_swap_cancel` and `sodax_leverage_cancel`. A cancel only gets the funds back sooner: an intent nobody fills is
  * refunded after its deadline anyway, and every failure here falls back to that. The first call returns the unsigned
  * cancel for the user's wallet, built for the quote's own intent and checked before anyone signs it (the flow's
- * `cancelStep`). The second, with the sent cancel's hash, reads it on its chain, keeps it once it shows this intent's
- * cancel, and hands it to the relay from a spoke; track follows it from there. One cancel per quote.
+ * `cancelStep`). The second, with the sent cancel's hash, reads it on its chain, hands it to the relay from a spoke, and
+ * keeps it once handed on; track follows it from there. One cancel per quote.
  */
 
 import { cancelPayload, intentHash } from "../../sodax.js";
@@ -82,14 +82,12 @@ function cancelMark(record: IntentRecord, source: Source, product: Product): str
   return payload;
 }
 
-/** Reads a named cancel on its chain and keeps it once it shows this intent's cancel: the hash now kept. */
-async function keepCancel(
-  flow: IntentFlow,
-  record: IntentRecord,
-  source: Source,
-  hash: string,
-  mark: string,
-): Promise<string> {
+/**
+ * Reads a named cancel on its chain and, from a spoke, hands it to the relay. Nothing is kept until then, so after a
+ * refusal or a failure that may pass, a corrected hash can still be named.
+ */
+async function handOn(flow: IntentFlow, record: IntentRecord, source: Source, hash: string): Promise<void> {
+  const mark = cancelMark(record, source, flow.product);
   const sent = await checkSent(source, hash, "cancel", mark);
   if (sent === "not_mined" || sent === "unseen") {
     throw new ActionError("CHAIN_UNAVAILABLE", `${source.chain.name} doesn't show that cancel mined yet.`, {
@@ -101,24 +99,23 @@ async function keepCancel(
   if (sent !== "ok") {
     throw wrongCancel(NOUN[flow.product], source.chain.name, sent === "reverted" ? "reverted" : "no_log");
   }
-  return (await flow.records.cancelSent(record, hash)).cancelTxHash as string;
-}
-
-/**
- * Takes a named cancel: the one kept stands, so another named after it is only told of that one. A new one is read
- * before it is kept; the kept one named again (after a relay failure that may pass) is handed on again, unread.
- */
-async function takeCancel(flow: IntentFlow, record: IntentRecord, source: Source, hash: string): Promise<string> {
-  const mark = cancelMark(record, source, flow.product);
-  const kept = record.cancelTxHash ?? (await keepCancel(flow, record, source, hash, mark));
-  // Kept by another call first: its own call hands it on. On the hub the cancel ran where the intent is.
-  if (kept !== hash || source.kind === "hub") return kept;
-  if (await relaySent(flow, { record, source, txHash: hash }, { address: record.intent.creator, payload: mark })) {
-    return kept;
-  }
+  // On the hub the cancel ran where the intent is.
+  if (source.kind === "hub") return;
+  const data = { address: record.intent.creator, payload: mark };
+  if (await relaySent(flow, { record, source, txHash: hash }, data)) return;
   throw new ActionError(REJECTED[flow.product], "The SODAX relay didn't take the cancel.", {
     explain: `Nothing was cancelled: the ${NOUN[flow.product]}'s funds will be refunded after its deadline.`,
   });
+}
+
+/**
+ * Takes a named cancel: the one kept stands, so another named after it is only told of that one. Two named at once
+ * are both handed on (the hub runs one), and the first kept stands.
+ */
+async function takeCancel(flow: IntentFlow, record: IntentRecord, source: Source, hash: string): Promise<string> {
+  if (record.cancelTxHash) return record.cancelTxHash;
+  await handOn(flow, record, source, hash);
+  return (await flow.records.cancelSent(record, hash)).cancelTxHash as string;
 }
 
 /** One call at a time for the same arguments: a repeat made meanwhile shares its answer. */

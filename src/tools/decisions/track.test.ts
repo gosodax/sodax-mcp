@@ -60,6 +60,8 @@ describe("what follows a tracked swap", () => {
       },
     });
     expect(cancelling.nextStep).toContain("must not send another cancel");
+    // As the cancel tool said: a cancel that doesn't land leaves the swap to its refund.
+    expect(cancelling.nextStep).toContain("otherwise the swap will be refunded there after its deadline");
   });
 
   it("waits for the refund past the deadline", () => {

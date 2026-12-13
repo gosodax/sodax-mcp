@@ -151,7 +151,7 @@ function inProgress(
   switch (stage) {
     case "cancelling":
       return ongoing(
-        `A cancel was sent for this ${what} and is on its way to the SODAX hub; ${again(retryAfterSec)}. The user must not send another cancel or the ${what} again.`,
+        `A cancel was handed over for this ${what}: once it lands the funds come back to ${returnsTo}, and otherwise the ${what} will be refunded there after its deadline; ${again(retryAfterSec)}. The user must not send another cancel or the ${what} again.`,
         call,
       );
     case "refunding":
