@@ -35,7 +35,10 @@ const SOURCES: Record<SourceFamily, Record<LeverageAction, boolean>> = {
 
 export const leverageOn = (family: SourceFamily, action: LeverageAction) => SOURCES[family][action];
 
-export const STARTS = "Vault deposits and withdraws start from EVM chains and Sonic for now.";
+/** The chains `SOURCES` turns on, as sentences name them. */
+export const LEVERAGE_SOURCES = "EVM chains and Sonic";
+
+export const STARTS = `Vault deposits and withdraws start from ${LEVERAGE_SOURCES} for now.`;
 
 const WHAT: Record<LeverageAction, [string, string]> = {
   deposit: ["A vault deposit", STARTS],

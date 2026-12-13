@@ -5,7 +5,7 @@ import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } fr
 import { createServer, seedToolRegistry } from "./server.js";
 import { logger } from "./services/logger.js";
 import { type ToolSelection, type Toolsets, describeProfiles, selectToolsets } from "./services/profiles.js";
-import { readSwitches } from "./services/toolsets.js";
+import { TOOLSET_NAMES, perToolset, readSwitches } from "./services/toolsets.js";
 
 // With the docs MCP unreachable only the docs meta-tools register, so the list is stable.
 beforeEach(() => {
@@ -211,6 +211,23 @@ describe("instructions", () => {
     expect(await instructions({ builder: true, swap: true, bridge: false, leverage: false, moneyMarket: false })).toBe(
       `${builder}\n\n${swap}\n\nFor a user's swap use the \`sodax_swap_*\` tools, not \`sodax_relay_submit_tx\`, \`sodax_get_transaction\` or \`sodax_get_solver_quote\`.`,
     );
+  });
+
+  // Each of the 32 connections: every tool its instructions or tool list name is one it serves; a family
+  // (`sodax_swap_*`), one it serves some of.
+  const CONNECTIONS = Array.from({ length: 2 ** TOOLSET_NAMES.length }, (_, bits) => {
+    const toolsets = perToolset(toolset => ((bits >> TOOLSET_NAMES.indexOf(toolset)) & 1) === 1);
+    return [TOOLSET_NAMES.filter(toolset => toolsets[toolset]).join(" + ") || "nothing", toolsets] as const;
+  });
+  it.each(CONNECTIONS)("on %s, name only tools the connection serves, as its tool list does", async (_on, toolsets) => {
+    const client = await connect(toolsets);
+    const tools = client.getServerCapabilities()?.tools ? (await client.listTools()).tools : [];
+    const text = `${client.getInstructions() ?? ""} ${JSON.stringify(tools)}`;
+    await client.close();
+    const served = tools.map(tool => tool.name);
+    const isServed = (name: string) =>
+      name.endsWith("*") ? served.some(tool => tool.startsWith(name.slice(0, -1))) : served.includes(name);
+    expect([...new Set(text.match(/\b(?:sodax|docs)_[a-z_]*\*?/g))].filter(name => !isServed(name))).toEqual([]);
   });
 
   it("send a builder connection's money market questions to the money market tools", async () => {

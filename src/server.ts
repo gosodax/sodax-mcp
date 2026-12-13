@@ -10,6 +10,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { BRIDGE_HELP, LEVERAGE_HELP, MONEY_MARKET_HELP, SWAP_HELP } from "./constants.js";
 import { withAnalytics } from "./services/analytics.js";
 import { bridgeRecords } from "./services/bridge/records.js";
+import { LEVERAGE_SOURCES } from "./services/leverage/families.js";
 import { leverageRecords } from "./services/leverage/flow.js";
 import { HEALTH_FACTOR_WARN } from "./services/moneyMarket/guards.js";
 import { mmRecords } from "./services/moneyMarket/records.js";
@@ -122,7 +123,7 @@ const BRIDGE_INSTRUCTIONS = [
 
 const LEVERAGE_INSTRUCTIONS = [
   "SODAX leverage-yield vaults earn a looped yield on an asset. `sodax_leverage_vaults` lists them with each one's net",
-  "yield a year, which can be negative. A deposit swaps a token the swap tools take, from an EVM chain or Sonic, into a vault's shares; a withdraw",
+  `yield a year, which can be negative. A deposit swaps a token the swap tools take, from ${LEVERAGE_SOURCES}, into a vault's shares; a withdraw`,
   "swaps them back out to a token on any chain. `sodax_leverage_quote` prices either and builds nothing. Once the user is",
   "ready to sign, call `sodax_leverage_deposit_prepare` or `sodax_leverage_withdraw_prepare`: each returns the steps to",
   "sign and a quoteId. Shares never show in a wallet: they sit in the user's SODAX account on Sonic, kept per chain and",
