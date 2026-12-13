@@ -139,7 +139,7 @@ async function prepareIn(action: MmInAction, input: MmSupplyInput): Promise<MmQu
   // Read beside the vault's room; `withinAll` awaits it, so a rejection is always handled.
   const balance = whole ?? checkBalance(side, address, amount);
   balance.catch(() => {});
-  await withinAll(side, [
+  await withinAll([
     () => checkReserve(reserve, action, amount, side),
     () => debt !== undefined && checkWithin("repay", side, amount, debt),
     () => checkSupplyRoom(side, amount, action),
@@ -250,7 +250,7 @@ async function prepareOut(action: MmOutAction, input: MmBorrowInput, partnerFee?
   const amountFor = partnerFee
     ? (paidOut: bigint) => beforeFee(paidOut, gross => bridgeAmounts(gross, dstToken, dstToken, partnerFee).delivered)
     : undefined;
-  const [, room, , healthFactor] = await withinAll(side, [
+  const [, room, , healthFactor] = await withinAll([
     () => checkReserve(reserve, action, amount, side),
     () => checkPayout(side, received, payout, amountFor),
     () =>
