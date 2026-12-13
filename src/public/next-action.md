@@ -3,9 +3,9 @@
 Every swap, bridge, leverage and money market tool result, errors included, carries one `nextAction`: what happens next and who does it.
 `nextStep` says the same as an instruction in a sentence; both come from one decision, so they don't disagree.
 `terminal` is true exactly when the action is `done`, and `outcome` then says where the funds ended up: `succeeded`,
-`sent` (on their way to the recipient, by a last step this server can't see), `cancelled`, `refunding`, `failed` (a
-money market borrow or withdraw the pool didn't carry out: nothing moved), `held` (not lost, and SODAX's team recovers
-them) or `unknown`. Each type's fields are in the JSON Schema served as the MCP resource `sodax://next-action/schema`.
+`sent` (on their way to the recipient, by a last step this server can't see), `cancelled`, `refunding`, `held` (not
+lost, and SODAX's team recovers them) or `unknown`. Each type's fields are in the JSON Schema served as the MCP
+resource `sodax://next-action/schema`.
 
 There are four types. None contains another action, and every call is given with its arguments in full.
 

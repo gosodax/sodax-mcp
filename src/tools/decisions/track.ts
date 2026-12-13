@@ -57,8 +57,6 @@ const SUPPORT: Record<NeedsSupport, (what: string, service: string) => string> =
   held_on_hub: what =>
     `The SODAX hub received this ${what}'s tokens but couldn't go on with them: they are held on the hub for the user, and SODAX's operators were alerted to recover them`,
   stalled: what => `This ${what} is taking far longer than it should, and SODAX's operators were alerted`,
-  hub_refused: what =>
-    `The SODAX hub ran this ${what}'s transaction, but the lending pool did not carry it out, and nothing moves back by itself`,
 };
 
 /** A product's words for one result, worked out once for every state's sentence. */

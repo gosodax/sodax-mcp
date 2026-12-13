@@ -632,9 +632,9 @@ describe("sodax_mm_submit_and_track", () => {
 
   it("hands an action the pool didn't do to a person, with what sits in the hub wallet", async () => {
     const stranded = { amount: "1.5", symbol: "USDC", hubWallet: HUB_WALLET };
-    tracks({ ...sent, status: "needs_support", reason: "hub_refused", alerted: true, stranded });
+    tracks({ ...sent, status: "needs_support", reason: "held_on_hub", alerted: true, stranded });
     const out = await call(TRACK, ARGS);
-    expect(out).toMatchObject({ status: "needs_support", reason: "hub_refused", stranded, terminal: true });
+    expect(out).toMatchObject({ status: "needs_support", reason: "held_on_hub", stranded, terminal: true });
     expect(out).toMatchObject({ outcome: "held", nextAction: { type: "done" } });
     expect(out.nextStep).toContain("1.5 USDC");
   });

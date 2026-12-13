@@ -315,7 +315,7 @@ describe("trackMoneyMarket", () => {
         const wrong = await forPosition(named, SENDER);
         expect(await track(wrong.id, `0x${"b".repeat(64)}`)).toMatchObject({
           status: "needs_support",
-          reason: "hub_refused",
+          reason: "held_on_hub",
         });
       },
     );
@@ -323,14 +323,14 @@ describe("trackMoneyMarket", () => {
     it("the pool's event for another wallet is not this record's", async () => {
       const { id } = await prepare("supply");
       vi.mocked(getEvmReceipt).mockResolvedValue(receipts.withdraw.receipt);
-      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "hub_refused" });
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "held_on_hub" });
     });
 
     it("the pool's event on another reserve, for the same wallet, is not this record's", async () => {
       // The relay may run two packets of one hub wallet in one hub transaction: a supply that failed beside one that ran.
       const { id } = await prepare("supply", { poolReserve: receipts.borrow.reserve });
       vi.mocked(getEvmReceipt).mockResolvedValue(receipts.supply.receipt);
-      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "hub_refused" });
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "held_on_hub" });
     });
 
     it("a supply whose transaction has another packet to the hub first is done by its own packet", async () => {
@@ -346,7 +346,7 @@ describe("trackMoneyMarket", () => {
     it("a withdraw whose pool event pays less than it asked goes to a person", async () => {
       const { id } = await prepare("withdraw");
       vi.mocked(getEvmReceipt).mockResolvedValue(short("withdraw"));
-      expect(await track(id)).toMatchObject({ status: "needs_support" });
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "failed" });
       expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ "record.id": id }), expect.any(String));
     });
 
@@ -385,7 +385,7 @@ describe("trackMoneyMarket", () => {
           const { id, hubWallet } = await prepare(action);
           const result = await track(id);
           // No webhook here: the alert is only logged, so no one was alerted.
-          expect(result).toMatchObject({ status: "needs_support", reason: "hub_refused", alerted: false });
+          expect(result).toMatchObject({ status: "needs_support", reason: "held_on_hub", alerted: false });
           expect(result.stranded).toEqual({ amount: "1.5", symbol: "USDC", hubWallet });
           expect(hubBalances).toHaveBeenCalledExactlyOnceWith([hubWallet], [USDC_HUB_ASSET]);
         },
@@ -397,7 +397,7 @@ describe("trackMoneyMarket", () => {
           const { id } = await prepare(action);
           const result = await track(id);
           // No webhook here: the alert is only logged, so no one was alerted.
-          expect(result).toMatchObject({ status: "needs_support", reason: "hub_refused", alerted: false });
+          expect(result).toMatchObject({ status: "needs_support", reason: "failed", alerted: false });
           expect(result).not.toHaveProperty("stranded");
           expect(hubBalances).not.toHaveBeenCalled();
           expect(relayReads()).toHaveLength(1);
@@ -408,7 +408,7 @@ describe("trackMoneyMarket", () => {
         const { id } = await prepare("supply");
         vi.mocked(hubBalances).mockRejectedValue(new Error("rpc"));
         const result = await track(id);
-        expect(result).toMatchObject({ status: "needs_support", reason: "hub_refused" });
+        expect(result).toMatchObject({ status: "needs_support", reason: "held_on_hub" });
         expect(result).not.toHaveProperty("stranded");
       });
 
@@ -417,16 +417,16 @@ describe("trackMoneyMarket", () => {
         const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
         const { id } = await prepare("supply");
         for (let call = 0; call < 3; call++) {
-          expect(await track(id)).toMatchObject({ reason: "hub_refused", alerted: true });
+          expect(await track(id)).toMatchObject({ reason: "held_on_hub", alerted: true });
         }
         expect(logger.error).toHaveBeenCalledTimes(1);
         expect(fetch).toHaveBeenCalledTimes(1);
         const body = String(fetch.mock.calls[0][1]?.body);
         expect(body).toContain(TX);
-        expect(body).toContain("the lending pool did not do it");
-        expect(body).toContain("no pool event of its amount for the supply");
+        expect(body).toContain("Sent transaction stuck");
+        expect(body).toContain("held_on_hub");
         expect(logger.error).toHaveBeenCalledWith(
-          expect.objectContaining({ alert: "hub_refused" }),
+          expect.objectContaining({ alert: "funds_stuck", reason: "held_on_hub" }),
           expect.any(String),
         );
         // An alert carries no address.
@@ -450,6 +450,25 @@ describe("trackMoneyMarket", () => {
       // No backend follows it: the operator is alerted (logged here, with no webhook).
       expect(logger.error).toHaveBeenCalledWith(
         expect.objectContaining({ alert: "funds_stuck", reason: "stalled", "record.id": id }),
+        expect.any(String),
+      );
+    });
+
+    it("alerts again when a stalled supply then runs on the hub without the pool's event", async () => {
+      const { id } = await prepare("supply");
+      relayHas(packet("executing"));
+      expect(await track(id)).toMatchObject({ status: "in_progress" });
+      vi.setSystemTime(NOW + MM_WAIT_MS);
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "stalled" });
+      relayHas(packet("executed"));
+      vi.mocked(getEvmReceipt).mockResolvedValue(NO_EVENT);
+      expect(await track(id)).toMatchObject({ status: "needs_support", reason: "held_on_hub" });
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ alert: "funds_stuck", reason: "stalled" }),
+        expect.any(String),
+      );
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ alert: "funds_stuck", reason: "held_on_hub" }),
         expect.any(String),
       );
     });
@@ -723,7 +742,7 @@ describe("from Sonic, where the wallet's transaction is the hub's own", () => {
   it("is a person's to look at when the transaction ran without the pool's event", async () => {
     const { id } = await fromSonic("supply");
     vi.mocked(getEvmReceipt).mockResolvedValue(NO_EVENT);
-    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "hub_refused" });
+    expect(await track(id)).toMatchObject({ status: "needs_support", reason: "held_on_hub" });
   });
 
   it("waits for one not mined yet, and refuses one that reverted, which moved nothing", async () => {

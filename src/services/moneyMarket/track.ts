@@ -13,10 +13,9 @@ import { HUB_CHAIN_KEY, hubConfig } from "@sodax/types";
 import { EVM_TX_HASH_PATTERN } from "../../constants.js";
 import { logger } from "../logger.js";
 import { submitRelayTx } from "../relay.js";
-import { alertOperator } from "../shared/alerts.js";
 import { chainRead, keptSourceOf, sourceTxHash } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
-import { type Followed, type Sent, follow, followWaiting, once } from "../shared/follow.js";
+import { type Followed, type Sent, follow, followWaiting, once, stuck } from "../shared/follow.js";
 import { relayIdOf } from "../shared/intent/records.js";
 import { HUB_ID, type RelayPacket, arrival, relayDown, relayPackets } from "../shared/lastHop.js";
 import { toChain } from "../shared/resolver.js";
@@ -48,8 +47,8 @@ export interface MmRef {
   /** The action on SodaxScan, which finds it by the transaction once it has indexed it. */
   sodaxScanUrl?: string;
   /**
-   * With `needs_support / hub_refused` on a supply or a repay: what the hub wallet holds of the asset the deposit
-   * minted, in token units, when it could be read. It stays there until someone moves it.
+   * With `needs_support / held_on_hub` (a supply or a repay the pool didn't do): what the hub wallet holds of the
+   * asset the deposit minted, in token units, when it could be read. It stays there until someone moves it.
    */
   stranded?: { amount: string; symbol: string; hubWallet: string };
 }
@@ -178,14 +177,8 @@ async function hubRan(sent: Sent<MmRecord>, hubTxHash: string, now: number): Pro
         { "chain.key": source.chain.key, "record.id": record.id, "tx.hash": txHash, "hub.tx.hash": hubTxHash },
         `The hub ran a money market ${action} without the pool's event of its amount`,
       );
-      const alerted = await alertOperator("hub_refused", {
-        product: "moneyMarket",
-        chainKey: source.chain.key,
-        txHash,
-        id: record.id,
-        reason: `no pool event of its amount for the ${action}`,
-      });
-      return { status: "needs_support", reason: "hub_refused", alerted };
+      // What a supply or a repay sent waits in the hub wallet; a withdraw or a borrow moved nothing.
+      return stuck("moneyMarket", sent, isInAction(action) ? "held_on_hub" : "failed");
     }
     poolRan.set(record.id, hubTxHash);
   }
@@ -254,8 +247,9 @@ export async function trackMoneyMarket({ txHash: named, actionId }: MmTrackInput
   };
   return once([actionId, txHash], async () => {
     const state = await follow(source.kind === "hub" ? FROM_HUB : FROM_SPOKE, { record, source, txHash });
-    const refusedIn = state.status === "needs_support" && state.reason === "hub_refused" && isInAction(record.action);
-    const stranded = refusedIn ? await strandedOf(record) : undefined;
+    // Only a pool refusal gives a money market action held_on_hub.
+    const stranded =
+      state.status === "needs_support" && state.reason === "held_on_hub" ? await strandedOf(record) : undefined;
     return { ...base, ...state, ...(stranded && { stranded }) };
   });
 }

@@ -41,10 +41,9 @@ export type ActionToolName = (typeof ACTION_TOOL_NAMES)[number];
 
 /**
  * Where a sent swap's funds ended up, once nothing more can change it. `sent`: the relay sent a bridge on to a chain
- * this server can't follow to its end, whose explorer shows the arrival. `failed`: a money market borrow or withdraw
- * the pool didn't carry out, which moved nothing.
+ * this server can't follow to its end, whose explorer shows the arrival.
  */
-export const OUTCOMES = ["succeeded", "sent", "cancelled", "refunding", "failed", "held", "unknown"] as const;
+export const OUTCOMES = ["succeeded", "sent", "cancelled", "refunding", "held", "unknown"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
 /** What a swap's confirm summary warns of. */

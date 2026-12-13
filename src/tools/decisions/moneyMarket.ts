@@ -249,7 +249,7 @@ export function prepareDecision(quote: MmQuote): Decision {
  * what a supply or a repay sent stays in the user's hub wallet until SODAX moves it; a borrow or a withdraw sent
  * nothing.
  */
-function hubRefused({ txHash, action, stranded }: MmTrack): Decision {
+function poolRefused({ txHash, action, stranded }: MmTrack): Decision {
   const what = action ?? "money market action";
   const sentIn = isInAction(action);
   const where = stranded
@@ -260,7 +260,7 @@ function hubRefused({ txHash, action, stranded }: MmTrack): Decision {
     : `It paid nothing out and took nothing from the position, and trying again from here won't change that: SODAX support can say why`;
   return done(
     `The SODAX hub ran this ${what}'s transaction, but the lending pool did not carry it out. ${funds}. Tell the user to ${helpDesk(txHash)}. The user must not send the ${what} again.`,
-    sentIn ? "held" : "failed",
+    "held",
   );
 }
 
@@ -271,7 +271,9 @@ function hubRefused({ txHash, action, stranded }: MmTrack): Decision {
  */
 export function trackDecision(result: MmTrack): Decision {
   const { action, chain } = result;
-  if (result.status === "needs_support" && result.reason === "hub_refused") return hubRefused(result);
+  if (result.status === "needs_support" && (result.reason === "held_on_hub" || result.reason === "failed")) {
+    return poolRefused(result);
+  }
   if (result.status === "delivered" && isInAction(action)) {
     const hub = result.hubTxHash ? ` (hub transaction ${result.hubTxHash})` : "";
     const { position } = result;

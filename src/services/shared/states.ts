@@ -16,7 +16,10 @@ export const executedOnSend = (chainKey: string) =>
   isBitcoinChainKey(chainKey as never) || isInjectiveChainKey(chainKey as never);
 
 export type NeedsSupport =
-  /** The backend failed it and nothing here says the funds are on their way back. */
+  /**
+   * The backend failed it, or the pool didn't do a withdraw or a borrow the hub ran: nothing here says funds are on
+   * their way.
+   */
   | "failed"
   /** The backend gave up on it: its operators were paged. */
   | "abandoned"
@@ -29,9 +32,7 @@ export type NeedsSupport =
   /** The hub took the deposit, but its calls after it failed: the tokens wait in the user's hub wallet. */
   | "held_on_hub"
   /** Still not finished long past the time it should take. */
-  | "stalled"
-  /** The hub ran the transaction's packet but the lending pool did not do the action: nothing moved back by itself. */
-  | "hub_refused";
+  | "stalled";
 
 /**
  * Where an in-progress action is: a service's own step, a sent cancel, a refund past the deadline, or a step not known

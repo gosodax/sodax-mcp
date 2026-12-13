@@ -24,7 +24,6 @@ const SUPPORT = Object.keys({
   multiple_messages: true,
   held_on_hub: true,
   stalled: true,
-  hub_refused: true,
 } satisfies Record<NeedsSupport, true>) as NeedsSupport[];
 export const STATES: FollowState[] = [
   { status: "not_found" },

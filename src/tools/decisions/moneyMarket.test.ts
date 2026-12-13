@@ -401,9 +401,11 @@ describe("what follows a tracked money market action", () => {
   });
 
   describe("when the hub ran it and the pool didn't", () => {
-    const refused: FollowState = { status: "needs_support", reason: "hub_refused", alerted: true };
-    const result = (action: MmAction, more: Partial<MmTrack> = {}): MmTrack =>
-      ({ ...ARGS, action, chain: TRACKED_CHAIN, ...refused, ...more }) as MmTrack;
+    const REASON = { supply: "held_on_hub", repay: "held_on_hub", borrow: "failed", withdraw: "failed" } as const;
+    const result = (action: MmAction, more: Partial<MmTrack> = {}): MmTrack => {
+      const refused: FollowState = { status: "needs_support", reason: REASON[action], alerted: true };
+      return { ...ARGS, action, chain: TRACKED_CHAIN, ...refused, ...more } as MmTrack;
+    };
     const stranded = { amount: "1.5", symbol: "USDC", hubWallet: `0x${"9".repeat(40)}` };
 
     it.each(["supply", "repay"] as const)("says what a %s left in the hub wallet, and who recovers it", action => {
@@ -425,11 +427,11 @@ describe("what follows a tracked money market action", () => {
       expect(nextStep).toContain("SODAX support can recover it");
     });
 
-    it.each(["borrow", "withdraw"] as const)("says a %s paid nothing out, so nothing is held", action => {
+    it.each(["borrow", "withdraw"] as const)("says a %s paid nothing out", action => {
       const decision = trackDecision(result(action));
       expect(decision).toMatchObject({
         terminal: true,
-        outcome: "failed",
+        outcome: "held",
         nextAction: { type: "done" },
       });
       expect(decision.nextStep).toContain("It paid nothing out and took nothing from the position");
