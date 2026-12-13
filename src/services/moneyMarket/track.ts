@@ -48,7 +48,7 @@ export interface MmRef {
   /** The action on SodaxScan, which finds it by the transaction once it has indexed it. */
   sodaxScanUrl?: string;
   /**
-   * With `needs_support / held_on_hub` (a supply or a repay the pool didn't do): what the hub wallet holds of the
+   * With `needs_support / held_on_hub` (a supply or a repay without the pool's event of its amount): what the hub wallet holds of the
    * asset the deposit minted, in token units, when it could be read. It stays there until someone moves it.
    */
   stranded?: { amount: string; symbol: string; hubWallet: string };
@@ -178,7 +178,7 @@ async function hubRan(sent: Sent<MmRecord>, hubTxHash: string, now: number): Pro
         { "chain.key": source.chain.key, "record.id": record.id, "tx.hash": txHash, "hub.tx.hash": hubTxHash },
         `The hub ran a money market ${action} without the pool's event of its amount`,
       );
-      // What a supply or a repay sent waits in the hub wallet; a withdraw or a borrow moved nothing.
+      // What the pool didn't take of a supply or a repay waits in the hub wallet; a payout's a person checks.
       return stuck("moneyMarket", sent, isInAction(action) ? "held_on_hub" : "failed");
     }
     poolRan.set(record.id, hubTxHash);

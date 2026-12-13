@@ -17,8 +17,8 @@ export const executedOnSend = (chainKey: string) =>
 
 export type NeedsSupport =
   /**
-   * The backend failed it, or the pool didn't do a withdraw or a borrow the hub ran: nothing here says funds are on
-   * their way.
+   * The backend failed it, or the pool can't be confirmed to have done a withdraw or a borrow the hub ran: nothing
+   * here says funds are on their way.
    */
   | "failed"
   /** The backend gave up on it: its operators were paged. */

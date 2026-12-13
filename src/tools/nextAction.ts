@@ -42,7 +42,7 @@ export type ActionToolName = (typeof ACTION_TOOL_NAMES)[number];
 /**
  * Where a sent swap's funds ended up, once nothing more can change it. `sent`: the relay sent a bridge on to a chain
  * this server can't follow to its end, whose explorer shows the arrival. `held`: not lost, and SODAX's team takes it
- * from here; it recovers funds held on the way, and a money market withdraw or borrow the pool didn't do moved nothing.
+ * from here; it recovers funds held on the way, and checks a money market action the pool can't be confirmed to have done.
  */
 export const OUTCOMES = ["succeeded", "sent", "cancelled", "refunding", "held", "unknown"] as const;
 export type Outcome = (typeof OUTCOMES)[number];

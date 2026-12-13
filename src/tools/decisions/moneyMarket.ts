@@ -245,21 +245,21 @@ export function prepareDecision(quote: MmQuote): Decision {
 // ── Track ───────────────────────────────────────────────────────────────
 
 /**
- * The hub ran the transaction and the pool didn't do the action. Nothing is refunded here as an intent's funds are:
- * what a supply or a repay sent stays in the user's hub wallet until SODAX moves it; a borrow or a withdraw sent
- * nothing.
+ * The hub ran the transaction without the pool's event of its amount: none, or another amount. Nothing is refunded
+ * here as an intent's funds are: what the pool didn't take of a supply or a repay stays in the user's hub wallet until
+ * SODAX moves it; what a borrow or a withdraw moved, if anything, a person checks.
  */
 function poolRefused({ txHash, action, stranded }: MmTrack): Decision {
   const what = action ?? "money market action";
   const sentIn = isInAction(action);
   const where = stranded
-    ? `The user's SODAX hub wallet (${stranded.hubWallet}) now holds ${stranded.amount} ${stranded.symbol}, which includes what the ${what} sent there and the pool didn't take`
-    : `What the ${what} sent sits in the user's SODAX hub wallet, not in their own wallet or in the pool`;
+    ? `The user's SODAX hub wallet (${stranded.hubWallet}) now holds ${stranded.amount} ${stranded.symbol}, which includes whatever of the ${what} the pool didn't take`
+    : `Whatever of the ${what} the pool didn't take sits in the user's SODAX hub wallet, not in their own wallet`;
   const funds = sentIn
     ? `${where}. It doesn't come back by itself, and it isn't lost: SODAX support can recover it`
-    : `It paid nothing out and took nothing from the position, and trying again from here won't change that: SODAX support can say why`;
+    : `What it paid out and took from the position, if anything, can't be confirmed from here: a person checks it, and trying again won't change it`;
   return done(
-    `The SODAX hub ran this ${what}'s transaction, but the lending pool did not carry it out. ${funds}. Tell the user to ${helpDesk(txHash)}. The user must not send the ${what} again.`,
+    `The SODAX hub ran this ${what}'s transaction, but it can't be confirmed that the lending pool carried it out for the amount asked. ${funds}. Tell the user to ${helpDesk(txHash)}. The user must not send the ${what} again.`,
     "held",
   );
 }
@@ -267,7 +267,7 @@ function poolRefused({ txHash, action, stranded }: MmTrack): Decision {
 /**
  * What follows a tracked money market action: the states the other products have (`track.ts`), in the action's own
  * name. Its own are the two a pool decides: a supply or a repay ends on the hub, where only the position shows it,
- * and an action the pool didn't do goes to a person. Nothing is cancelled and nothing returns by itself.
+ * and an action the pool can't be confirmed to have done goes to a person. Nothing is cancelled and nothing returns by itself.
  */
 export function trackDecision(result: MmTrack): Decision {
   const { action, chain } = result;

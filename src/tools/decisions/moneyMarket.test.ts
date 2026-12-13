@@ -401,7 +401,7 @@ describe("what follows a tracked money market action", () => {
     expect(arrived.nextStep).toContain("received the tokens on Arbitrum (transaction 0xdd)");
   });
 
-  describe("when the hub ran it and the pool didn't", () => {
+  describe("when the hub ran it without the pool's event of its amount", () => {
     const REASON = { supply: "held_on_hub", repay: "held_on_hub", borrow: "failed", withdraw: "failed" } as const;
     const result = (action: MmAction, more: Partial<MmTrack> = {}): MmTrack => {
       const refused: FollowState = { status: "needs_support", reason: REASON[action] };
@@ -417,33 +417,43 @@ describe("what follows a tracked money market action", () => {
         nextAction: { type: "done" },
       });
       expect(decision.nextStep).toBe(
-        `The SODAX hub ran this ${action}'s transaction, but the lending pool did not carry it out. The user's SODAX hub wallet (${stranded.hubWallet}) now holds 1.5 USDC, which includes what the ${action} sent there and the pool didn't take. It doesn't come back by itself, and it isn't lost: SODAX support can recover it. Tell the user to give the transaction hash ${TX} and this result's requestId to the SODAX team on Discord, https://www.sodax.com/discord. ${NO_RESEND(action)}`,
+        `The SODAX hub ran this ${action}'s transaction, but it can't be confirmed that the lending pool carried it out for the amount asked. The user's SODAX hub wallet (${stranded.hubWallet}) now holds 1.5 USDC, which includes whatever of the ${action} the pool didn't take. It doesn't come back by itself, and it isn't lost: SODAX support can recover it. Tell the user to give the transaction hash ${TX} and this result's requestId to the SODAX team on Discord, https://www.sodax.com/discord. ${NO_RESEND(action)}`,
       );
     });
 
     it("says where the funds are without an amount when the hub wallet couldn't be read", () => {
       const { nextStep } = trackDecision(result("supply"));
-      expect(nextStep).toContain("What the supply sent sits in the user's SODAX hub wallet");
+      expect(nextStep).toContain("Whatever of the supply the pool didn't take sits in the user's SODAX hub wallet");
       expect(nextStep).toContain("It doesn't come back by itself");
       expect(nextStep).toContain("SODAX support can recover it");
     });
 
-    it.each(["borrow", "withdraw"] as const)("says a %s paid nothing out", action => {
-      const decision = trackDecision(result(action));
-      expect(decision).toMatchObject({
-        terminal: true,
-        outcome: "held",
-        nextAction: { type: "done" },
-      });
-      expect(decision.nextStep).toContain("It paid nothing out and took nothing from the position");
-      // The contract's `held` must not read as funds SODAX holds here.
-      expect(readFileSync("src/public/next-action.md", "utf8").replace(/\s+/g, " ")).toContain(
-        "a money market withdraw or borrow the pool didn't carry out moved nothing",
-      );
-      expect(decision.nextStep).not.toContain("hub wallet");
-      expect(decision.nextStep).toContain(`give the transaction hash ${TX}`);
-      expect(decision.nextStep).toContain(NO_RESEND(action));
-    });
+    // A short payout lands here too (track.test.ts): something may have moved, so nothing says it didn't.
+    it.each(["borrow", "withdraw"] as const)(
+      "says a %s's payout can't be confirmed, not that nothing moved",
+      action => {
+        const decision = trackDecision(result(action));
+        expect(decision).toMatchObject({
+          terminal: true,
+          outcome: "held",
+          nextAction: { type: "done" },
+        });
+        expect(decision.nextStep).toContain(
+          "it can't be confirmed that the lending pool carried it out for the amount asked",
+        );
+        expect(decision.nextStep).toContain(
+          "What it paid out and took from the position, if anything, can't be confirmed from here: a person checks it",
+        );
+        expect(decision.nextStep).not.toMatch(/paid nothing|took nothing|did not carry it out/);
+        // The contract's `held` must not read as funds SODAX holds here, nor as nothing having moved.
+        expect(readFileSync("src/public/next-action.md", "utf8").replace(/\s+/g, " ")).toContain(
+          "checks a money market action the pool can't be confirmed to have carried out",
+        );
+        expect(decision.nextStep).not.toContain("hub wallet");
+        expect(decision.nextStep).toContain(`give the transaction hash ${TX}`);
+        expect(decision.nextStep).toContain(NO_RESEND(action));
+      },
+    );
   });
 
   it("sends one that waited too long to the help desk, without saying where it stands", () => {
