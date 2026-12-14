@@ -1,0 +1,19 @@
+node_modules/
+dist/
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+.agents
+.claude/
+.github/skills/
+.github/copilot-instructions.md
+.mcpregistry_*
+
+# Internal dev notes (not for public repo)
+HEALTH-TOPBAR.md
+mcp-registry-listing-instructions.md
+
+# mcp-publisher download (.github/scripts/install-mcp-publisher.sh)
+/bin/

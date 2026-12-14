@@ -1,0 +1,222 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.gosodax/sodax-mcp",
+  "title": "SODAX MCP",
+  "description": "Cross-network DeFi data, SDK docs, and swap tools that quote and track swaps the user's wallet signs",
+  "version": "2.0.0",
+  "repository": {
+    "url": "https://github.com/gosodax/sodax-mcp",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.sodax.com/mcp",
+      "headers": [
+        {
+          "name": "x-api-key",
+          "description": "SODAX API key. Optional for the builder tools; required for the swap, bridge and leverage tools. Forwarded on the server's data API, solver, Swaps API, Bridge API and leverage-yield API calls",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "x-sodax-profile",
+          "description": "Tools to serve: all (default: builder tools, plus swap, bridge and leverage tools with an API key), builder, swap, bridge or leverage (each needs x-api-key)",
+          "isRequired": false,
+          "isSecret": false,
+          "choices": ["all", "builder", "swap", "bridge", "leverage"]
+        },
+        {
+          "name": "x-sodax-partner-address",
+          "description": "EVM address that receives your partner fee on swaps and bridges. Set with x-sodax-partner-fee-bps",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "x-sodax-partner-fee-bps",
+          "description": "Partner fee on swaps and bridges, in basis points from 1 to 100. Set with x-sodax-partner-address",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "sodax_get_supported_chains",
+      "description": "List all blockchain networks supported by SODAX for cross-chain swaps and DeFi operations"
+    },
+    {
+      "name": "sodax_check_chain_support",
+      "description": "Check whether SODAX supports a chain by name, ticker, or key"
+    },
+    {
+      "name": "sodax_get_swap_tokens",
+      "description": "Get available tokens for swapping on SODAX, optionally filtered by chain"
+    },
+    {
+      "name": "sodax_get_transaction",
+      "description": "Look up a specific transaction by its hash to see status, amounts, and details"
+    },
+    {
+      "name": "sodax_get_user_transactions",
+      "description": "Get intent/transaction history for a specific wallet address"
+    },
+    {
+      "name": "sodax_get_volume",
+      "description": "Get solver volume data (filled intents) with filtering and pagination"
+    },
+    {
+      "name": "sodax_get_volume_stats",
+      "description": "Get aggregated solver volume statistics"
+    },
+    {
+      "name": "sodax_get_orderbook",
+      "description": "Get current orderbook entries from solver"
+    },
+    {
+      "name": "sodax_get_money_market_assets",
+      "description": "List all lending/borrowing assets in money market"
+    },
+    {
+      "name": "sodax_get_user_position",
+      "description": "Get user's money market lending/borrowing position"
+    },
+    {
+      "name": "sodax_get_partners",
+      "description": "List SODAX integration partners"
+    },
+    {
+      "name": "sodax_get_token_supply",
+      "description": "Get SODA token supply info (total, circulating, burned)"
+    },
+    {
+      "name": "sodax_get_all_config",
+      "description": "Get full SODAX configuration including all supported chains, swap tokens, and protocol settings in one call"
+    },
+    {
+      "name": "sodax_get_relay_chain_id_map",
+      "description": "Get mapping between chain IDs and intent relay chain IDs"
+    },
+    {
+      "name": "sodax_get_all_chains_configs",
+      "description": "Get detailed configuration for all spoke chains including contract addresses and RPCs"
+    },
+    {
+      "name": "sodax_get_hub_assets",
+      "description": "Get assets representing spoke tokens on the hub (Sonic) chain"
+    },
+    {
+      "name": "sodax_get_money_market_tokens",
+      "description": "Get tokens supported for money market lending/borrowing"
+    },
+    {
+      "name": "sodax_get_money_market_reserve_assets",
+      "description": "Get money market reserve assets used as collateral backing"
+    },
+    {
+      "name": "sodax_get_amm_positions",
+      "description": "Get AMM liquidity provider NFT positions"
+    },
+    {
+      "name": "sodax_get_amm_pool_candles",
+      "description": "Get OHLCV candlestick chart data for an AMM pool"
+    },
+    {
+      "name": "sodax_get_intent",
+      "description": "Look up a specific intent by its intent hash"
+    },
+    {
+      "name": "sodax_get_solver_intent",
+      "description": "Get solver-side details for an intent including fill history"
+    },
+    {
+      "name": "sodax_get_money_market_asset",
+      "description": "Get detailed info for a specific money market asset by reserve address"
+    },
+    {
+      "name": "sodax_get_asset_borrowers",
+      "description": "Get borrowers for a specific money market asset"
+    },
+    {
+      "name": "sodax_get_asset_suppliers",
+      "description": "Get suppliers for a specific money market asset"
+    },
+    {
+      "name": "sodax_get_all_borrowers",
+      "description": "Get all borrowers across all money market assets"
+    },
+    {
+      "name": "sodax_get_partner_summary",
+      "description": "Get volume and activity summary for a specific integration partner"
+    },
+    {
+      "name": "sodax_get_total_supply",
+      "description": "Get SODA token total supply as a plain number"
+    },
+    {
+      "name": "sodax_get_circulating_supply",
+      "description": "Get SODA token circulating supply as a plain number"
+    },
+    {
+      "name": "sodax_refresh_cache",
+      "description": "Clear cached data to get fresh results"
+    },
+    {
+      "name": "sodax_get_solver_oracle",
+      "description": "Get the solver's oracle prices for every supported chain and token"
+    },
+    {
+      "name": "sodax_get_solver_quote",
+      "description": "Get a swap quote from the solver (exact input or exact output)"
+    },
+    {
+      "name": "sodax_relay_submit_tx",
+      "description": "Submit a confirmed spoke-chain transaction to the intent relay for cross-chain delivery"
+    },
+    {
+      "name": "sodax_relay_get_transaction_packets",
+      "description": "List every cross-chain packet emitted by a source transaction"
+    },
+    {
+      "name": "sodax_relay_get_packet",
+      "description": "Fetch a single relay packet by connection serial number"
+    },
+    {
+      "name": "sodax_resolve_token",
+      "description": "Look up a token on a chain: address, decimals and hub asset (swap tools)"
+    },
+    {
+      "name": "sodax_get_balance",
+      "description": "Read a wallet's native balance on a chain and, optionally, one token's (swap tools)"
+    },
+    {
+      "name": "sodax_swap_price",
+      "description": "Price a cross-chain swap; builds and holds nothing (swap tools)"
+    },
+    {
+      "name": "sodax_swap_prepare",
+      "description": "Prepare a cross-chain swap: the transactions the user's wallet signs (swap tools)"
+    },
+    {
+      "name": "sodax_swap_submit_and_track",
+      "description": "Submit and track a swap once the user's wallet has sent it (swap tools)"
+    },
+    {
+      "name": "sodax_swap_cancel",
+      "description": "Cancel a submitted swap that hasn't been filled (swap tools)"
+    },
+    {
+      "name": "docs_health",
+      "description": "Check SDK documentation availability"
+    },
+    {
+      "name": "docs_refresh",
+      "description": "Reconnect to SDK documentation and refresh available tools"
+    },
+    {
+      "name": "docs_list_tools",
+      "description": "List all available SDK documentation tools"
+    }
+  ]
+}
