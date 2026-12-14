@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SODAX_API_BASE_URL } from "../constants.js";
 
-vi.mock("./http.js", () => ({
+vi.mock("./http.js", async importOriginal => ({
+  HttpError: (await importOriginal<typeof import("./http.js")>()).HttpError,
   addRouteTemplates: vi.fn(),
   fetchJson: vi.fn(),
   fetchJsonOrNull: vi.fn(),
@@ -451,6 +452,28 @@ describe("requests", () => {
 
     await Promise.all([mod.getAllConfig(), mod.getAllConfig()]);
 
+    expect(fetchers.J).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([401, 403, 429])("reads again for a caller that joined a read whose key got %i", async status => {
+    const { mod, fetchers } = await load();
+    const { HttpError } = await import("./http.js");
+    fetchers.J.mockRejectedValueOnce(new HttpError(`HTTP ${status}`, status, { keyed: true }));
+
+    const [first, joined] = await Promise.allSettled([mod.getAllConfig(), mod.getAllConfig()]);
+
+    expect(first.status).toBe("rejected");
+    expect(joined).toEqual({ status: "fulfilled", value: {} });
+    expect(fetchers.J).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares a failure that isn't about the key with the callers that joined the read", async () => {
+    const { mod, fetchers } = await load();
+    fetchers.J.mockRejectedValueOnce(new Error("down"));
+
+    const results = await Promise.allSettled([mod.getAllConfig(), mod.getAllConfig()]);
+
+    expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
     expect(fetchers.J).toHaveBeenCalledTimes(1);
   });
 

@@ -226,17 +226,21 @@ describe("what follows a cancel", () => {
     expect(decision.nextStep).not.toContain("is cancelled");
   });
 
-  it.each(["not_submitted", "not_on_hub_yet", "too_late"])(
-    "has track follow one with nothing to cancel yet (%s)",
-    reason => {
-      const decision = cancelDecision(one("not_cancellable", reason));
-      expect(decision).toMatchObject({
-        terminal: false,
-        nextAction: { type: "call_tool", tool: "sodax_swap_submit_and_track", args: { txHash: TX, quoteId: ID } },
-      });
-      if (reason === "too_late") expect(decision.nextStep).toContain("will be refunded");
-    },
-  );
+  it.each(["not_submitted", "too_late"])("has track follow one with nothing to cancel yet (%s)", reason => {
+    const decision = cancelDecision(one("not_cancellable", reason));
+    expect(decision).toMatchObject({
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_swap_submit_and_track", args: { txHash: TX, quoteId: ID } },
+    });
+    if (reason === "too_late") expect(decision.nextStep).toContain("will be refunded");
+  });
+
+  it("asks for the cancel again shortly while the intent hasn't reached the hub", () => {
+    expect(cancelDecision(one("not_cancellable", "not_on_hub_yet"))).toMatchObject({
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID }, afterSec: 30 },
+    });
+  });
 
   it.each(["solved", "cancelled", "refunding"])("ends with one there is nothing to cancel for (%s)", reason => {
     expect(cancelDecision(one("not_cancellable", reason))).toMatchObject({ terminal: true });

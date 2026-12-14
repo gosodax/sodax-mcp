@@ -24,7 +24,7 @@ import type {
   VolumeStats,
 } from "../types.js";
 import { TOOL_CONTRACT } from "./apiDriftContract.js";
-import { addRouteTemplates, fetchJson, fetchJsonOrNull } from "./http.js";
+import { HttpError, addRouteTemplates, fetchJson, fetchJsonOrNull } from "./http.js";
 import { evmChainIdFor, intentChainId, sdkChainKeys } from "./sodax.js";
 import { InputError } from "./toolFailure.js";
 import { TtlCache } from "./ttlCache.js";
@@ -66,7 +66,25 @@ function get<T>(path: string, { query, label, cache: cached = false, orNull = fa
     (orNull ? fetchJsonOrNull<T>(url) : fetchJson<T>(url)).catch(cause => {
       throw new Error(`Failed to fetch ${label} from SODAX API`, { cause });
     }) as Promise<T>;
-  return cached ? cache.shared(url, read) : read();
+  return cached ? shared(url, read) : read();
+}
+
+/** What a server answers about the key a request carried, not about the request: another key may pass. */
+const KEY_REFUSALS = [401, 403, 429];
+
+/**
+ * `read` once for `key` while it is fresh, shared by the callers that arrive while it runs. It goes out with the first
+ * caller's key, so a caller that joined it reads again with its own when that key was refused.
+ */
+function shared<T>(key: string, read: () => Promise<T>, keep?: (value: T) => boolean): Promise<T> {
+  const joined = cache.get(key) !== null;
+  const reading = cache.shared(key, read, keep);
+  if (!joined) return reading;
+  return reading.catch(error => {
+    const cause = error instanceof Error ? error.cause : undefined;
+    if (cause instanceof HttpError && cause.keyed && KEY_REFUSALS.includes(cause.status)) return read();
+    throw error;
+  });
 }
 
 // Hashes, addresses and chain keys across all supported chains (0x-hex, base58,
@@ -90,7 +108,7 @@ function pathParam(name: string, value: string): string {
  * type reflects that so callers can filter on the keys directly.
  */
 export async function getSupportedChains(): Promise<string[]> {
-  return cache.shared(
+  return shared(
     "chains",
     async () => {
       // API returns the array of chain keys directly.

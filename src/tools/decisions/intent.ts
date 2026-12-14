@@ -17,6 +17,7 @@ import {
   ongoing,
 } from "../nextAction.js";
 import { SIGN_NON_EVM_TX, approveField, approveOf, legOf, sendStepsText, walletSend } from "./common.js";
+import { DEFAULT_RETRY_AFTER_SEC } from "./errors.js";
 import { PRODUCT_TOOLS } from "./products.js";
 import { stateDecision } from "./track.js";
 
@@ -152,6 +153,13 @@ export function cancelDecisionFor(words: CancelWords, result: CancelResult): Dec
     case "not_cancellable": {
       const { says, outcome } = NOT_CANCELLABLE[result.reason];
       if (outcome) return done(`${says(what, returnsTo)} ${noResend}`, outcome);
+      // Asked again, not handed to track: track offers a cancel only once the intent has failed.
+      if (result.reason === "not_on_hub_yet") {
+        return ongoing(
+          `${says(what, returnsTo)}: call ${cancel} again in about ${DEFAULT_RETRY_AFTER_SEC} seconds with the same arguments. ${noResend}`,
+          callTool(cancel, args, DEFAULT_RETRY_AFTER_SEC),
+        );
+      }
       return ongoing(
         `${says(what, returnsTo)}. Call ${track} with the same txHash and quoteId and follow its answer. ${noResend}`,
         callTool(track, args),
@@ -164,7 +172,7 @@ export function cancelDecisionFor(words: CancelWords, result: CancelResult): Dec
           ? `have their ${result.chain?.name ?? "source chain"} wallet send the cancel step: ${SIGN_NON_EVM_TX[step.chainType]}`
           : `have their wallet, on chain id ${step.chainId}, send the cancel step`;
       return ongoing(
-        `Once the user confirms they want to cancel, ${send}. Right after it is broadcast, call ${cancel} again with the same arguments plus its hash as cancelTxHash. Cancelling costs gas, and one cancel is taken per ${what}: don't build another.`,
+        `Once the user confirms they want to cancel, ${send}. Right after it is broadcast, call ${cancel} again with the same arguments plus its hash as cancelTxHash. Cancelling costs gas, and one cancel is taken per ${what}: if the user already sent one, don't send another; call ${cancel} with its hash as cancelTxHash instead.`,
         {
           type: "wallet_send",
           chain: result.chain?.key ?? "",

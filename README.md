@@ -219,9 +219,10 @@ every transaction; the server never signs.
    a corrected hash can still be named, and otherwise the swap is refunded after its deadline. One cancel is kept: then
    no other is built, even by a call without its hash, and
    `sodax_swap_submit_and_track` follows it. `not_cancellable` says why there is nothing to cancel (`solved`,
-   `cancelled`, `refunding`), or why track follows it instead (`not_submitted`; `not_on_hub_yet`, also for a deposit
-   whose hub transaction didn't create this quote's intent; `too_late`: the deadline has passed and it will be
-   refunded). The swap's own transaction is refused as its cancel.
+   `cancelled`, `refunding`), why track follows it instead (`not_submitted`; `too_late`: the deadline has passed and
+   it will be refunded), or that the cancel is asked again shortly (`not_on_hub_yet`, also for a deposit whose hub
+   transaction didn't create this quote's intent, until `too_late`). The swap's own transaction is refused as its
+   cancel.
 
 `sodax_get_balance` reads a wallet's balance when the user isn't sure they hold enough (neither price nor prepare checks), and
 `sodax_resolve_token` looks a token up when another swap tool returns `UNKNOWN_TOKEN`. Swaps start on Sonic (the hub),
