@@ -1,12 +1,15 @@
 import { errorName, logger } from "./logger.js";
 
+/** How long one track call waits at most for a swap or bridge to move on: what the tools tell the agent. */
+export const TRACK_WAIT_SEC = 20;
+
 /**
  * Agents can't wait between calls, so a swap or bridge track call waits briefly for it to move on: it reads again every
  * few seconds while the result waits, until its state changes or `maxMs` passes. Mutable for tests.
  */
 export const trackWait = {
   stepMs: 5_000,
-  maxMs: 20_000,
+  maxMs: TRACK_WAIT_SEC * 1000,
   sleep: (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
 };
 

@@ -30,7 +30,7 @@ afterEach(async () => {
 
 const rpc = (id: number) => ({ jsonrpc: "2.0", id, method: "tools/list" });
 
-function post(url: string, body: string): Promise<Response> {
+function post(url: string, body: string): Promise<globalThis.Response> {
   return fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body });
 }
 
@@ -39,7 +39,7 @@ describe("createMcpLimiter", () => {
   async function limitedApp(limit: number): Promise<string> {
     const app = express();
     app.use(express.json());
-    app.post("/mcp", createMcpLimiter(limit), (_req, res) => {
+    app.post("/mcp", createMcpLimiter(limit), (_req: Request, res: Response) => {
       res.json({ ok: true });
     });
     return serve(app);

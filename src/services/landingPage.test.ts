@@ -4,12 +4,12 @@ import { renderLandingPage } from "./landingPage.js";
 
 // Its own file: the registry is per module, and toolRegistry.test.ts seeds the swap tools.
 beforeAll(() => {
-  seedToolRegistry({ builder: true, swap: false });
+  seedToolRegistry({ builder: true, swap: false, bridge: false, leverage: false, moneyMarket: false });
 });
 
 describe("Swaps card", () => {
   it("is hidden while the server has no swap tools (the kill switch is off)", () => {
-    const html = renderLandingPage("<details {{SWAP_CARD_HIDDEN}}>", { networks: null, sdkDocsToolCount: 0 });
+    const html = renderLandingPage("<details {{SWAP_CARD_HIDDEN}}>", { networks: null });
     expect(html).toBe("<details hidden>");
   });
 });

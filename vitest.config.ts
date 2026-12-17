@@ -6,6 +6,8 @@ export default defineConfig({
     include: ["src/**/*.test.ts", "scripts/**/*.test.ts"],
     // Live contract tests have their own config (vitest.contract.config.ts).
     exclude: [...configDefaults.exclude, "src/**/*.contract.test.ts"],
+    // Unit tests stay offline; the contract and eval configs reach the live services.
+    setupFiles: ["src/__fixtures__/offline.ts"],
     // Tests deliberately exercise logger.warn / logger.error paths; silence
     // the production logger so passing runs aren't visually noisy.
     // Pin the SODAX API host so tests don't follow the shell's SODAX_ENV.

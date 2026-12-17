@@ -9,6 +9,7 @@ import {
   SODAX_API_BASE_URL,
   SODAX_API_ORIGINS,
   SODAX_BRIDGE_BASE_URL,
+  SODAX_LEVERAGE_BASE_URL,
   SODAX_SOLVER_BASE_URL,
   SODAX_SWAPS_BASE_URL,
 } from "../constants.js";
@@ -28,11 +29,15 @@ const DEFAULT_HEADERS: Record<string, string> = {
   Accept: "application/json",
 };
 
-// Routes that take the caller's key: the data API, the solver, the Swaps API and the Bridge API. Other routes on the
-// same host reach other origins; the relay, for one, must never get it.
-const KEYED_BASE_URLS = [SODAX_API_BASE_URL, SODAX_SOLVER_BASE_URL, SODAX_SWAPS_BASE_URL, SODAX_BRIDGE_BASE_URL].map(
-  base => `${base}/`,
-);
+// Routes that take the caller's key: the data API, the solver, the Swaps API, the Bridge API and the leverage-yield API.
+// Other routes on the same host reach other origins; the relay, for one, must never get it.
+const KEYED_BASE_URLS = [
+  SODAX_API_BASE_URL,
+  SODAX_SOLVER_BASE_URL,
+  SODAX_SWAPS_BASE_URL,
+  SODAX_BRIDGE_BASE_URL,
+  SODAX_LEVERAGE_BASE_URL,
+].map(base => `${base}/`);
 
 /** The caller's key, if `url` may carry it. `href` has `..` segments resolved. */
 function forwardedApiKey(url: string): string | undefined {

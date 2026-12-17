@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SODAX_API_BASE_URL } from "../constants.js";
 
-vi.mock("./http.js", () => ({
+vi.mock("./http.js", async importOriginal => ({
+  HttpError: (await importOriginal<typeof import("./http.js")>()).HttpError,
   addRouteTemplates: vi.fn(),
   fetchJson: vi.fn(),
   fetchJsonOrNull: vi.fn(),
@@ -296,20 +297,21 @@ describe("getSupportedChainsDetailed", () => {
   });
 });
 
+type Api = typeof import("./sodaxApi.js");
+
+// A fresh module (its cache is module state) with both fetchers answering `{}`.
+async function load() {
+  vi.resetModules();
+  vi.clearAllMocks();
+  const mod = await import("./sodaxApi.js");
+  const http = await import("./http.js");
+  const fetchJson = vi.mocked(http.fetchJson).mockResolvedValue({});
+  const fetchJsonOrNull = vi.mocked(http.fetchJsonOrNull).mockResolvedValue({});
+  const requestedUrls = () => [...fetchJson.mock.calls, ...fetchJsonOrNull.mock.calls].map(([url]) => url);
+  return { mod, fetchers: { J: fetchJson, N: fetchJsonOrNull }, requestedUrls };
+}
+
 describe("path parameters", () => {
-  type Api = typeof import("./sodaxApi.js");
-
-  async function load() {
-    vi.resetModules();
-    vi.clearAllMocks();
-    const mod = await import("./sodaxApi.js");
-    const http = await import("./http.js");
-    const fetchJson = vi.mocked(http.fetchJson).mockResolvedValue({});
-    const fetchJsonOrNull = vi.mocked(http.fetchJsonOrNull).mockResolvedValue({});
-    const requestedUrls = () => [...fetchJson.mock.calls, ...fetchJsonOrNull.mock.calls].map(([url]) => url);
-    return { mod, requestedUrls };
-  }
-
   // Every service that puts caller input into a URL path, with that input set to `value`.
   const callers: Array<[string, (mod: Api, value: string) => Promise<unknown>]> = [
     ["getSwapTokens", (m, v) => m.getSwapTokens(v)],
@@ -380,5 +382,128 @@ describe("path parameters", () => {
     await call(mod, "  sonic ");
 
     expect(requestedUrls()).toHaveLength(1);
+  });
+});
+
+// Edge values (0, "", false) and response shapes the tools can't reach; the builder output pin test has the rest.
+describe("requests", () => {
+  const B = SODAX_API_BASE_URL;
+
+  it.each<[string, "J" | "N", (mod: Api) => Promise<unknown>]>([
+    [
+      "/solver/volume?inputToken=&outputToken=0x2&includeData=false",
+      "J",
+      m => m.getVolume({ inputToken: "", outputToken: "0x2" }),
+    ],
+    [
+      "/solver/volume?inputToken=0x1&outputToken=0x2&includeData=false",
+      "J",
+      m =>
+        m.getVolume({
+          inputToken: "0x1",
+          outputToken: "0x2",
+          includeData: false,
+          solver: "",
+          since: "",
+          limit: 0,
+          cursor: "",
+        }),
+    ],
+    [
+      "/solver/orderbook?limit=5&offset=0&creator=",
+      "J",
+      m => m.getOrderbook({ limit: 5, offset: 0, creator: "", excludeZeroDeadline: false }),
+    ],
+    [
+      "/intent/user/0xa?limit=0&offset=0&fromBlock=0",
+      "J",
+      m => m.getUserTransactions("0xa", { limit: 0, offset: 0, fromBlock: 0 }),
+    ],
+    ["/partners?chainId=0", "J", m => m.getPartners(0)],
+    ["/amm/nft-positions?limit=10", "J", m => m.getAmmNftPositions({ owner: "", offset: 0, limit: 10 })],
+    [
+      "/amm/pools/146/0xp/candles?from=0&to=0",
+      "J",
+      m => m.getAmmPoolCandles("146", "0xp", { interval: "", from: 0, to: 0 }),
+    ],
+    ["/solver/intents/0xh", "N", m => m.getSolverIntent("0xh", false)],
+    ["/moneymarket/borrowers", "J", m => m.getMoneyMarketBorrowers({ offset: 0, limit: 0 })],
+    ["/partners/0xr/summary", "N", m => m.getPartnerSummary("0xr", "")],
+  ])("requests %s", async (url, f, call) => {
+    const { mod, fetchers } = await load();
+
+    await call(mod);
+
+    expect(fetchers[f].mock.calls).toEqual([[B + url]]);
+    expect(fetchers[f === "J" ? "N" : "J"]).not.toHaveBeenCalled();
+  });
+
+  it("does not keep a failed read: the next call fetches again", async () => {
+    const { mod, fetchers } = await load();
+    fetchers.J.mockRejectedValueOnce(new Error("down"));
+
+    await expect(mod.getAllConfig()).rejects.toThrow("Failed to fetch config from SODAX API");
+    expect(await mod.getAllConfig()).toEqual({});
+    expect(fetchers.J).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares one read between concurrent callers", async () => {
+    const { mod, fetchers } = await load();
+
+    await Promise.all([mod.getAllConfig(), mod.getAllConfig()]);
+
+    expect(fetchers.J).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([401, 403, 429])("reads again for a caller that joined a read whose key got %i", async status => {
+    const { mod, fetchers } = await load();
+    const { HttpError } = await import("./http.js");
+    fetchers.J.mockRejectedValueOnce(new HttpError(`HTTP ${status}`, status, { keyed: true }));
+
+    const [first, joined] = await Promise.allSettled([mod.getAllConfig(), mod.getAllConfig()]);
+
+    expect(first.status).toBe("rejected");
+    expect(joined).toEqual({ status: "fulfilled", value: {} });
+    expect(fetchers.J).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares a failure that isn't about the key with the callers that joined the read", async () => {
+    const { mod, fetchers } = await load();
+    fetchers.J.mockRejectedValueOnce(new Error("down"));
+
+    const results = await Promise.allSettled([mod.getAllConfig(), mod.getAllConfig()]);
+
+    expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+    expect(fetchers.J).toHaveBeenCalledTimes(1);
+  });
+
+  const a = { id: "a" };
+  it.each<[string, unknown, unknown, "J" | "N", (mod: Api) => Promise<unknown>]>([
+    ["getTransaction", { data: a }, a, "N", m => m.getTransaction("0xh")],
+    ["getTransaction", a, a, "N", m => m.getTransaction("0xh")],
+    ["getTransaction", null, null, "N", m => m.getTransaction("0xh")],
+    ["getUserTransactions", { items: [a] }, [a], "J", m => m.getUserTransactions("0xa")],
+    ["getUserTransactions", { data: [a] }, [a], "J", m => m.getUserTransactions("0xa")],
+    ["getUserTransactions", {}, [], "J", m => m.getUserTransactions("0xa")],
+    ["getOrderbook", { data: [a] }, [a], "J", m => m.getOrderbook({})],
+    ["getOrderbook", [a], [a], "J", m => m.getOrderbook({})],
+    ["getUserPosition", { data: a }, a, "N", m => m.getUserPosition("0xa")],
+    ["getUserPosition", a, a, "N", m => m.getUserPosition("0xa")],
+    ["getUserPosition", null, null, "N", m => m.getUserPosition("0xa")],
+    ["getMoneyMarketAssets", [a], [a], "J", m => m.getMoneyMarketAssets()],
+    ["getMoneyMarketAssets", { data: [a] }, [a], "J", m => m.getMoneyMarketAssets()],
+    ["getPartners", [a], [a], "J", m => m.getPartners()],
+    ["getPartners", { data: [a] }, [a], "J", m => m.getPartners()],
+    ["getPartners", { partners: [a] }, [a], "J", m => m.getPartners()],
+    ["getTokenSupply", { data: a }, a, "J", m => m.getTokenSupply()],
+    ["getIntent", { data: a }, a, "N", m => m.getIntent("0xh")],
+    ["getIntent", null, null, "N", m => m.getIntent("0xh")],
+    ["getSupportedChains", ["a"], ["a"], "J", m => m.getSupportedChains()],
+    ["getSupportedChains", { data: ["a"] }, ["a"], "J", m => m.getSupportedChains()],
+  ])("%s turns %j into %j", async (_name, response, expected, f, call) => {
+    const { mod, fetchers } = await load();
+    fetchers[f].mockResolvedValueOnce(response);
+
+    expect(await call(mod)).toEqual(expected);
   });
 });

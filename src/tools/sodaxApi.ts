@@ -6,10 +6,10 @@
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { chainDisplayName } from "../constants.js";
-import { parseSwapToolsEnabled } from "../services/profiles.js";
+import { expireSwapCatalog, getSwapCatalog } from "../services/shared/intent/catalog.js";
+import { isSource } from "../services/shared/resolver.js";
 import {
   clearCache,
   getAllChainsConfigs,
@@ -45,34 +45,25 @@ import {
   toChainKey,
 } from "../services/sodaxApi.js";
 import { clearSolverCache, getSolverCacheStats } from "../services/solver.js";
-import { isSwapSource } from "../services/swap/resolver.js";
-import { expireSwapCatalog, getSwapCatalog } from "../services/swap/tokens.js";
-import { failedResult } from "../services/toolFailure.js";
-import { registerAppTool } from "../services/toolRegistry.js";
+import { READ_ONLY, registerAppTool } from "../services/toolRegistry.js";
+import { readSwitch } from "../services/toolsets.js";
 import { ResponseFormat } from "../types.js";
-import { formatNotFound, formatResponse } from "./formatters.js";
-
-/**
- * Register all SODAX API tools with the MCP server
- */
-// Shared annotations for read-only data-fetching tools
-const READ_ONLY: ToolAnnotations = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  openWorldHint: true,
-};
+import { FORMAT, dataTool, formatLookup, formatResponse } from "./formatters.js";
 
 /** Whether this server's swap tools can start a swap from the chain: the quote's own check, live catalog included. */
 export async function swapSourceSupport(chainKey: string): Promise<string> {
   // The kill switch was read at boot, so a value it refused never reaches here.
-  if (!parseSwapToolsEnabled(process.env.SODAX_SWAP_TOOLS_ENABLED)) return "This server's swap tools are turned off.";
+  if (!readSwitch("swap", process.env)) return "This server's swap tools are turned off.";
   const catalog = await getSwapCatalog().catch(() => undefined);
   if (!catalog) return "This server couldn't check right now whether its swap tools can start a swap from it.";
-  return isSwapSource(catalog, chainKey)
+  return isSource(catalog, chainKey)
     ? "This server's swap tools (with a SODAX API key) can start a swap from it."
     : "This server's swap tools can't start a swap from it.";
 }
 
+/**
+ * Register all SODAX API tools with the MCP server
+ */
 export function registerSodaxApiTools(server: McpServer): void {
   // Tool 1: Get Supported Chains
   registerAppTool(
@@ -80,31 +71,17 @@ export function registerSodaxApiTools(server: McpServer): void {
     "config",
     "sodax_get_supported_chains",
     "List all blockchain networks supported by SODAX for cross-chain swaps and DeFi operations",
-    {
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
-    },
+    { format: FORMAT },
     READ_ONLY,
-    async ({ format }) => {
-      try {
-        const chains = await getSupportedChainsDetailed();
-        // JSON: the {key, name} objects. Markdown: a readable "Name — `key`"
-        // list, since the raw keys (0x2105.base, injective-1) read awkwardly.
-        // The key is what other tools take as `chainId`, so it's always shown.
-        const text =
-          format === ResponseFormat.JSON
-            ? formatResponse(chains, format)
-            : `## Supported Chains (${chains.length})\n\n${chains.map(c => `- **${c.name}** — \`${c.key}\``).join("\n")}`;
-        return {
-          content: [{ type: "text", text }],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ format }) => {
+      const chains = await getSupportedChainsDetailed();
+      // JSON: the {key, name} objects. Markdown: a readable "Name — `key`"
+      // list, since the raw keys (0x2105.base, injective-1) read awkwardly.
+      // The key is what other tools take as `chainId`, so it's always shown.
+      return format === ResponseFormat.JSON
+        ? formatResponse(chains, format)
+        : `## Supported Chains (${chains.length})\n\n${chains.map(c => `- **${c.name}** — \`${c.key}\``).join("\n")}`;
+    }),
   );
 
   // Tool: Check chain support (name/ticker → supported?)
@@ -122,41 +99,16 @@ export function registerSodaxApiTools(server: McpServer): void {
         ),
     },
     READ_ONLY,
-    async ({ chain }) => {
-      try {
-        const result = await resolveChainSupport(chain);
-        if (result.supported && result.chainKey) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `✅ Yes — SODAX supports **${result.displayName}** (chain key: \`${result.chainKey}\`). Use this key with tools like sodax_get_swap_tokens. SODAX currently supports ${result.supportedChains.length} chains. ${await swapSourceSupport(result.chainKey)}`,
-              },
-            ],
-          };
-        }
-        if (result.windingDownKey) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `⚠️ **${chainDisplayName(result.windingDownKey)}** (\`${result.windingDownKey}\`) is being wound down on SODAX and is no longer counted as a supported network. Do not build new integrations against it.\n\nSupported chain keys (${result.supportedChains.length}): ${result.supportedChains.join(", ")}`,
-              },
-            ],
-          };
-        }
-        return {
-          content: [
-            {
-              type: "text",
-              text: `❌ No chain matching "${chain}" was found in the live SODAX registry. Check the supported list below before concluding it is unsupported — the chain may be listed under a different name or key.\n\nSupported chain keys (${result.supportedChains.length}): ${result.supportedChains.join(", ")}\n\nIf you expected a match, try the exact chain key or call sodax_get_supported_chains.`,
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
+    dataTool(async ({ chain }) => {
+      const result = await resolveChainSupport(chain);
+      if (result.supported && result.chainKey) {
+        return `✅ Yes — SODAX supports **${result.displayName}** (chain key: \`${result.chainKey}\`). Use this key with tools like sodax_get_swap_tokens. SODAX currently supports ${result.supportedChains.length} chains. ${await swapSourceSupport(result.chainKey)}`;
       }
-    },
+      if (result.windingDownKey) {
+        return `⚠️ **${chainDisplayName(result.windingDownKey)}** (\`${result.windingDownKey}\`) is being wound down on SODAX and is no longer counted as a supported network. Do not build new integrations against it.\n\nSupported chain keys (${result.supportedChains.length}): ${result.supportedChains.join(", ")}`;
+      }
+      return `❌ No chain matching "${chain}" was found in the live SODAX registry. Check the supported list below before concluding it is unsupported — the chain may be listed under a different name or key.\n\nSupported chain keys (${result.supportedChains.length}): ${result.supportedChains.join(", ")}\n\nIf you expected a match, try the exact chain key or call sodax_get_supported_chains.`;
+    }),
   );
 
   // Tool 2: Get Swap Tokens
@@ -172,32 +124,17 @@ export function registerSodaxApiTools(server: McpServer): void {
         .describe(
           "Filter tokens by spoke chain key, name or EVM chain id (e.g. 'sonic', '0x2105.base', 'Base', '8453'). Call sodax_get_supported_chains for the full, live list.",
         ),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ chainId, format }) => {
-      try {
-        const key = chainId && (await toChainKey(chainId));
-        const tokens = await getSwapTokens(key);
-        const summary = key
-          ? `## Swap Tokens on ${key}\n\n${tokens.length} tokens available\n\n`
-          : `## All Swap Tokens\n\n${tokens.length} tokens available across all chains\n\n`;
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(tokens, format, summary),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ chainId, format }) => {
+      const key = chainId && (await toChainKey(chainId));
+      const tokens = await getSwapTokens(key);
+      const summary = key
+        ? `## Swap Tokens on ${key}\n\n${tokens.length} tokens available\n\n`
+        : `## All Swap Tokens\n\n${tokens.length} tokens available across all chains\n\n`;
+      return formatResponse(tokens, format, summary);
+    }),
   );
 
   // Tool 3: Get Transaction
@@ -208,33 +145,17 @@ export function registerSodaxApiTools(server: McpServer): void {
     "Look up a specific transaction by its hash to see status, amounts, and details",
     {
       txHash: z.string().describe("The transaction hash to look up (e.g., '0x...')"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ txHash, format }) => {
-      try {
-        const transaction = await getTransaction(txHash);
-        if (!transaction) {
-          return {
-            content: [{ type: "text", text: formatNotFound(format, `Transaction not found: ${txHash}`) }],
-          };
-        }
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(transaction, format, "## Transaction Details\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ txHash, format }) =>
+      formatLookup(
+        await getTransaction(txHash),
+        format,
+        "## Transaction Details\n\n",
+        `Transaction not found: ${txHash}`,
+      ),
+    ),
   );
 
   // Tool 4: Get User Transactions
@@ -255,30 +176,15 @@ export function registerSodaxApiTools(server: McpServer): void {
       offset: z.number().min(0).optional().default(0).describe("Number of transactions to skip for pagination"),
       fromBlock: z.number().optional().describe("Inclusive lower bound on blockNumber (chain-native ordering)"),
       toBlock: z.number().optional().describe("Inclusive upper bound on blockNumber (chain-native ordering)"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ userAddress, limit, offset, fromBlock, toBlock, format }) => {
-      try {
-        const transactions = await getUserTransactions(userAddress, { limit, offset, fromBlock, toBlock });
-        const header = `## Transactions for ${userAddress.slice(0, 10)}...${userAddress.slice(-8)}\n\n`;
-        const summary = `${transactions.length} transactions found\n\n`;
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(transactions, format, header + summary),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ userAddress, limit, offset, fromBlock, toBlock, format }) => {
+      const transactions = await getUserTransactions(userAddress, { limit, offset, fromBlock, toBlock });
+      const header = `## Transactions for ${userAddress.slice(0, 10)}...${userAddress.slice(-8)}\n\n`;
+      const summary = `${transactions.length} transactions found\n\n`;
+      return formatResponse(transactions, format, header + summary);
+    }),
   );
 
   // Tool 5: Get Volume (Filled Intents)
@@ -314,31 +220,27 @@ export function registerSodaxApiTools(server: McpServer): void {
         .describe("Maximum number of filled intents to return (1-100)"),
       includeData: z.boolean().optional().default(false).describe("Include raw intent data in response"),
       cursor: z.string().optional().describe("Pagination cursor from previous response's nextCursor"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({
-      inputToken,
-      outputToken,
-      chainId,
-      solver,
-      fromBlock,
-      toBlock,
-      since,
-      until,
-      fromTs,
-      toTs,
-      sort,
-      limit,
-      includeData,
-      cursor,
-      format,
-    }) => {
-      try {
+    dataTool(
+      async ({
+        inputToken,
+        outputToken,
+        chainId,
+        solver,
+        fromBlock,
+        toBlock,
+        since,
+        until,
+        fromTs,
+        toTs,
+        sort,
+        limit,
+        includeData,
+        cursor,
+        format,
+      }) => {
         const volume = await getVolume({
           chainId,
           inputToken,
@@ -362,18 +264,9 @@ export function registerSodaxApiTools(server: McpServer): void {
           : volume.nextCursor
             ? `\n\n*Has more results. Use cursor: \`${volume.nextCursor}\`*`
             : "\n\n*Has more results, but the API gave no cursor to fetch them.*";
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(format === ResponseFormat.JSON ? volume : volume.items, format, header, pagination),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+        return formatResponse(format === ResponseFormat.JSON ? volume : volume.items, format, header, pagination);
+      },
+    ),
   );
 
   // Tool 5b: Get Volume Stats (aggregate filled-intent count)
@@ -382,29 +275,9 @@ export function registerSodaxApiTools(server: McpServer): void {
     "intents",
     "sodax_get_volume_stats",
     "Get aggregate solver volume stats: the approximate total number of filled-intent records (fill documents, not distinct intents). Cached ~60s upstream.",
-    {
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
-    },
+    { format: FORMAT },
     READ_ONLY,
-    async ({ format }) => {
-      try {
-        const stats = await getVolumeStats();
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(stats, format, "## SODAX Solver Volume Stats\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ format }) => formatResponse(await getVolumeStats(), format, "## SODAX Solver Volume Stats\n\n")),
   );
 
   // Tool 6: Get Orderbook
@@ -424,28 +297,13 @@ export function registerSodaxApiTools(server: McpServer): void {
       deadlineBefore: z.number().optional().describe("Only return intents with deadline < value (Unix seconds)"),
       deadlineAfter: z.number().optional().describe("Only return intents with deadline > value (Unix seconds)"),
       excludeZeroDeadline: z.boolean().optional().describe("Exclude intents where deadline = 0"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ format, ...filters }) => {
-      try {
-        const orderbook = await getOrderbook(filters);
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(orderbook, format, `## Orderbook\n\n${orderbook.length} orders found\n\n`),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ format, ...filters }) => {
+      const orderbook = await getOrderbook(filters);
+      return formatResponse(orderbook, format, `## Orderbook\n\n${orderbook.length} orders found\n\n`);
+    }),
   );
 
   // Tool 7: Get Money Market Assets
@@ -454,29 +312,12 @@ export function registerSodaxApiTools(server: McpServer): void {
     "moneyMarket",
     "sodax_get_money_market_assets",
     "List all assets available for lending and borrowing in the SODAX money market",
-    {
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
-    },
+    { format: FORMAT },
     READ_ONLY,
-    async ({ format }) => {
-      try {
-        const assets = await getMoneyMarketAssets();
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(assets, format, `## Money Market Assets\n\n${assets.length} assets available\n\n`),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ format }) => {
+      const assets = await getMoneyMarketAssets();
+      return formatResponse(assets, format, `## Money Market Assets\n\n${assets.length} assets available\n\n`);
+    }),
   );
 
   // Tool 8: Get User Position
@@ -487,35 +328,17 @@ export function registerSodaxApiTools(server: McpServer): void {
     "Get a user's lending and borrowing position in the money market",
     {
       userAddress: z.string().describe("The wallet address to look up"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ userAddress, format }) => {
-      try {
-        const position = await getUserPosition(userAddress);
-        if (!position) {
-          return {
-            content: [
-              { type: "text", text: formatNotFound(format, `No money market position found for ${userAddress}`) },
-            ],
-          };
-        }
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(position, format, `## Money Market Position\n\n**Address:** ${userAddress}\n\n`),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ userAddress, format }) =>
+      formatLookup(
+        await getUserPosition(userAddress),
+        format,
+        `## Money Market Position\n\n**Address:** ${userAddress}\n\n`,
+        `No money market position found for ${userAddress}`,
+      ),
+    ),
   );
 
   // Tool 9: Get Partners
@@ -526,32 +349,13 @@ export function registerSodaxApiTools(server: McpServer): void {
     "List all SODAX integration partners including wallets, DEXs, and other protocols",
     {
       chainId: z.number().int().optional().describe("Filter partners by numeric chain ID (e.g. 146 for Sonic)"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ chainId, format }) => {
-      try {
-        const partners = await getPartners(chainId);
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(
-                partners,
-                format,
-                `## SODAX Partners\n\n${partners.length} integration partners\n\n`,
-              ),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ chainId, format }) => {
+      const partners = await getPartners(chainId);
+      return formatResponse(partners, format, `## SODAX Partners\n\n${partners.length} integration partners\n\n`);
+    }),
   );
 
   // Tool 10: Get Token Supply
@@ -560,29 +364,9 @@ export function registerSodaxApiTools(server: McpServer): void {
     "partnersAndToken",
     "sodax_get_token_supply",
     "Get SODA token supply information including total, circulating, and burned amounts",
-    {
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
-    },
+    { format: FORMAT },
     READ_ONLY,
-    async ({ format }) => {
-      try {
-        const supply = await getTokenSupply();
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(supply, format, "## SODA Token Supply\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ format }) => formatResponse(await getTokenSupply(), format, "## SODA Token Supply\n\n")),
   );
 
   // Tool 11: Get All Config
@@ -591,29 +375,9 @@ export function registerSodaxApiTools(server: McpServer): void {
     "config",
     "sodax_get_all_config",
     "Get full SODAX configuration including all supported chains, swap tokens, and protocol settings in one call",
-    {
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
-    },
+    { format: FORMAT },
     READ_ONLY,
-    async ({ format }) => {
-      try {
-        const config = await getAllConfig();
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(config, format, "## SODAX Full Configuration\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ format }) => formatResponse(await getAllConfig(), format, "## SODAX Full Configuration\n\n")),
   );
 
   // Tool 12: Get Relay Chain ID Map
@@ -622,29 +386,9 @@ export function registerSodaxApiTools(server: McpServer): void {
     "config",
     "sodax_get_relay_chain_id_map",
     "Get mapping between chain IDs and intent relay chain IDs used by the SODAX relay network",
-    {
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
-    },
+    { format: FORMAT },
     READ_ONLY,
-    async ({ format }) => {
-      try {
-        const map = await getRelayChainIdMap();
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(map, format, "## Relay Chain ID Map\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ format }) => formatResponse(await getRelayChainIdMap(), format, "## Relay Chain ID Map\n\n")),
   );
 
   // Tool 13: Get All Spoke Chain Configs
@@ -653,29 +397,9 @@ export function registerSodaxApiTools(server: McpServer): void {
     "config",
     "sodax_get_all_chains_configs",
     "Get detailed configuration for all spoke chains including contract addresses, RPCs, and token configs",
-    {
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
-    },
+    { format: FORMAT },
     READ_ONLY,
-    async ({ format }) => {
-      try {
-        const configs = await getAllChainsConfigs();
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(configs, format, "## Spoke Chain Configs\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ format }) => formatResponse(await getAllChainsConfigs(), format, "## Spoke Chain Configs\n\n")),
   );
 
   // Tool 14: Get Hub Assets
@@ -691,30 +415,15 @@ export function registerSodaxApiTools(server: McpServer): void {
         .describe(
           "Filter by source spoke chain key, name or EVM chain id (e.g. 'sonic', 'ethereum', 'Base', '8453'). Call sodax_get_supported_chains for the full, live list.",
         ),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ chainId, format }) => {
-      try {
-        const key = chainId && (await toChainKey(chainId));
-        const assets = await getHubAssets(key);
-        const header = key ? `## Hub Assets from ${key}\n\n` : "## All Hub Assets\n\n";
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(assets, format, header),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ chainId, format }) => {
+      const key = chainId && (await toChainKey(chainId));
+      const assets = await getHubAssets(key);
+      const header = key ? `## Hub Assets from ${key}\n\n` : "## All Hub Assets\n\n";
+      return formatResponse(assets, format, header);
+    }),
   );
 
   // Tool 15: Get Money Market Tokens
@@ -728,30 +437,15 @@ export function registerSodaxApiTools(server: McpServer): void {
         .string()
         .optional()
         .describe("Filter by chain key, name or EVM chain id (e.g. 'sonic', 'Base', '8453')"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ chainId, format }) => {
-      try {
-        const key = chainId && (await toChainKey(chainId));
-        const tokens = await getMoneyMarketTokens(key);
-        const header = key ? `## Money Market Tokens on ${key}\n\n` : "## Money Market Tokens\n\n";
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(tokens, format, header),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ chainId, format }) => {
+      const key = chainId && (await toChainKey(chainId));
+      const tokens = await getMoneyMarketTokens(key);
+      const header = key ? `## Money Market Tokens on ${key}\n\n` : "## Money Market Tokens\n\n";
+      return formatResponse(tokens, format, header);
+    }),
   );
 
   // Tool 16: Get Money Market Reserve Assets
@@ -760,29 +454,11 @@ export function registerSodaxApiTools(server: McpServer): void {
     "config",
     "sodax_get_money_market_reserve_assets",
     "Get money market reserve assets used as collateral backing",
-    {
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
-    },
+    { format: FORMAT },
     READ_ONLY,
-    async ({ format }) => {
-      try {
-        const assets = await getMoneyMarketReserveAssets();
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(assets, format, "## Money Market Reserve Assets\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ format }) =>
+      formatResponse(await getMoneyMarketReserveAssets(), format, "## Money Market Reserve Assets\n\n"),
+    ),
   );
 
   // Tool 17: Get AMM NFT Positions
@@ -795,31 +471,16 @@ export function registerSodaxApiTools(server: McpServer): void {
       owner: z.string().optional().describe("Filter by owner wallet address"),
       offset: z.number().min(0).optional().describe("Number of positions to skip for pagination"),
       limit: z.number().min(1).max(100).optional().describe("Maximum number of positions to return"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ owner, offset, limit, format }) => {
-      try {
-        const positions = await getAmmNftPositions({ owner, offset, limit });
-        const header = owner
-          ? `## AMM Positions for ${owner.slice(0, 10)}...${owner.slice(-8)}\n\n`
-          : "## AMM Positions\n\n";
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(positions, format, header),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ owner, offset, limit, format }) => {
+      const positions = await getAmmNftPositions({ owner, offset, limit });
+      const header = owner
+        ? `## AMM Positions for ${owner.slice(0, 10)}...${owner.slice(-8)}\n\n`
+        : "## AMM Positions\n\n";
+      return formatResponse(positions, format, header);
+    }),
   );
 
   // Tool 18: Get AMM Pool Candles
@@ -838,28 +499,13 @@ export function registerSodaxApiTools(server: McpServer): void {
       interval: z.enum(["1m", "5m", "15m", "1h", "4h", "1d"]).describe("REQUIRED: Candle interval"),
       from: z.number().describe("REQUIRED: Start timestamp (unix seconds)"),
       to: z.number().describe("REQUIRED: End timestamp (unix seconds)"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ chainId, poolId, interval, from, to, format }) => {
-      try {
-        const candles = await getAmmPoolCandles(chainId, poolId, { interval, from, to });
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(candles, format, `## OHLCV Candles — ${poolId.slice(0, 10)}... on ${chainId}\n\n`),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ chainId, poolId, interval, from, to, format }) => {
+      const candles = await getAmmPoolCandles(chainId, poolId, { interval, from, to });
+      return formatResponse(candles, format, `## OHLCV Candles — ${poolId.slice(0, 10)}... on ${chainId}\n\n`);
+    }),
   );
 
   // Tool 19: Get Intent by Hash
@@ -870,33 +516,12 @@ export function registerSodaxApiTools(server: McpServer): void {
     "Look up a specific intent by its intent hash (different from transaction hash)",
     {
       intentHash: z.string().describe("The intent hash to look up (66 character hex string starting with 0x)"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ intentHash, format }) => {
-      try {
-        const intent = await getIntent(intentHash);
-        if (!intent) {
-          return {
-            content: [{ type: "text", text: formatNotFound(format, `Intent not found: ${intentHash}`) }],
-          };
-        }
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(intent, format, "## Intent Details\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ intentHash, format }) =>
+      formatLookup(await getIntent(intentHash), format, "## Intent Details\n\n", `Intent not found: ${intentHash}`),
+    ),
   );
 
   // Tool 20: Get Solver Intent Details
@@ -912,33 +537,17 @@ export function registerSodaxApiTools(server: McpServer): void {
         .optional()
         .default(false)
         .describe("Include all intent documents (history) instead of just the latest"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ intentHash, includeAll, format }) => {
-      try {
-        const intent = await getSolverIntent(intentHash, includeAll);
-        if (!intent) {
-          return {
-            content: [{ type: "text", text: formatNotFound(format, `Solver intent not found: ${intentHash}`) }],
-          };
-        }
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(intent, format, "## Solver Intent Details\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ intentHash, includeAll, format }) =>
+      formatLookup(
+        await getSolverIntent(intentHash, includeAll),
+        format,
+        "## Solver Intent Details\n\n",
+        `Solver intent not found: ${intentHash}`,
+      ),
+    ),
   );
 
   // Tool 21: Get Single Money Market Asset
@@ -949,35 +558,17 @@ export function registerSodaxApiTools(server: McpServer): void {
     "Get detailed information for a specific money market asset by its reserve address",
     {
       reserveAddress: z.string().describe("The reserve contract address of the asset"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ reserveAddress, format }) => {
-      try {
-        const asset = await getMoneyMarketAsset(reserveAddress);
-        if (!asset) {
-          return {
-            content: [
-              { type: "text", text: formatNotFound(format, `Money market asset not found: ${reserveAddress}`) },
-            ],
-          };
-        }
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(asset, format, "## Money Market Asset\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ reserveAddress, format }) =>
+      formatLookup(
+        await getMoneyMarketAsset(reserveAddress),
+        format,
+        "## Money Market Asset\n\n",
+        `Money market asset not found: ${reserveAddress}`,
+      ),
+    ),
   );
 
   // Tool 22: Get Money Market Asset Borrowers
@@ -996,28 +587,13 @@ export function registerSodaxApiTools(server: McpServer): void {
         .optional()
         .default(20)
         .describe("Maximum number of borrowers to return (1-100)"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ reserveAddress, offset, limit, format }) => {
-      try {
-        const borrowers = await getMoneyMarketAssetBorrowers(reserveAddress, { offset, limit });
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(borrowers, format, `## Borrowers for ${reserveAddress.slice(0, 10)}...\n\n`),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ reserveAddress, offset, limit, format }) => {
+      const borrowers = await getMoneyMarketAssetBorrowers(reserveAddress, { offset, limit });
+      return formatResponse(borrowers, format, `## Borrowers for ${reserveAddress.slice(0, 10)}...\n\n`);
+    }),
   );
 
   // Tool 23: Get Money Market Asset Suppliers
@@ -1036,28 +612,13 @@ export function registerSodaxApiTools(server: McpServer): void {
         .optional()
         .default(20)
         .describe("Maximum number of suppliers to return (1-100)"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ reserveAddress, offset, limit, format }) => {
-      try {
-        const suppliers = await getMoneyMarketAssetSuppliers(reserveAddress, { offset, limit });
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(suppliers, format, `## Suppliers for ${reserveAddress.slice(0, 10)}...\n\n`),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ reserveAddress, offset, limit, format }) => {
+      const suppliers = await getMoneyMarketAssetSuppliers(reserveAddress, { offset, limit });
+      return formatResponse(suppliers, format, `## Suppliers for ${reserveAddress.slice(0, 10)}...\n\n`);
+    }),
   );
 
   // Tool 24: Get All Money Market Borrowers
@@ -1075,28 +636,12 @@ export function registerSodaxApiTools(server: McpServer): void {
         .optional()
         .default(20)
         .describe("Maximum number of borrowers to return (1-100)"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ offset, limit, format }) => {
-      try {
-        const borrowers = await getMoneyMarketBorrowers({ offset, limit });
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(borrowers, format, "## All Money Market Borrowers\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ offset, limit, format }) =>
+      formatResponse(await getMoneyMarketBorrowers({ offset, limit }), format, "## All Money Market Borrowers\n\n"),
+    ),
   );
 
   // Tool 25: Get Partner Summary
@@ -1108,33 +653,17 @@ export function registerSodaxApiTools(server: McpServer): void {
     {
       receiver: z.string().describe("The partner receiver address"),
       chainId: z.string().optional().describe("Filter by chain ID"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ receiver, chainId, format }) => {
-      try {
-        const summary = await getPartnerSummary(receiver, chainId);
-        if (!summary) {
-          return {
-            content: [{ type: "text", text: formatNotFound(format, `Partner not found: ${receiver}`) }],
-          };
-        }
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(summary, format, "## Partner Summary\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ receiver, chainId, format }) =>
+      formatLookup(
+        await getPartnerSummary(receiver, chainId),
+        format,
+        "## Partner Summary\n\n",
+        `Partner not found: ${receiver}`,
+      ),
+    ),
   );
 
   // Tool 26: Get Total Supply
@@ -1143,29 +672,9 @@ export function registerSodaxApiTools(server: McpServer): void {
     "partnersAndToken",
     "sodax_get_total_supply",
     "Get SODA token total supply as a plain number",
-    {
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
-    },
+    { format: FORMAT },
     READ_ONLY,
-    async ({ format }) => {
-      try {
-        const supply = await getTotalSupply();
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(supply, format, "## SODA Total Supply\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ format }) => formatResponse(await getTotalSupply(), format, "## SODA Total Supply\n\n")),
   );
 
   // Tool 27: Get Circulating Supply
@@ -1174,29 +683,11 @@ export function registerSodaxApiTools(server: McpServer): void {
     "partnersAndToken",
     "sodax_get_circulating_supply",
     "Get SODA token circulating supply as a plain number",
-    {
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
-    },
+    { format: FORMAT },
     READ_ONLY,
-    async ({ format }) => {
-      try {
-        const supply = await getCirculatingSupply();
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(supply, format, "## SODA Circulating Supply\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ format }) =>
+      formatResponse(await getCirculatingSupply(), format, "## SODA Circulating Supply\n\n"),
+    ),
   );
 
   // Bonus Tool: Refresh Cache

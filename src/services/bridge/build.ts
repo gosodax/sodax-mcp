@@ -11,16 +11,18 @@
 
 import { createHash } from "node:crypto";
 import { HUB_CHAIN_KEY } from "@sodax/types";
-import { isRecord, sameHex as same } from "../../constants.js";
+import { sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
+import { ActionError } from "../shared/errors.js";
+import { type EvmTx, asEvmTx } from "../shared/evmTx.js";
+import { ask, userActs } from "../shared/recovery.js";
+import { toChain } from "../shared/resolver.js";
+import { approveSpender, approveTxs, approvesExactly, withApproves } from "../shared/sources/evm.js";
+import { apiTarget } from "../shared/sources/nonEvm.js";
+import { TRUSTLINE_QUESTION } from "../shared/sources/stellar.js";
+import type { Batch, EvmStep, NonEvmStep, Source } from "../shared/sources/types.js";
+import type { CatalogToken } from "../shared/tokens.js";
 import { SdkRefusal, isHubChain, sdkBridge } from "../sodax.js";
-import { ActionError } from "../swap/errors.js";
-import { toChain } from "../swap/resolver.js";
-import { approveBatch, approveTxs, approvesExactly, chainIdOf, toStepTx } from "../swap/sources/evm.js";
-import type { EvmStep, NonEvmStep, SwapBatch, SwapSource } from "../swap/sources/types.js";
-import { type EvmTx, asEvmTx } from "../swap/swapsApi.js";
-import type { SwapsApiToken } from "../swap/tokens.js";
-import { formatUnits } from "../swap/units.js";
 import {
   type BridgeRequest,
   type BuiltBridge,
@@ -35,9 +37,9 @@ import {
  */
 export async function buildEvmBridge(
   request: BridgeRequest,
-  source: SwapSource,
-  token: SwapsApiToken,
-): Promise<{ steps: EvmStep[]; batch?: SwapBatch; relayData: BuiltBridge["relayData"]; deposit: EvmTx }> {
+  source: Source,
+  token: CatalogToken,
+): Promise<{ steps: EvmStep[]; batch?: Batch; relayData: BuiltBridge["relayData"]; deposit: EvmTx }> {
   const [built, approved, rebuilt] = await Promise.all([
     buildBridge(request),
     token.isNative || checkBridgeAllowance(request),
@@ -58,35 +60,23 @@ export async function buildEvmBridge(
   ]);
   if (mismatch) throw bridgeMismatch(request, mismatch, built.tx);
 
-  // The spender: from a spoke the asset manager the deposit calls, from Sonic the user's hub wallet, which pulls the
-  // token (the SDK's `resolveEvmApprovalSpender`).
-  const spender = isHubChain(request.srcChainKey) ? rebuilt.relayData.address : deposit.to;
+  const spender = approveSpender(source, deposit.to, rebuilt.relayData.address);
   const approvals = approved ? [] : approveTxs(await buildBridgeApproval(request), request.amount);
   const approval = { from: request.srcAddress, token: request.srcToken, spender };
   if (!approvals.every(step => approvesExactly(step, approval))) {
     throw bridgeMismatch(request, "approval", approvals.at(-1)?.tx);
   }
-  const chainId = chainIdOf(source);
-  // Each approve's calldata was just matched byte for byte to `approve(spender, amount)`: what the wallet signs.
-  const steps: EvmStep[] = [
-    ...approvals.map(
-      ({ kind, tx, amount }): EvmStep => ({
-        kind,
-        chainId,
-        tx: toStepTx(tx, chainId),
-        approves: { token: tx.to, symbol: token.symbol, spender, amount: formatUnits(amount, token.decimals) },
-      }),
-    ),
-    { kind: "bridge", chainId, tx: toStepTx(deposit, chainId) },
-  ];
-  // A batch sends the deposit from the wallet's own code, in a tx a relayer or bundler may send. From a spoke its message
-  // still proves it (track refuses a tx with other relay messages); from Sonic track checks the deposit as the tx itself,
-  // which a batch's tx isn't, so there it's sent alone.
-  const batch =
-    approvals.length > 0 && !isHubChain(request.srcChainKey)
-      ? approveBatch(chainId, request.srcAddress, "bridge")
-      : undefined;
-  return { steps, ...(batch && { batch }), relayData: built.relayData, deposit };
+  // Each approve's calldata was just matched byte for byte to `approve(spender, amount)`: what the wallet signs. A batch
+  // sends the deposit from the wallet's own code, in a tx a relayer or bundler may send. From Sonic the deposit is sent
+  // alone: whether the bridge service takes a batch's tx there isn't verified.
+  const steps = withApproves(source, approvals, {
+    kind: "bridge",
+    tx: deposit,
+    from: request.srcAddress,
+    token: { symbol: token.symbol, decimals: token.decimals, spender },
+    batchable: !isHubChain(request.srcChainKey),
+  });
+  return { ...steps, relayData: built.relayData, deposit };
 }
 
 /**
@@ -95,7 +85,7 @@ export async function buildEvmBridge(
  */
 export async function buildNonEvmBridge(
   request: BridgeRequest,
-  source: SwapSource,
+  source: Source,
   symbol: string,
 ): Promise<{ steps: NonEvmStep[]; relayData: BuiltBridge["relayData"] }> {
   const { adapter, chain } = source;
@@ -109,7 +99,7 @@ export async function buildNonEvmBridge(
       refusedOr(
         () =>
           new ActionError("CHAIN_UNAVAILABLE", `Couldn't prepare the bridge on ${chain.name} right now.`, {
-            nextStep: `Retry in a minute. If it still fails, stop: tell the user the bridge can't be prepared on ${chain.name} right now, and that their wallet must hold the amount plus fees and have sent a transaction before.`,
+            explain: "The wallet must hold the amount plus fees and have sent a transaction before.",
             details: { retryAfterSec: 60 },
           }),
       ),
@@ -118,23 +108,23 @@ export async function buildNonEvmBridge(
   const relayMismatch = findMismatch(relayChecks(built, rebuilt));
   if (relayMismatch) throw bridgeMismatch(request, relayMismatch, built.tx);
   if (!approved) throw notApproved(source, symbol);
-  const expected = isRecord(built.tx) ? built.tx.to : undefined;
-  return { steps: [adapter.depositStep(source, rebuilt.tx, expected)], relayData: built.relayData };
+  return { steps: [adapter.depositStep(source, rebuilt.tx, apiTarget(built.tx))], relayData: built.relayData };
 }
 
 /** An allowance short of the amount: only Stellar has one from a non-EVM spoke, its trustline's room. */
-function notApproved({ adapter, chain }: SwapSource, symbol: string): ActionError {
+function notApproved({ adapter, chain }: Source, symbol: string): ActionError {
   if (adapter.family === "STELLAR") {
     return new ActionError("BRIDGE_REJECTED", `The wallet's ${symbol} trustline has too little room for this amount.`, {
-      nextStep: `Tell the user their Stellar wallet must raise its ${symbol} trustline limit by the amount sent, then call sodax_bridge_prepare again.`,
+      explain: `Their Stellar wallet must raise its ${symbol} trustline limit by the amount sent.`,
       details: { reason: "trustline_room" },
+      recovery: userActs(TRUSTLINE_QUESTION),
     });
   }
   return new ActionError(
     "BRIDGE_REJECTED",
     `The bridge service says ${symbol} on ${chain.name} needs an approval this server can't build.`,
     {
-      nextStep: `Tell the user a bridge of ${symbol} from ${chain.name} isn't available here for now.`,
+      explain: `A bridge of ${symbol} from ${chain.name} isn't available here for now.`,
       details: { reason: "approval_unbuildable" },
     },
   );
@@ -158,12 +148,12 @@ const refusedOr =
     if (!(error instanceof SdkRefusal)) throw failure();
     if (error.field === "amount") {
       throw new ActionError("AMOUNT_TOO_LOW", "The amount is too small to bridge on this route.", {
-        nextStep: "Ask the user whether to bridge a larger amount.",
         details: { field: "amount" },
+        recovery: ask("amount"),
       });
     }
     throw new ActionError("BRIDGE_REJECTED", "This bridge can't be built as asked.", {
-      nextStep: "Tell the user this bridge isn't available as asked; ask whether to try another token or chain.",
+      explain: "Another token or chain may bridge.",
       details: { reason: "sdk_refused" },
     });
   };
