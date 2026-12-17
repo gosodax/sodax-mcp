@@ -10,7 +10,7 @@
  * in the page remains as a graceful fallback.
  */
 
-import { getStaticToolCounts, getToolCountsByModule } from "./toolRegistry.js";
+import { getStaticToolCounts, getToolCountsByModule, moduleOf } from "./toolRegistry.js";
 
 export interface LandingPageData {
   /** Live integrated-networks count, or null when the backend fetch failed. */
@@ -32,6 +32,7 @@ export function formatNetworkCount(networks: number | null): string {
 export function renderLandingPage(template: string, data: LandingPageData): string {
   const moduleCounts = getToolCountsByModule();
   const totalTools = getStaticToolCounts().total + data.sdkDocsToolCount;
+  const moneyMarketActions = moduleCounts[moduleOf("moneyMarket")];
 
   const values: Record<string, string> = {
     NETWORK_COUNT: formatNetworkCount(data.networks),
@@ -46,11 +47,14 @@ export function renderLandingPage(template: string, data: LandingPageData): stri
     // No swap tools registered (the kill switch is off): no card.
     SWAP_CARD_HIDDEN: moduleCounts.swap > 0 ? "" : "hidden",
     BRIDGE_TOOLS: String(moduleCounts.bridge),
-    // Likewise for the bridge tools, off by default.
+    // Likewise for the bridge tools.
     BRIDGE_CARD_HIDDEN: moduleCounts.bridge > 0 ? "" : "hidden",
     LEVERAGE_TOOLS: String(moduleCounts.leverage),
-    // And the leverage tools, off by default too.
+    // And the leverage tools.
     LEVERAGE_CARD_HIDDEN: moduleCounts.leverage > 0 ? "" : "hidden",
+    MONEY_MARKET_ACTION_TOOLS: String(moneyMarketActions),
+    // And the money market's own tools, apart from the builder's reads of it.
+    MONEY_MARKET_CARD_HIDDEN: moneyMarketActions > 0 ? "" : "hidden",
     SDK_DOCS_TOOLS: String(data.sdkDocsToolCount),
   };
 

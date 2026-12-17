@@ -14,6 +14,7 @@ import {
   createIntentPayload,
   encodeRecipient,
   evmChainIdFor,
+  getSolanaTx,
   initSodax,
   intentChainId,
   intentHash,
@@ -22,6 +23,7 @@ import {
   rebuildSwapTx,
   recipientReady,
   sdkLogger,
+  spokeClients,
   stellarRecipientCheckable,
   swapContractFor,
   userHubWallet,
@@ -53,6 +55,68 @@ describe("before initSodax", () => {
     const fresh = await import("./sodax.js");
     expect(() => fresh.approveCalldata(USER, USER, 1n)).toThrow("initSodax");
     expect(fresh.encodeRecipient("0xa4b1.arbitrum", USER)).toBeUndefined();
+  });
+});
+
+describe("getSolanaTx", () => {
+  const key = (id: string) => ({ toBase58: () => id });
+  const answers = (answer: unknown) =>
+    vi.spyOn(spokeClients().solana.connection, "getTransaction").mockResolvedValue(answer as never);
+  // A v0 transaction: its static keys, then the lookup tables' writable and read-only ones, index the programs.
+  const sent = (err: unknown = null) => ({
+    transaction: {
+      message: {
+        staticAccountKeys: [key("Payer"), key("Outer")],
+        compiledInstructions: [{ programIdIndex: 1, accountKeyIndexes: [0], data: Uint8Array.from([1, 2]) }],
+      },
+    },
+    meta: {
+      err,
+      loadedAddresses: { writable: [key("Loaded")], readonly: [key("Inner")] },
+      // An inner instruction's data comes as base58.
+      innerInstructions: [{ index: 0, instructions: [{ programIdIndex: 3, accounts: [0], data: "5Q" }] }],
+    },
+  });
+
+  it("gives every instruction run, inner ones and lookup tables' programs included, at confirmed", async () => {
+    const read = answers(sent());
+    expect(await getSolanaTx("sig")).toEqual({
+      failed: false,
+      calls: [
+        { program: "Outer", data: "0x0102" },
+        { program: "Inner", data: "0xff" },
+      ],
+    });
+    expect(read).toHaveBeenCalledWith("sig", { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+  });
+
+  it("tells a failed transaction, and gives null for one its node doesn't have", async () => {
+    answers(sent({ InstructionError: [0, "Custom"] }));
+    expect(await getSolanaTx("sig")).toMatchObject({ failed: true });
+    answers(null);
+    expect(await getSolanaTx("sig")).toBeNull();
+  });
+
+  it("tells a transaction of a version past 0 by the node's own refusal of it, any other refusal failing", async () => {
+    // As web3.js throws it for a live version 1 transaction.
+    const refusal = (code: number) =>
+      Object.assign(new Error("failed to get transaction: Transaction version (1) is not supported"), {
+        name: "SolanaJSONRPCError",
+        code,
+      });
+    vi.spyOn(spokeClients().solana.connection, "getTransaction").mockRejectedValue(refusal(-32015));
+    expect(await getSolanaTx("sig")).toBe("newer");
+    vi.spyOn(spokeClients().solana.connection, "getTransaction").mockRejectedValue(refusal(-32005));
+    await expect(getSolanaTx("sig")).rejects.toThrow(new Error("SDK call failed"));
+  });
+
+  it("fails as a bare error without the meta that tells its outcome, or with a program outside its keys", async () => {
+    answers({ ...sent(), meta: null });
+    await expect(getSolanaTx("sig")).rejects.toThrow(new Error("SDK call failed"));
+    const outside = sent();
+    outside.meta.innerInstructions[0].instructions[0].programIdIndex = 9;
+    answers(outside);
+    await expect(getSolanaTx("sig")).rejects.toThrow(new Error("SDK call failed"));
   });
 });
 

@@ -5,8 +5,8 @@ import { wordlist as italian } from "@scure/bip39/wordlists/italian";
 import { wordlist as portuguese } from "@scure/bip39/wordlists/portuguese";
 import { wordlist as spanish } from "@scure/bip39/wordlists/spanish";
 import { describe, expect, it } from "vitest";
-import type { ActionError } from "./errors.js";
-import { findSecret, screenSecrets, secretRefusalText } from "./secrets.js";
+import { type ActionError, type Product, TRACK_TOOL } from "./errors.js";
+import { findSecret, rejectHex64Account, screenSecrets, secretRefusalText } from "./secrets.js";
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const toBase58 = (bytes: Uint8Array) => {
@@ -157,6 +157,12 @@ describe("screenSecrets", () => {
     expect(() => screenSecrets({ address: hex64 }, "swap")).not.toThrow();
   });
 
+  it.each(Object.entries(TRACK_TOOL))("points a 64-hex value of %s at its own track tool, %s", (product, tool) => {
+    expect(() => screenSecrets({ amount: "ab".repeat(32) }, product as Product)).toThrow(
+      expect.objectContaining({ explain: expect.stringContaining(`it goes to ${tool}`) }),
+    );
+  });
+
   it("skips tx-hash fields: a value that passed their check is a tx hash", () => {
     expect(() => screenSecrets({ txHash: base58(88), cancelTxHash: base58(87) }, "swap")).not.toThrow();
     expect(() => screenSecrets({ chain: base58(88) }, "swap")).toThrow(
@@ -192,5 +198,23 @@ describe("secretRefusalText", () => {
       "it goes to sodax_bridge_submit_and_track",
     );
     expect(secretRefusalText("1,000", { notHex64: "an amount" })).toBeUndefined();
+  });
+});
+
+describe("rejectHex64Account", () => {
+  it.each([
+    ["swap", "swap"],
+    ["bridge", "bridge"],
+    ["moneyMarket", "money market"],
+  ] as const)("names a %s token in words", (product, words) => {
+    let refusal: ActionError | undefined;
+    try {
+      rejectHex64Account("ab".repeat(32), "token", "Sui", product);
+    } catch (error) {
+      refusal = error as ActionError;
+    }
+    expect(refusal?.message).toContain(`no ${words} token SODAX lists on Sui has that address`);
+    expect(refusal?.explain).toContain(`SODAX doesn't list it as a ${words} token on Sui`);
+    expect(`${refusal?.message} ${refusal?.explain}`).not.toMatch(/moneyMarket/);
   });
 });

@@ -43,6 +43,24 @@ export class TtlCache {
     this.entries.delete(key);
   }
 
+  /**
+   * What `read` gives for `key`, read once while it is fresh and shared by the callers that arrive while it runs. A
+   * failed read, or a value `keep` refuses, isn't kept.
+   */
+  shared<T>(key: string, read: () => Promise<T>, keep: (value: T) => boolean = () => true): Promise<T> {
+    const held = this.get<Promise<T>>(key);
+    if (held) return held;
+    const reading = Promise.resolve().then(read);
+    this.set(key, reading);
+    const forget = () => {
+      if (this.get(key) === reading) this.delete(key);
+    };
+    reading.then(value => {
+      if (!keep(value)) forget();
+    }, forget);
+    return reading;
+  }
+
   clear(): void {
     this.entries.clear();
   }

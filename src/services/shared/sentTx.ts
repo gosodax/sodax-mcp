@@ -1,12 +1,15 @@
 /**
  * A light look at a sent EVM transaction: it was mined, it succeeded, it logged what its kind of transaction logs, and
- * it carries what its record's own must (`Mark`). Other chain families aren't read here at all.
+ * it carries what its record's own must (`Mark`). Of the other chain families, only one whose adapter reads a sent
+ * transaction (`readSent`, Solana's) is read.
  */
 
+import { moneyMarketConfig } from "@sodax/types";
 import { sameHex as same } from "../../constants.js";
 import { getEvmReceipt, getEvmTxInput } from "../sodax.js";
 import { chainRead } from "./chain.js";
 import { ActionError, type Product } from "./errors.js";
+import { carries } from "./sources/bytes.js";
 import type { Source } from "./sources/types.js";
 
 /** keccak256("Message(uint256,bytes,uint256,uint256,bytes,bytes)"): what a `connection` logs for everything it sends. */
@@ -44,6 +47,13 @@ export type SentTx =
  */
 export type Mark = string | { calldata: string };
 
+/**
+ * What a record's own transaction carries: from a spoke its message's payload; from Sonic, where the transaction is
+ * the hub's own, its calldata whole.
+ */
+export const markOf = (source: Source, payload: string, hubCalldata: string | undefined): Mark =>
+  source.kind === "hub" ? { calldata: hubCalldata ?? "" } : payload;
+
 /** A mark's bytes, to look for: never none, which every transaction would carry. */
 function bytesOf(hex: string): string {
   const bytes = hex.replace(/^0x/i, "").toLowerCase();
@@ -53,22 +63,23 @@ function bytesOf(hex: string): string {
   return bytes;
 }
 
-/** Whether `hex` holds those bytes, on a byte's boundary. */
-export function carries(hex: string, bytes: string): boolean {
-  const within = hex.replace(/^0x/i, "").toLowerCase();
-  for (let at = within.indexOf(bytes); at !== -1; at = within.indexOf(bytes, at + 1)) {
-    if (at % 2 === 0) return true;
-  }
-  return false;
-}
+/** Whether `checkSent` reads a transaction from this source on its chain: an EVM one, or a family with `readSent`. */
+export const readsSent = ({ adapter }: Source): boolean => adapter.family === "EVM" || adapter.readSent !== undefined;
 
 /**
- * `ok` for any chain family but EVM: only the backend checks those. `mark` is what the record's own transaction carries:
+ * `ok` for a non-EVM family whose adapter reads no sent transaction: only the backend checks those. Solana's is read:
+ * the relay takes the payload beside its transaction, unchecked. `mark` is what the record's own transaction carries:
  * a deposit's relay payload or a cancel's call in its `Message`, an intent's hash in the intents contract's log, a hub
  * bridge's build in its calldata. Nothing is decoded: those bytes sit there as they are.
  */
 export async function checkSent(source: Source, txHash: string, kind: Product | "cancel", mark: Mark): Promise<SentTx> {
-  if (source.adapter.family !== "EVM") return "ok";
+  if (source.adapter.family !== "EVM") {
+    const { readSent } = source.adapter;
+    // A spoke's mark is its payload; only the hub's is calldata, and the hub is EVM.
+    if (!readSent || typeof mark !== "string") return "ok";
+    const payload = bytesOf(mark);
+    return chainRead(source.chain, () => readSent(txHash, payload));
+  }
   const inLog = typeof mark === "string" ? bytesOf(mark) : undefined;
   const inCalldata = typeof mark === "object" ? bytesOf(mark.calldata) : undefined;
   const { key } = source.chain;
@@ -79,25 +90,31 @@ export async function checkSent(source: Source, txHash: string, kind: Product | 
   const receipt = await chainRead(source.chain, () => getEvmReceipt(key, txHash));
   if (!receipt) return (input ?? (await calldata())) === null ? "unseen" : "not_mined";
   if (receipt.reverted) return "reverted";
-  /** Whether a log of that topic (from that emitter) is there, and whether one of them carries the mark. */
-  const logged = (topic: string, emitter?: string): SentTx => {
+  /** Whether a log of that topic (any, unnamed) from that emitter is there, and whether one of them carries the mark. */
+  const logged = (topic: string | undefined, emitter?: string): SentTx => {
     const logs = receipt.logs.filter(
-      log => same(log.topics[0] ?? "", topic) && (emitter === undefined || same(log.address, emitter)),
+      log =>
+        (topic === undefined || same(log.topics[0] ?? "", topic)) &&
+        (emitter === undefined || same(log.address, emitter)),
     );
     if (logs.length === 0) return "no_log";
     const own = !inLog || logs.some(log => carries(log.data, inLog));
-    // A cancel is relayed as a transaction, every message in it; a deposit is followed by its first packet only.
-    return !own ? "other" : logs.length > 1 && kind !== "cancel" ? "multiple" : "ok";
+    // A cancel is relayed as a transaction, every message in it; a deposit is followed by its first packet only. Only
+    // a named event counts transfers: the lending pool logs several events for one action.
+    return !own ? "other" : logs.length > 1 && topic !== undefined && kind !== "cancel" ? "multiple" : "ok";
   };
   // A spoke sends everything to the hub through its connection: a deposit and a cancel alike. On the hub a swap or a
   // vault swap creates its intent and a cancel cancels it there; a bridge sends the tokens on through the hub's
-  // connection, which the SDK's config doesn't name, so any `Message` counts, and the build it sends is in its calldata.
+  // connection, which the SDK's config doesn't name, so any `Message` counts, and the build it sends is in its calldata;
+  // a money market action is the lending pool's, which logs every one, and the build is in its calldata too.
   const sent =
     source.kind === "spoke"
       ? logged(MESSAGE_TOPIC, source.connection)
       : kind === "bridge"
         ? logged(MESSAGE_TOPIC)
-        : logged(kind === "cancel" ? INTENT_CANCELLED_TOPIC : INTENT_CREATED_TOPIC, source.swapContract);
+        : kind === "moneyMarket"
+          ? logged(undefined, moneyMarketConfig.lendingPool)
+          : logged(kind === "cancel" ? INTENT_CANCELLED_TOPIC : INTENT_CREATED_TOPIC, source.swapContract);
   if ((sent !== "ok" && sent !== "multiple") || input === undefined || inCalldata === undefined) return sent;
   return carries(input, inCalldata) ? sent : "other";
 }

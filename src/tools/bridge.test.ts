@@ -114,7 +114,7 @@ describe("the bridge profile", () => {
   });
 
   it("registers the shared tools once next to the swap tools", async () => {
-    const client = await mcpClient({ builder: false, swap: true, bridge: true, leverage: false });
+    const client = await mcpClient({ builder: false, swap: true, bridge: true, leverage: false, moneyMarket: false });
     const names = (await client.listTools()).tools.map(tool => tool.name);
     await client.close();
     expect(names.filter(name => name === "sodax_resolve_token")).toHaveLength(1);
@@ -221,6 +221,20 @@ describe("sodax_bridge_prepare", () => {
       depositCalldata: fromSonic.out.steps[1].tx.data,
     });
     expect(await bridgeRecords.get(approved.out.bridgeId)).not.toHaveProperty("depositCalldata");
+  });
+
+  it("refuses an Ethereum-style NEAR sender in a bridge's own words", async () => {
+    const { out } = await call("sodax_bridge_prepare", {
+      ...ARB_TO_BASE,
+      fromChain: "near",
+      fromAddress: `0x${"a".repeat(40)}`,
+      toAddress: USER,
+    });
+    expect(out.error).toMatchObject({
+      code: "INVALID_ADDRESS",
+      message: "Bridges from an Ethereum-style (0x) NEAR account aren't supported here.",
+      field: "fromAddress",
+    });
   });
 
   it("asks for the sender's wallet before building anything", async () => {
@@ -421,7 +435,7 @@ describe("sodax_bridge_preview", () => {
 describe("the token tools, for a bridge", () => {
   it("name the bridge only on a connection with the bridge tools", async () => {
     for (const bridge of [false, true]) {
-      const client = await mcpClient({ builder: false, swap: true, bridge, leverage: false });
+      const client = await mcpClient({ builder: false, swap: true, bridge, leverage: false, moneyMarket: false });
       const { tools } = await client.listTools();
       await client.close();
       const tokenTools = tools.filter(({ name }) => name === "sodax_resolve_token" || name === "sodax_get_balance");
@@ -459,7 +473,7 @@ describe("the token tools, for a bridge", () => {
   });
 
   it("fail in a bridge's words, next to the swap tools too", async () => {
-    const client = await mcpClient({ builder: false, swap: true, bridge: true, leverage: false });
+    const client = await mcpClient({ builder: false, swap: true, bridge: true, leverage: false, moneyMarket: false });
     const lookup = (purpose: string) =>
       client.callTool({ name: "sodax_resolve_token", arguments: { chain: "nowhere", query: "USDC", for: purpose } });
     const forBridge = (await lookup("bridge")).structuredContent as ToolResult;

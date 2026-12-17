@@ -4,7 +4,6 @@
  */
 
 import { sameHex } from "../../constants.js";
-import { intentRecord } from "../shared/intent/records.js";
 import { type TrackInput, type TrackResult, trackIntentWaiting } from "../shared/intent/track.js";
 import { LEVERAGE } from "./flow.js";
 import { type PositionRow, positions } from "./position.js";
@@ -16,7 +15,7 @@ export async function trackLeverage(input: TrackInput): Promise<LeverageTrackRes
   const result = await trackIntentWaiting(LEVERAGE, input);
   if (result.status !== "delivered" || result.operation !== "deposit") return result;
   // The record again, for the address the shares are held for: the result carries no address.
-  const record = await intentRecord(LEVERAGE.records, result.quoteId).catch(() => undefined);
+  const record = await LEVERAGE.records.own(result.quoteId).catch(() => undefined);
   const vault =
     record?.vault === undefined ? undefined : VAULTS.find(({ address }) => sameHex(address, record.vault ?? ""));
   if (!record || !vault) return result;

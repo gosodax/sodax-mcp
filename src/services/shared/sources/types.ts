@@ -4,8 +4,10 @@
  */
 
 import type { ChainInfo } from "../../sodaxApi.js";
+import type { Product } from "../errors.js";
 import type { EvmTx } from "../evmTx.js";
 import type { Approval, BuiltIntent, Intent, IntentRequest } from "../intent/types.js";
+import type { SentTx } from "../sentTx.js";
 
 /**
  * The non-EVM families a swap can start from. Not Bitcoin (its swaps go through a Bound trading wallet), Stacks
@@ -54,12 +56,18 @@ export interface Allowance {
   amount: string;
 }
 
-/** Why the user's wallet messages their own hub wallet: a vault withdraw, or a cancel. */
-export const MESSAGE_KINDS = ["withdraw", "cancel"] as const;
+/** Why the user's wallet messages their own hub wallet: a vault or money market withdraw, a cancel, or a borrow. */
+export const MESSAGE_KINDS = ["withdraw", "cancel", "borrow"] as const;
 export type MessageKind = (typeof MESSAGE_KINDS)[number];
 
-/** What a step does, past any approval: a swap, a vault deposit, a bridge, or a message to the user's hub wallet. */
-export type StepKind = "swap" | "deposit" | "bridge" | MessageKind;
+/**
+ * What a step does, past any approval: a swap, a vault deposit, a bridge, a money market supply or repay, a message
+ * to the user's hub wallet, or a NEAR recipient's storage registration before a payout to it.
+ */
+export type StepKind = "swap" | "deposit" | "bridge" | "supply" | "repay" | "register" | MessageKind;
+
+/** What a deposit built outside a swap carries to the hub (`SourceAdapter.depositStep`). */
+export type DepositKind = "bridge" | "supply" | "repay";
 
 /** A step an EVM wallet sends. */
 export interface EvmStep {
@@ -139,8 +147,16 @@ export interface SourceAdapter {
   commitsHash: boolean;
   /** A read a ready quote makes first where building the swap doesn't read the chain, so a dead RPC fails then. */
   probe?(chainKey: string): Promise<unknown>;
-  /** Refuses a sender whose swaps or bridges nothing here is known to follow. */
-  checkSender?(address: string): void;
+  /**
+   * A sent transaction, read on its chain (`checkSent`): whether it is one that sent `payload` (bare hex) to the hub.
+   * Fails as a bare error. A family without one isn't read here.
+   */
+  readSent?(txHash: string, payload: string): Promise<SentTx>;
+  /**
+   * Refuses a sender whose `product` actions nothing here is known to follow, naming `field`, the argument that holds
+   * the address (`fromAddress` by default).
+   */
+  checkSender?(address: string, product: Product, field?: string): void;
   /** The steps the user's wallet sends for the checked intent, checked as far as the family allows. */
   prepareSwap(source: Source, swap: SwapToBuild): Promise<{ steps: Step[]; batch?: Batch }>;
   /** The cancel step for the hub's intent, checked before anyone signs it. */
@@ -153,7 +169,8 @@ export interface SourceAdapter {
   message<K extends MessageKind>(source: Source, message: HubMessage<K>, expected?: unknown): Promise<MessageStep<K>>;
   /**
    * A non-EVM family's bridge deposit as its wallet signs it, from the raw tx the SDK built: checked as a swap's
-   * (`callsPinned`, against `expected`, the Bridge API's own build's target), then readied (`finish`).
+   * (`callsPinned`, against `expected`, the Bridge API's own build's target), then readied (`finish`). `kind` names a
+   * deposit that isn't a bridge's: a money market supply or repay.
    */
-  depositStep?(source: Source, raw: unknown, expected?: unknown): NonEvmStep;
+  depositStep?(source: Source, raw: unknown, expected?: unknown, kind?: DepositKind): NonEvmStep;
 }

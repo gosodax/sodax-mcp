@@ -15,7 +15,7 @@ import { clearUsdBackoff } from "../services/shared/usd.js";
 import {
   type IntentJson,
   blockNumber,
-  buildNonEvmDeposit,
+  buildDeposit,
   intentHash,
   rebuildSwapTx,
   recipientReady,
@@ -39,7 +39,7 @@ vi.mock("../services/sodax.js", async importOriginal => {
     recipientReady: vi.fn(actual.recipientReady),
     rebuildSwapTx: vi.fn(actual.rebuildSwapTx),
     // A non-EVM swap tx is built here by the SDK, which reads that chain.
-    buildNonEvmDeposit: vi.fn(async () => SUI_RAW_TX),
+    buildDeposit: vi.fn(async () => SUI_RAW_TX),
   };
 });
 
@@ -88,7 +88,7 @@ const SUI_TO_SONIC = {
   toToken: SONIC_USDC,
   toAddress: RECIPIENT,
 };
-// What the SDK's raw Sui build returns, as the mocked `buildNonEvmDeposit` does: its unbuilt tx calls `to`.
+// What the SDK's raw Sui build returns, as the mocked `buildDeposit` does: its unbuilt tx calls `to`.
 const SUI_TRANSFER = "0xa17a::asset_manager::transfer";
 // Given the packaged asset manager's and connection's state objects, as the SDK's build is.
 const stateInput = (config: string) => ({ kind: "Input", type: "object", value: config.split("::")[2] });
@@ -1025,7 +1025,11 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
     const calls = stubSwaps();
     const { isError, out } = await quote({ ...USDC_TO_SONIC, amount: "5", fromAddress: USER });
     expect(isError).toBe(true);
-    expect(out.error).toEqual({ code: "CHAIN_UNAVAILABLE", message: "Couldn't read Arbitrum right now." });
+    expect(out.error).toEqual({
+      code: "CHAIN_UNAVAILABLE",
+      message: "Couldn't read Arbitrum right now.",
+      chainKey: "0xa4b1.arbitrum",
+    });
     expect(out.steps).toBeUndefined();
     expect(calls.map(call => call.path)).not.toContain("/intents");
   });
@@ -1202,7 +1206,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
     clearSwapCatalogCache();
     clearCache();
     await swapRecords.clear();
-    vi.mocked(buildNonEvmDeposit).mockClear();
+    vi.mocked(buildDeposit).mockClear();
     vi.mocked(blockNumber).mockClear();
   });
 
@@ -1240,7 +1244,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
       "The swap service couldn't build this swap from that wallet. The wallet must hold the amount plus fees on the source chain. Call sodax_get_balance with these arguments to see what the wallet holds there: if it falls short, tell the user what's missing; if not, that this can't be built right now and to try again later.",
     );
     expect(JSON.stringify(out)).not.toContain("SuiIntentService");
-    expect(buildNonEvmDeposit).not.toHaveBeenCalled();
+    expect(buildDeposit).not.toHaveBeenCalled();
     expect((await swapRecords.kept()).open).toBe(0);
   });
 
@@ -1266,7 +1270,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
     const relayData = (await calls.find(call => call.path === "/intents")) as { body: Record<string, unknown> };
     expect(relayData.body).toMatchObject({ srcChainKey: "sui", srcAddress: SUI_USER });
     const cached = await swapRecords.get(out.quoteId as string);
-    expect(buildNonEvmDeposit).toHaveBeenCalledWith({
+    expect(buildDeposit).toHaveBeenCalledWith({
       srcChainKey: "sui",
       srcAddress: SUI_USER,
       token: spokeChainConfig.sui.nativeToken,
@@ -1300,7 +1304,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
     const { out } = await quote({ ...SUI_TO_SONIC, amount: "5", fromAddress: SUI_USER });
     expect(out.error.code).toBe("SWAP_MISMATCH");
     expect(error).toHaveBeenCalledWith(expect.objectContaining({ mismatch, "chain.key": "sui" }), expect.any(String));
-    expect(buildNonEvmDeposit).not.toHaveBeenCalled();
+    expect(buildDeposit).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1316,7 +1320,7 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
     const { out } = await quote({ ...SUI_TO_SONIC, amount: "5", fromAddress: SUI_USER });
     expect(out.error).toMatchObject({ code: "SWAP_MISMATCH", chainKey: "sui" });
     expect(calls.map(call => call.path)).not.toContain("/intents");
-    expect(buildNonEvmDeposit).not.toHaveBeenCalled();
+    expect(buildDeposit).not.toHaveBeenCalled();
   });
 
   it("takes a live Sui config that spells the SDK's ids in another case or with leading zeros", async () => {
@@ -1380,12 +1384,12 @@ describe("sodax_swap_price and sodax_swap_prepare from a non-EVM chain", () => {
     stubSwaps({ valid: false });
     const { out } = await quote({ ...SUI_TO_SONIC, fromToken: "USDC", amount: "5", fromAddress: SUI_USER });
     expect(out.error.code).toBe("SWAP_REJECTED");
-    expect(buildNonEvmDeposit).not.toHaveBeenCalled();
+    expect(buildDeposit).not.toHaveBeenCalled();
   });
 
   it("is CHAIN_UNAVAILABLE, with no quote kept, when the build can't read the chain", async () => {
     stubSwaps();
-    vi.mocked(buildNonEvmDeposit).mockRejectedValueOnce(new Error("SDK call failed"));
+    vi.mocked(buildDeposit).mockRejectedValueOnce(new Error("SDK call failed"));
     const { out } = await quote({ ...SUI_TO_SONIC, amount: "5", fromAddress: SUI_USER });
     expect(out.error.code).toBe("CHAIN_UNAVAILABLE");
     expect(out.error.message).toBe("Couldn't prepare the swap on Sui right now.");

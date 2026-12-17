@@ -17,7 +17,8 @@ import { alertOperator } from "../services/shared/alerts.js";
 import { ALERTED_CODES, ActionError, type Product } from "../services/shared/errors.js";
 import { screenSecrets } from "../services/shared/secrets.js";
 import { markFailure } from "../services/toolFailure.js";
-import { registerAppTool } from "../services/toolRegistry.js";
+import { moduleOf, registerAppTool } from "../services/toolRegistry.js";
+import { TOKEN_PURPOSE, isTokenPurpose } from "../services/toolsets.js";
 import { TtlCache } from "../services/ttlCache.js";
 import { type ToolInputs, errorDecision } from "./decisions/errors.js";
 import { type ActionToolName, type Decision, OUTCOMES } from "./nextAction.js";
@@ -31,6 +32,13 @@ export interface ActionModule {
 }
 
 const SWAP_MODULE: ActionModule = { module: "swap" };
+
+/** An action tool's annotations: a read, a prepare (a new build each call) or a follow (safe to call again). */
+export const HINTS = {
+  read: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  prepare: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  follow: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+} as const satisfies Record<string, ToolAnnotations>;
 
 // When each caller's call, by tool and arguments, first failed in a way that is retried: its decision ends the
 // retries past a bound (`errorDecision`). A success clears it; a restart retries for that bound once more. Kept a
@@ -75,9 +83,14 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
   /** Where the tool is counted and alerted from, and how its failures are worded. */
   { module }: ActionModule = SWAP_MODULE,
 ): void {
-  /** The toolset a call is for: the tool's own, but a token tool's `for` says the bridge's, as it serves every toolset. */
-  const productOf = (args: ShapeOutput<Args>): Product =>
-    module === "bridge" || (args as { for?: unknown }).for === "bridge" ? "bridge" : module;
+  /**
+   * The toolset a call is for: the tool's own, but a token tool serves every toolset, and its `for` may name another
+   * one's token list than its own module takes.
+   */
+  const productOf = (args: ShapeOutput<Args>): Product => {
+    const named = (args as { for?: unknown }).for;
+    return isTokenPurpose(named) && named !== TOKEN_PURPOSE[module] ? named : module;
+  };
   /** A failure as the tool returns it; `bug` (what was thrown) also makes its "Tool call" record the error. */
   const callKey = (args: ShapeOutput<Args>) => `${callerKeyHash()}:${name}:${JSON.stringify(args)}`;
   /** How long this call has failed in a way that is retried, from the first such failure. */
@@ -156,7 +169,7 @@ export function registerActionTool<Args extends ZodRawShapeCompat>(
   // for a zod shape it is exactly (args: ShapeOutput<Args>, extra) => CallToolResult.
   registerAppTool(
     server,
-    module,
+    moduleOf(module),
     name,
     description,
     input,

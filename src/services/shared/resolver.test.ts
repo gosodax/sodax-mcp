@@ -106,8 +106,8 @@ describe("resolveToken", () => {
     expect(resolveToken(near, "near", address)).toMatchObject({ status: "resolved", matchedBy: "address" });
     const mayBeEither = expect.objectContaining({
       code: "SECRET_REJECTED",
-      message: expect.stringContaining("no token SODAX swaps on"),
-      explain: expect.stringContaining("if it was a token's address, SODAX doesn't swap that token"),
+      message: expect.stringContaining("no swap token SODAX lists on"),
+      explain: expect.stringContaining("if it was a token's address, SODAX doesn't list it as a swap token"),
     });
     expect(() => resolveToken(near, "near", "ab".repeat(32))).toThrow(mayBeEither);
     expect(() => resolve("sui", `0x${"ab".repeat(32)}`)).toThrow(mayBeEither);

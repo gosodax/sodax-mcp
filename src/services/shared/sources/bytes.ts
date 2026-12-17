@@ -2,6 +2,15 @@
 
 export const hex = (bytes: Uint8Array) => `0x${Buffer.from(bytes).toString("hex")}`;
 
+/** Whether `hex` holds `bytes` (bare lowercase hex), on a byte's boundary. */
+export function carries(hex: string, bytes: string): boolean {
+  const within = hex.replace(/^0x/i, "").toLowerCase();
+  for (let at = within.indexOf(bytes); at !== -1; at = within.indexOf(bytes, at + 1)) {
+    if (at % 2 === 0) return true;
+  }
+  return false;
+}
+
 /** Reads fixed layouts front to back; reading past the end throws, so a short or odd input is refused. */
 export class ByteReader {
   constructor(

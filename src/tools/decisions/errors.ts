@@ -199,11 +199,14 @@ function resolve(failure: ActionError, context: FailureContext, product: Product
 const giveUp = (what: Product) =>
   `tell the user this server can't follow the ${NOUN[what]} right now, that they must not send it again, and to give the ${NOUN[what]}'s transaction hash and this result's requestId to ${SODAX_HELP_DESK}.`;
 
+// The service a prepare reads: a money market action's is the hub's pool, not the relay that follows it once sent.
+const PREPARED_BY: Record<Product, string> = { ...SERVICE, moneyMarket: "money market" };
+
 /** What the user is told of a failure that kept coming before anything was sent. */
 const unavailable = (failure: ActionError, what: Product) =>
   failure.code === "CHAIN_UNAVAILABLE"
     ? "tell the user that chain can't be read right now (error.message names it) and to try again later."
-    : `tell the user the SODAX ${SERVICE[what]} service is unavailable right now and to try again later.`;
+    : `tell the user the SODAX ${PREPARED_BY[what]} service is unavailable right now and to try again later.`;
 
 /** A change to a call, in words: "with deadlineMinutes set to 15", "without cancelTxHash". */
 const changeText = ({ set = {}, omit = [] }: CallChange) =>

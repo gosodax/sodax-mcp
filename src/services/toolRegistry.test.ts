@@ -26,7 +26,7 @@ const README_PATH = join(__dirname, "..", "..", "README.md");
 
 beforeAll(() => {
   // Every static toolset, the way the HTTP server seeds the registry.
-  seedToolRegistry({ builder: true, swap: true, bridge: true, leverage: true });
+  seedToolRegistry({ builder: true, swap: true, bridge: true, leverage: true, moneyMarket: true });
 });
 
 describe("tool registry", () => {
@@ -111,6 +111,16 @@ describe("landing page template", () => {
     }
   });
 
+  it("hides each example that acts for a user while its toolset is off", () => {
+    const useCases = template.slice(0, template.indexOf("</section>", template.indexOf("use-cases-heading")));
+    const acting = useCases
+      .split('<div class="case-card"')
+      .slice(1)
+      .filter(card => card.includes("Your wallet signs"));
+    expect(acting).toHaveLength(4);
+    for (const card of acting) expect(card).toMatch(/^ \{\{[A-Z_]+_CARD_HIDDEN\}\}>/);
+  });
+
   it("renders with every placeholder substituted", () => {
     const html = renderLandingPage(template, { networks: 24, sdkDocsToolCount: 5 });
     expect(html).not.toMatch(/\{\{[A-Z_]+\}\}/);
@@ -124,8 +134,8 @@ describe("landing page template", () => {
   });
 
   it("derives the total tool count from the registry plus the live docs count", () => {
-    const { api, relay, swap, bridge, leverage, total } = getStaticToolCounts();
-    expect(total).toBe(api + relay + swap + bridge + leverage);
+    const { api, relay, swap, bridge, leverage, moneyMarketActions, total } = getStaticToolCounts();
+    expect(total).toBe(api + relay + swap + bridge + leverage + moneyMarketActions);
     const html = renderLandingPage("{{TOTAL_TOOLS}}", { networks: null, sdkDocsToolCount: 5 });
     expect(html).toBe(String(total + 5));
   });

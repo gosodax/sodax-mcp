@@ -7,7 +7,7 @@
  */
 
 import { sodaxConfig, spokeChainConfig } from "@sodax/types";
-import { type TokenCatalog, nativeToken, parseCatalog } from "../shared/tokens.js";
+import { type TokenCatalog, parseCatalog, withNatives } from "../shared/tokens.js";
 
 interface PackagedToken {
   hubAsset: string;
@@ -38,20 +38,4 @@ function packagedTokens(keep: (token: PackagedToken) => boolean): Record<string,
       Object.values(chain?.supportedTokens ?? {}).filter(keep),
     ]),
   );
-}
-
-/** The wallet pays gas in its chain's native token, bridgeable or not. */
-function withNatives(bridge: TokenCatalog): TokenCatalog {
-  const all = parseCatalog(
-    packagedTokens(() => true),
-    spokeChainConfig,
-    "bridge",
-  );
-  const natives = Object.fromEntries(
-    Object.keys(bridge.tokens).flatMap(chainKey => {
-      const native = nativeToken(bridge, chainKey) ? undefined : nativeToken(all, chainKey);
-      return native ? [[chainKey, native]] : [];
-    }),
-  );
-  return { ...bridge, natives };
 }

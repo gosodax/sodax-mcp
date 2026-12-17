@@ -27,7 +27,7 @@ const reaches = (file: string, module: string) =>
     .map(({ target }) => `${file} -> ${target}`);
 
 /** The product modules: each builds on shared code alone. */
-const PRODUCTS = ["swap", "bridge", "leverage"];
+const PRODUCTS = ["swap", "bridge", "leverage", "moneyMarket"];
 
 describe("module boundaries", () => {
   it("no product module imports another", () => {

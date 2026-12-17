@@ -1,8 +1,10 @@
 /** Every state a tracked swap or bridge, and a cancel, can answer with, for decisions to be tested on. */
 
+import type { MmAction } from "../../services/moneyMarket/types.js";
 import type { CancelResult } from "../../services/shared/intent/cancel.js";
 import type { FollowState, NeedsSupport } from "../../services/shared/states.js";
 import { trackDecision as bridgeTrackDecision } from "../decisions/bridge.js";
+import { trackDecision as mmTrackDecision } from "../decisions/moneyMarket.js";
 import { trackDecision } from "../decisions/swap.js";
 
 export const TX = `0x${"a".repeat(64)}`;
@@ -23,6 +25,7 @@ const SUPPORT = Object.keys({
   held_on_hub: true,
   stalled: true,
   cancel_unconfirmed: true,
+  hub_refused: true,
 } satisfies Record<NeedsSupport, true>) as NeedsSupport[];
 export const STATES: FollowState[] = [
   { status: "not_found" },
@@ -44,6 +47,20 @@ export const trackedSwap = (state: FollowState) =>
   trackDecision({ txHash: TX, quoteId: ID, chain: ARBITRUM, toChain: BASE, minimumReceived: MINIMUM, ...state });
 export const trackedBridge = (state: FollowState) =>
   bridgeTrackDecision({ txHash: TX, bridgeId: ID, chain: ARBITRUM, toChain: BASE, ...state });
+export const MM_ACTIONS: MmAction[] = ["supply", "repay", "borrow", "withdraw"];
+/**
+ * The states a money market action can answer with. It is no intent: nothing is cancelled, and nothing it sent comes
+ * back by itself, so a cancel on its way or unconfirmed and a `failed` with its funds never occur.
+ */
+export const MM_STATES: FollowState[] = STATES.filter(
+  state =>
+    state.status !== "failed" &&
+    !(state.status === "in_progress" && state.stage === "cancelling") &&
+    !(state.status === "needs_support" && state.reason === "cancel_unconfirmed"),
+);
+/** A payout names where it goes only when that is another chain. */
+export const trackedMoneyMarket = (action: MmAction, state: FollowState, toChain?: typeof BASE) =>
+  mmTrackDecision({ txHash: TX, actionId: ID, action, chain: ARBITRUM, ...(toChain && { toChain }), ...state });
 
 const base = { txHash: TX, quoteId: ID, chain: ARBITRUM };
 export const CANCEL_RESULTS: CancelResult[] = [

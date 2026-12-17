@@ -2,7 +2,7 @@ import { spokeChainConfig } from "@sodax/types";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { base58Bytes } from "../../../constants.js";
 import { logger } from "../../logger.js";
-import { buildNonEvmCancel, buildNonEvmDeposit, initSodax } from "../../sodax.js";
+import { buildDeposit, buildNonEvmCancel, initSodax } from "../../sodax.js";
 // The SDK's own builds, recorded live: unsigned, as a wallet gets them.
 import builds from "../__fixtures__/non-evm-builds.json" with { type: "json" };
 import fixtures from "../__fixtures__/non-evm-txs.json" with { type: "json" };
@@ -20,14 +20,14 @@ import type { BuildCancel, Source, SwapToBuild } from "./types.js";
 // The SDK's builds are scripted per test: what's checked is what the adapters do with them.
 vi.mock("../../sodax.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../../sodax.js")>();
-  return { ...actual, buildNonEvmDeposit: vi.fn(), buildNonEvmCancel: vi.fn() };
+  return { ...actual, buildDeposit: vi.fn(), buildNonEvmCancel: vi.fn() };
 });
 
 beforeAll(() => initSodax());
 
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.mocked(buildNonEvmDeposit).mockReset();
+  vi.mocked(buildDeposit).mockReset();
   vi.mocked(buildNonEvmCancel).mockReset();
 });
 
@@ -87,7 +87,7 @@ describe("a non-EVM build", () => {
   /** A Sui build's JSON with the state object of `config` (`<package>::<module>::<object>`) swapped for another. */
   const otherState = (data: string, config: string) => data.replaceAll(config.split("::")[2], `0x${"7".repeat(64)}`);
   const deposit = (built: unknown) => {
-    vi.mocked(buildNonEvmDeposit).mockResolvedValue(built);
+    vi.mocked(buildDeposit).mockResolvedValue(built);
     return SOLANA.prepareSwap(sourceOf("solana"), swapOf("solana"));
   };
 
@@ -128,7 +128,7 @@ describe("a non-EVM build", () => {
 
   it("from Sui, whose upgraded package the SDK reads from the chain, must sign a call to the Swaps API's own build's", async () => {
     const sui = builds.sui.deposit;
-    vi.mocked(buildNonEvmDeposit).mockResolvedValue(sui);
+    vi.mocked(buildDeposit).mockResolvedValue(sui);
     // The Swaps API spells the package without `0x`, as the SDK's `to` does; the signed call spells it in full.
     for (const to of [sui.to, `0x${sui.to}`]) {
       const { steps } = await SUI.prepareSwap(sourceOf("sui"), swapOf("sui", to));
@@ -149,14 +149,14 @@ describe("a non-EVM build", () => {
       [...ptb.transactions, { kind: "TransferObjects", objects: [], address: { kind: "Input", index: 0 } }],
       [ptb.transactions[0], { ...call, target: call.target.replace(/^0x[0-9a-f]{4}/, "0x0000") }],
     ]) {
-      vi.mocked(buildNonEvmDeposit).mockResolvedValue({ ...sui, data: JSON.stringify({ ...ptb, transactions }) });
+      vi.mocked(buildDeposit).mockResolvedValue({ ...sui, data: JSON.stringify({ ...ptb, transactions }) });
       await expect(SUI.prepareSwap(sourceOf("sui"), swapOf("sui", sui.to))).rejects.toMatchObject({
         code: "SWAP_MISMATCH",
       });
     }
     // The right call, given another connection's or asset manager's state object.
     for (const config of [spokeChainConfig.sui.addresses.connection, spokeChainConfig.sui.addresses.assetManager]) {
-      vi.mocked(buildNonEvmDeposit).mockResolvedValue({ ...sui, data: otherState(sui.data, config) });
+      vi.mocked(buildDeposit).mockResolvedValue({ ...sui, data: otherState(sui.data, config) });
       await expect(SUI.prepareSwap(sourceOf("sui"), swapOf("sui", sui.to))).rejects.toMatchObject({
         code: "SWAP_MISMATCH",
       });
@@ -188,7 +188,7 @@ describe("a non-EVM build", () => {
       // A newer serializer's format: not a build calling another program.
       { ...sui, data: JSON.stringify({ version: 2, commands: [] }) },
     ]) {
-      vi.mocked(buildNonEvmDeposit).mockResolvedValue(built);
+      vi.mocked(buildDeposit).mockResolvedValue(built);
       await expect(SUI.prepareSwap(sourceOf("sui"), swapOf("sui", sui.to))).rejects.toMatchObject({ code: "INTERNAL" });
     }
     expect(error).toHaveBeenCalledWith("The SDK built a Sui transaction in a shape this server doesn't read");
@@ -205,21 +205,32 @@ describe("a non-EVM build", () => {
       code: "SWAP_REJECTED",
       message: expect.stringContaining("needs an approval"),
     });
-    expect(buildNonEvmDeposit).not.toHaveBeenCalled();
+    expect(buildDeposit).not.toHaveBeenCalled();
   });
 
   it("is CHAIN_UNAVAILABLE when the SDK can't build it, with no SDK text", async () => {
-    vi.mocked(buildNonEvmDeposit).mockRejectedValue(new Error("https://rpc.example/key fails"));
+    vi.mocked(buildDeposit).mockRejectedValue(new Error("https://rpc.example/key fails"));
     const error = await NEAR.prepareSwap(sourceOf("near"), swapOf("near")).catch(e => e);
     expect(error).toMatchObject({ code: "CHAIN_UNAVAILABLE" });
     expect(JSON.stringify(error)).not.toContain("rpc.example");
   });
 
-  it("refuses a NEAR sender with an Ethereum-style account, which sends through a relayer", () => {
-    expect(() => NEAR.checkSender?.(`0x${"a".repeat(40)}`)).toThrow(
-      expect.objectContaining({ code: "INVALID_ADDRESS" }),
+  it("refuses a NEAR sender with an Ethereum-style account, which sends through a relayer, in its product's words", () => {
+    const evmStyle = `0x${"a".repeat(40)}`;
+    expect(() => NEAR.checkSender?.(evmStyle, "swap")).toThrow(
+      expect.objectContaining({
+        code: "INVALID_ADDRESS",
+        message: "Swaps from an Ethereum-style (0x) NEAR account aren't supported here.",
+        details: { field: "fromAddress" },
+      }),
     );
-    expect(() => NEAR.checkSender?.("alice.near")).not.toThrow();
+    expect(() => NEAR.checkSender?.(evmStyle, "bridge")).toThrow(
+      expect.objectContaining({ message: "Bridges from an Ethereum-style (0x) NEAR account aren't supported here." }),
+    );
+    expect(() => NEAR.checkSender?.(evmStyle, "moneyMarket", "address")).toThrow(
+      expect.objectContaining({ details: { field: "address" } }),
+    );
+    expect(() => NEAR.checkSender?.("alice.near", "swap")).not.toThrow();
   });
 });
 

@@ -80,7 +80,7 @@ import { swapCatalogAgeSec } from "./services/shared/intent/catalog.js";
 import { type RpcOverride, initSodax, parseRpcOverrides } from "./services/sodax.js";
 import { getIntegratedNetworksCount } from "./services/sodaxApi.js";
 import { getStaticToolCounts, getToolNamesByModule } from "./services/toolRegistry.js";
-import { readSwitches } from "./services/toolsets.js";
+import { readSwitches, toolsetLabel } from "./services/toolsets.js";
 import { TRACK_WAIT_SEC } from "./services/trackWait.js";
 import { getCachedDocsToolNames } from "./tools/docsProxy.js";
 
@@ -606,7 +606,7 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
     res.json({
       name: "SODAX MCP Server",
       version: SERVER_VERSION,
-      description: `Live cross-network DeFi API data, AMM analytics, money market insights, ${KEYED_TOOLSETS.map(toolset => (switches[toolset] ? `${toolset} tools, ` : "")).join("")}and auto-updating SDK docs for ${formatNetworkCount(networks)} networks`,
+      description: `Live cross-network DeFi API data, AMM analytics, money market insights, ${KEYED_TOOLSETS.map(toolset => (switches[toolset] ? `${toolsetLabel(toolset)} tools, ` : "")).join("")}and auto-updating SDK docs for ${formatNetworkCount(networks)} networks`,
       endpoints: { mcp: "/mcp", sse: "/sse", messages: "/messages", health: "/health", api: "/api" },
       profiles: {
         default: "all",

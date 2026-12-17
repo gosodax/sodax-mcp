@@ -198,7 +198,11 @@ describe("sodax_get_balance", () => {
       token.address === ARB_ETH ? 1n : tokenRead(),
     );
     const { out } = await balance({ chain: "arb", address: USER, token: "USDC" });
-    expect(out.error).toEqual({ code: "CHAIN_UNAVAILABLE", message: "Couldn't read Arbitrum right now." });
+    expect(out.error).toEqual({
+      code: "CHAIN_UNAVAILABLE",
+      message: "Couldn't read Arbitrum right now.",
+      chainKey: "0xa4b1.arbitrum",
+    });
     // One chain's node is down, not the swap service.
     expect(out.nextStep).toBe(
       "Couldn't read Arbitrum right now. Call sodax_get_balance again in about 30 seconds with the same arguments; this server says when to stop.",

@@ -10,7 +10,7 @@ import fixtures from "../services/shared/__fixtures__/non-evm-txs.json" with { t
 import { toChain } from "../services/shared/resolver.js";
 import { pinnedSourceOf } from "../services/shared/sources/index.js";
 import type { NonEvmStep, Source, SwapToBuild } from "../services/shared/sources/types.js";
-import { buildNonEvmDeposit, createIntentPayload, initSodax } from "../services/sodax.js";
+import { buildDeposit, createIntentPayload, initSodax } from "../services/sodax.js";
 
 beforeAll(async () => {
   await initSodax();
@@ -60,7 +60,7 @@ describe("swaps from non-EVM chains, live", () => {
     const token = spokeChainConfig.sui.nativeToken;
     const swap = swapOf("sui", token);
     // The package the SDK reads from the chain, as the Swaps API's own build would name it.
-    const { to } = (await buildNonEvmDeposit({
+    const { to } = (await buildDeposit({
       srcChainKey: "sui",
       srcAddress: swap.request.srcAddress,
       token,

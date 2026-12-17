@@ -19,6 +19,7 @@ import {
   isKeyed,
   perKeyedToolset,
   perToolset,
+  toolsetLabel,
 } from "./toolsets.js";
 
 export { KEYED_TOOLSETS, type KeyedToolset, type Switches, TOOLSET_SCOPES, type Toolsets };
@@ -42,7 +43,9 @@ export function describeProfiles(switches: Switches): Record<Profile, string> {
   return {
     builder: "Data, relay and SDK docs tools",
     ...perKeyedToolset(toolset =>
-      switches[toolset] ? `${capitalized(toolset)} tools; needs an x-api-key header` : "Turned off on this server",
+      switches[toolset]
+        ? `${capitalized(toolsetLabel(toolset))} tools; needs an x-api-key header`
+        : "Turned off on this server",
     ),
     all: describeAll(served),
   };
@@ -52,7 +55,8 @@ export function describeProfiles(switches: Switches): Record<Profile, string> {
 function describeAll(served: readonly KeyedToolset[]): string {
   if (served.length === 0) return "The builder tools; the swap tools are turned off on this server";
   if (served.length === 1 && served[0] === "swap") return "Both; the swap tools only with an x-api-key header";
-  return `The ${listed(["builder", ...served])} tools; the ${listed(served)} tools only with an x-api-key header`;
+  const names = served.map(toolsetLabel);
+  return `The ${listed(["builder", ...names])} tools; the ${listed(names)} tools only with an x-api-key header`;
 }
 
 /** The caller's key as the swap gate sees it: a SODAX key, a value that isn't one, or none (blank counts as none). */
@@ -109,7 +113,7 @@ const KEY_REFUSALS: Record<
     httpStatus: 403,
     code: "API_KEY_SCOPE",
     message: toolset =>
-      `This API key lacks the ${TOOLSET_SCOPES[toolset].join(" and ")} scopes the ${toolset} tools need. ${GET_A_KEY}`,
+      `This API key lacks the ${TOOLSET_SCOPES[toolset].join(" and ")} scopes the ${toolsetLabel(toolset)} tools need. ${GET_A_KEY}`,
   },
   snapshot_unavailable: {
     httpStatus: 503,
@@ -149,8 +153,9 @@ export function recordedToolset(requested: unknown, switches: Switches): KeyedTo
 export function parseProfile(requested: unknown): Profile | undefined {
   if (requested === undefined) return "all";
   if (typeof requested !== "string") return undefined; // e.g. a repeated ?profile=
+  // A profile is matched whatever its case: `moneyMarket` has a capital of its own.
   const profile = requested.trim().toLowerCase();
-  return PROFILES.find(known => known === profile);
+  return PROFILES.find(known => known.toLowerCase() === profile);
 }
 
 export function selectToolsets(requested: unknown, opts: SelectOptions): ToolSelection {
@@ -164,7 +169,7 @@ export function selectToolsets(requested: unknown, opts: SelectOptions): ToolSel
   if (keyedProfile && !opts.switches[keyedProfile]) {
     throw new ConnectionError(
       400,
-      `${keyedProfile.toUpperCase()}_PROFILE_OFF`,
+      `${toolsetLabel(keyedProfile).replaceAll(" ", "_").toUpperCase()}_PROFILE_OFF`,
       `The ${keyedProfile} profile is turned off on this server. Use builder or all.`,
     );
   }
@@ -203,7 +208,7 @@ function keyHintFor(profile: Profile, opts: SelectOptions): string | undefined {
   if (profile === "all" && locked.length > 0) {
     if (opts.apiKey !== "valid") {
       const keyFix = opts.apiKey === "malformed" ? KEY_DROPPED : SEND_A_KEY;
-      return `This connection has no ${locked.join(" or ")} tools: they need a SODAX API key. ${keyFix}`;
+      return `This connection has no ${locked.map(toolsetLabel).join(" or ")} tools: they need a SODAX API key. ${keyFix}`;
     }
     // One sentence per reason: a revoked key locks both toolsets alike, a missing scope each its own way.
     const refused = new Map<string, KeyedToolset[]>();
@@ -216,7 +221,7 @@ function keyHintFor(profile: Profile, opts: SelectOptions): string | undefined {
     }
     if (refused.size > 0) {
       return [...refused]
-        .map(([why, toolsets]) => `This connection has no ${toolsets.join(" or ")} tools. ${why}`)
+        .map(([why, toolsets]) => `This connection has no ${toolsets.map(toolsetLabel).join(" or ")} tools. ${why}`)
         .join(" ");
     }
   }

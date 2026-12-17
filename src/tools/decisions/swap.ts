@@ -72,7 +72,6 @@ export function quoteDecision(quote: SwapQuote): Decision {
   }
   return sendDecision(nextStep, quote, {
     kind: { kind: "swap" },
-    track: TRACK,
     ownAddress: sendsToOwnAddressElsewhere(quote),
   });
 }

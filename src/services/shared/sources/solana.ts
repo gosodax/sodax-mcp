@@ -1,8 +1,10 @@
 /** Solana as a swap source. Its messages carry a payload's keccak only. */
 
+import { keccak_256 } from "@noble/hashes/sha3";
 import { spokeChainConfig } from "@sodax/types";
 import { base58Bytes, isRecord } from "../../../constants.js";
-import { ByteReader, hex } from "./bytes.js";
+import { getSolanaTx } from "../../sodax.js";
+import { ByteReader, carries, hex } from "./bytes.js";
 import { base58Hash, nonEvmAdapter } from "./nonEvm.js";
 
 /** A program's id as `solanaCalls` names it: its bytes in `0x` hex. */
@@ -43,6 +45,20 @@ export const SOLANA = nonEvmAdapter({
   family: "SOLANA",
   txHash: { format: "a base58 signature", spell: base58Hash(64) },
   commitsHash: true,
+  // The relay takes the payload beside the signature and checks only the signature. The connection's own instruction
+  // carries the payload's keccak: the outer one for a message, the asset manager's call into it for a deposit.
+  async readSent(txHash, payload) {
+    const tx = await getSolanaTx(txHash);
+    if (!tx) return "unseen";
+    // A version the SDK doesn't build and the relay doesn't read: whatever it did, it sent nothing to SODAX.
+    if (tx === "newer") return "no_log";
+    if (tx.failed) return "reverted";
+    const { connection } = spokeChainConfig.solana.addresses;
+    const sent = tx.calls.filter(({ program }) => program === connection);
+    if (sent.length === 0) return "no_log";
+    const hash = Buffer.from(keccak_256(Buffer.from(payload, "hex"))).toString("hex");
+    return sent.some(({ data }) => carries(data, hash)) ? "ok" : "other";
+  },
   // The SDK takes the programs from their IDL on chain, so the bytes the wallet signs are checked, not the SDK's `to`:
   // besides the compute budget, one call, to the packaged program. A deposit names the connection it calls too.
   callsPinned(what, raw) {

@@ -2,7 +2,17 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { runWithRequestContext } from "../requestContext.js";
 import { REDIS_URLS, openRedisBackend } from "./__fixtures__/redis.js";
 import type { ActionError } from "./errors.js";
-import { MAX_RECORDS, MemoryRecordBackend, type RecordBackend, Records, type StoredRecord } from "./recordStore.js";
+import {
+  LAST_ANSWER_MS,
+  MAX_RECORDS,
+  MemoryRecordBackend,
+  type RecordBackend,
+  Records,
+  SEND_GRACE_MS,
+  SIGN_WINDOW_MS,
+  type StoredRecord,
+  keepMs,
+} from "./recordStore.js";
 
 // Ahead of any real clock: Redis expires keys by its own, so a record put "now" must still be alive there.
 const NOW = Date.parse("2099-01-01T12:00:00Z");
@@ -53,6 +63,19 @@ describe.each(BACKENDS)("records in $kind", ({ kind, open }) => {
     expect(kept.id).toMatch(/^[0-9a-f-]{36}$/);
     expect(await asKey("sodax_a", () => notes.get(kept.id))).toEqual(kept);
     expect((await put("other")).id).not.toBe(kept.id);
+  });
+
+  it("keeps a build for signing: sent by the window's end, kept for the whole of keptMs", async () => {
+    const kept = await asKey("sodax_a", () => notes.putForSigning({ payload: "p" }, keepMs(45 * MINUTE)));
+    expect(kept).toEqual({
+      id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      expiresAt: new Date(NOW + SIGN_WINDOW_MS).toISOString(),
+      expiresInSec: SIGN_WINDOW_MS / 1000,
+    });
+    // One sent at the very end of its grace is still followed for the whole wait, and answered after it.
+    expect(await asKey("sodax_a", () => notes.get(kept.id))).toMatchObject({
+      expiresAt: NOW + SIGN_WINDOW_MS + SEND_GRACE_MS + 45 * MINUTE + LAST_ANSWER_MS,
+    });
   });
 
   it("answers key_mismatch to another key, and nothing for an unknown id", async () => {

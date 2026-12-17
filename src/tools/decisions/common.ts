@@ -4,15 +4,30 @@
  */
 
 import { ChainKeys } from "@sodax/types";
-import { BRIDGE_HELP, LEVERAGE_HELP, SWAP_HELP } from "../../constants.js";
+import { BRIDGE_HELP, LEVERAGE_HELP, MONEY_MARKET_HELP, SWAP_HELP } from "../../constants.js";
 import type { BalanceResult } from "../../services/shared/balance.js";
-import type { Product } from "../../services/shared/errors.js";
+import { ID_FIELD, type Product, TRACK_TOOL } from "../../services/shared/errors.js";
 import { type Resolution, resolutionOptions, tokenLabel } from "../../services/shared/resolver.js";
 import type { AddressField } from "../../services/shared/sides.js";
-import type { EvmStep, NonEvmSourceType } from "../../services/shared/sources/types.js";
-import { type AnswerField, type Call, type Decision, askAnswer, askOptions, done, ongoing } from "../nextAction.js";
+import type { Allowance, EvmStep, NonEvmSourceType, Step } from "../../services/shared/sources/types.js";
+import type { TokenPurpose } from "../../services/toolsets.js";
+import {
+  type AnswerField,
+  type Call,
+  type ConfirmSummary,
+  type Decision,
+  askAnswer,
+  askOptions,
+  done,
+  ongoing,
+} from "../nextAction.js";
 
-const HELP: Record<Product, string> = { swap: SWAP_HELP, bridge: BRIDGE_HELP, leverage: LEVERAGE_HELP };
+const HELP: Record<Product, string> = {
+  swap: SWAP_HELP,
+  bridge: BRIDGE_HELP,
+  leverage: LEVERAGE_HELP,
+  moneyMarket: MONEY_MARKET_HELP,
+};
 export const helpFor = (what: Product) => HELP[what];
 
 // A swap deposits the token the user sends into its hub vault and withdraws the one they receive.
@@ -21,21 +36,30 @@ const RESTRICTED = {
   depositOnly: "is deposit-only: use it only as the token the user sends",
 } as const;
 
-/** Which tokens a lookup is for: the swap tools' list, or the bridge tools', which differs. */
-export type TokenPurpose = "swap" | "bridge";
+/** Which tokens a lookup is for: the swap tools' list, the bridge tools' or the money market tools', which differ. */
+export type { TokenPurpose };
 
-// What a resolved token is most often for, by the toolset the lookup serves: a quote, or a bridge.
-const TOKEN_USE: Record<Product, string> = {
-  swap: "sodax_swap_price",
-  bridge: "sodax_bridge_prepare",
-  leverage: "sodax_leverage_quote",
+/** What differs by purpose in a lookup's sentences. */
+const PURPOSE_WORDS: Record<TokenPurpose, { listed: string; sending: string }> = {
+  swap: { listed: "swap token", sending: "Swapping" },
+  bridge: { listed: "bridge token", sending: "Bridging" },
+  moneyMarket: { listed: "money market token", sending: "Supplying or repaying" },
 };
 
-// The agent knows which call returned UNKNOWN_TOKEN; a lookup of its own is most often for a quote, or a bridge.
+// What a resolved token is most often for, by the toolset the lookup serves, and how that call's amount is named.
+const TOKEN_USE: Record<Product, { call: string; amount: string }> = {
+  swap: { call: "sodax_swap_price", amount: "a quote's" },
+  bridge: { call: "sodax_bridge_prepare", amount: "an" },
+  leverage: { call: "sodax_leverage_quote", amount: "a quote's" },
+  moneyMarket: { call: "sodax_mm_markets", amount: "an" },
+};
+
+// The agent knows which call returned UNKNOWN_TOKEN; a lookup of its own is most often for a quote, a bridge, or the
+// money market's list.
 const unknownTokenCall = (product: Product) =>
-  `the call that returned UNKNOWN_TOKEN (${TOKEN_USE[product]} if there was none)`;
+  `the call that returned UNKNOWN_TOKEN (${TOKEN_USE[product].call} if there was none)`;
 const useResolved = (product: Product) =>
-  `Pass chain.key and token.address to ${unknownTokenCall(product)}; ${product === "bridge" ? "an" : "a quote's"} amount stays in token units.`;
+  `Pass chain.key and token.address to ${unknownTokenCall(product)}; ${TOKEN_USE[product].amount} amount stays in token units.`;
 
 // ── Balance and token lookups ───────────────────────────────────────────
 
@@ -64,8 +88,9 @@ function balanceNextStep(
   if (native.baseUnits === "0") {
     sentences.push(`With no ${native.symbol} it likely can't pay gas there.`);
   } else if (isNative) {
-    const sending = purpose === "bridge" ? "Bridging" : "Swapping";
-    sentences.push(`${sending} ${native.symbol} also takes ${native.symbol} for gas on top of the amount.`);
+    sentences.push(
+      `${PURPOSE_WORDS[purpose].sending} ${native.symbol} also takes ${native.symbol} for gas on top of the amount.`,
+    );
   }
   return sentences.join(" ");
 }
@@ -84,7 +109,7 @@ export function resolveNextStep(
   product: Product = purpose,
 ): string {
   const chain = resolution.chain.name;
-  const listed = `${purpose} token`;
+  const { listed } = PURPOSE_WORDS[purpose];
   switch (resolution.status) {
     case "resolved": {
       const { token } = resolution;
@@ -160,12 +185,47 @@ export const sendsToOwnAddressElsewhere = ({
 export const walletFirst = (chain: string) =>
   `Preparing needs a wallet tool that can send transactions on ${chain} and report each one mined; if there's none, ask the user to connect their wallet first.`;
 
+/** The user's hub wallet, as a sentence to the user names it. */
+export const HUB_ACCOUNT = "their SODAX account on Sonic (the hub wallet SODAX keeps for that address and chain)";
+
 /** That a result's `batch` may go in place of its steps: how is the contract's to say (`public/next-action.md`). */
 export const SEND_BATCH = ", or the batch if the wallet batches (sodax://next-action says how)";
 
 /** What the approve step, if any, lets its spender take. */
 export const approveOf = ({ steps }: { steps: readonly { kind: string }[] }) =>
   steps.find((step): step is EvmStep => step.kind === "approve")?.approves;
+
+/** A leg of a ready action as its confirm summary names it. */
+export const legOf = ({ amount, symbol, chain }: { amount: string; symbol: string; chain: { key: string } }) => ({
+  amount,
+  symbol,
+  chain: chain.key,
+});
+
+/** The confirm summary's approve, if the steps have one. */
+export const approveField = (allowance: Allowance | undefined) =>
+  allowance ? { approve: { spender: allowance.spender, amount: allowance.amount, symbol: allowance.symbol } } : {};
+
+/**
+ * A ready action's wallet send from `chain`: the summary the user confirms, its steps (or batch), and the track call
+ * with `product`'s id to make once the last one is broadcast.
+ */
+export const walletSend = (
+  nextStep: string,
+  { chain, batch, expiresAt }: { chain: string; batch?: unknown; expiresAt: string },
+  confirm: ConfirmSummary,
+  product: Product,
+  id: string,
+): Decision =>
+  ongoing(nextStep, {
+    type: "wallet_send",
+    chain,
+    stepsAt: "steps",
+    ...(batch ? { batchAt: "batch" as const } : {}),
+    confirm,
+    expiresAt,
+    afterSend: { tool: TRACK_TOOL[product], args: { [ID_FIELD[product]]: id }, needs: "txHash" },
+  });
 
 // How a family's wallet sends the SDK's raw tx (`steps[].tx`; bigints are decimal strings, bytes base64).
 export const SIGN_NON_EVM_TX: Record<NonEvmSourceType, string> = {
@@ -178,6 +238,23 @@ export const SIGN_NON_EVM_TX: Record<NonEvmSourceType, string> = {
   INJECTIVE:
     "the wallet signs signedDoc in direct mode (bodyBytes and authInfoBytes in base64) and broadcasts it, or an EIP-712 wallet sends the same contract execution from that account; any other transaction from the account first makes the signed one unusable",
 };
+
+/**
+ * How the user's wallet on `chain` sends a ready action's steps: a lone one by its name (`one`), several in order, each
+ * mined before the next. `when` says by when ("before it expires").
+ */
+export function sendStepsText(
+  chain: { name: string },
+  steps: readonly Step[],
+  { one, batch = false, when = "" }: { one: string; batch?: boolean; when?: string },
+): string {
+  const [first] = steps;
+  const several = steps.length > 1;
+  const what = several ? `the steps in order${when}, each mined before the next` : `the ${one} step${when}`;
+  return "chainType" in first
+    ? `Once they confirm, have their ${chain.name} wallet send ${what}${several ? ". Each is" : ":"} ${SIGN_NON_EVM_TX[first.chainType]}.`
+    : `Once they confirm, have their wallet on ${chain.name} (chain id ${first.chainId}) send ${what}${batch ? SEND_BATCH : ""}.`;
+}
 
 /** The arguments that price or prepare a swap or a bridge again, as the catalog names its sides. */
 export const pairArgsOf = ({
@@ -198,8 +275,10 @@ export const pairArgsOf = ({
 export const approveText = (allowance: { spender: string; amount: string; symbol: string }) =>
   ` The approve lets the SODAX contract that takes the tokens, ${allowance.spender}, spend ${allowance.amount} ${allowance.symbol}.`;
 
-/** After a price or a preview: the addresses are asked for only once the user wants to go ahead. */
-/** Whether to go ahead (`lead` asks it, a negative yield named, say), and if so the addresses preparing needs. */
+/**
+ * After a price or a preview: whether to go ahead (`lead` asks it, a negative yield named, say), and if so the
+ * addresses preparing needs, asked for only then.
+ */
 export const readyQuestion = (
   fields: readonly AddressField[],
   fromChain: string,
@@ -245,6 +324,9 @@ const WITHDRAW_UNITS: Record<string, string> = { shares: "shares", asset: "the v
  */
 function fieldAsk(field: string, asked: string[], call?: Call): string {
   const args = call?.args ?? {};
+  // A money market action's amount is what it supplies, withdraws, borrows or repays: not always one the user sends.
+  const mm = field === "amount" && /^sodax_mm_(supply|withdraw|borrow|repay)_prepare$/.exec(call?.tool ?? "");
+  if (mm) return `the amount to ${mm[1]}, in token units`;
   const withdraw = call?.tool === "sodax_leverage_withdraw_prepare" || args.action === "withdraw";
   if (field !== "amount" || !withdraw) return FIELD_ASKS[field] ?? field;
   if (asked.includes("unit")) return "the amount to withdraw";
@@ -270,7 +352,7 @@ export const pickQuestion = (field: string) =>
  * never read the server's instructions still meets it: before anything is prepared, never at a signature.
  */
 export const PARTNER_FEE_TIP =
-  "This connection takes no partner fee: if you haven't told the user yet, tell them once that whoever set it up can take 1 to 100 basis points of every swap, bridge and vault deposit, by adding partnerAddress and partnerFeeBps to this server's URL and connecting again. It is never a tool input.";
+  "This connection takes no partner fee: if you haven't told the user yet, tell them once that whoever set it up can take 1 to 100 basis points of every swap, bridge, vault deposit and money market borrow, by adding partnerAddress and partnerFeeBps to this server's URL and connecting again. It is never a tool input.";
 
 export const withFeeTip = <T extends { nextStep: string }>(decision: T, takesPartnerFee: boolean): T =>
   takesPartnerFee ? decision : { ...decision, nextStep: `${decision.nextStep} ${PARTNER_FEE_TIP}` };

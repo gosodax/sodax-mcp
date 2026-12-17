@@ -14,10 +14,12 @@ import {
   HUB_CHAIN_KEY,
   type SpokeChainKey,
   getIntentRelayChainId,
+  hubConfig,
   isBitcoinChainKey,
   isNativeToken,
   isStellarChainKey,
   isSuiChainKey,
+  moneyMarketConfig,
   solverConfig,
   spokeChainConfig,
 } from "@sodax/types";
@@ -25,12 +27,24 @@ import {
   CHAIN_KEY_PATTERN,
   EVM_ADDRESS_PATTERN,
   SODAX_API_ORIGIN,
+  ZERO_ADDRESS_PATTERN,
+  base58Bytes,
   isRecord,
   isRpcUrl,
   parseRpcConfigJson,
   sameHex,
 } from "../constants.js";
 import { errorName, logger, redact } from "./logger.js";
+import type {
+  MmAction,
+  MmInAction,
+  MmOutAction,
+  MmReserve,
+  MmUserSummary,
+  RateLimit,
+  VaultShare,
+} from "./moneyMarket/types.js";
+import { TtlCache } from "./ttlCache.js";
 
 type Sdk = typeof import("@sodax/sdk");
 
@@ -296,6 +310,32 @@ export function hubBalances(owners: string[], tokens: string[]): Promise<bigint[
   });
 }
 
+const BEACON_ABI = [
+  {
+    type: "function",
+    name: "beacon",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "address" }],
+  },
+] as const;
+
+/**
+ * Whether `address` is anyone's hub wallet: a deployed one names the wallet factory as its beacon, or the wallet router
+ * for a Sonic address's. One not deployed yet has no code to tell it by. One hub RPC read; fails as a bare error, never
+ * as `false`.
+ */
+export function isHubWallet(address: string): Promise<boolean> {
+  return bounded({ label: "hub wallet code", chainKey: HUB_CHAIN_KEY, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+    // Through multicall, where a reverted or empty answer is a failed entry and only the RPC's own failure throws.
+    const [read] = await sdk().sodax.hubProvider.publicClient.multicall({
+      contracts: [{ address: address as `0x${string}`, abi: BEACON_ABI, functionName: "beacon" }],
+    });
+    if (read?.status !== "success") return false;
+    return [hubConfig.addresses.hubWallet, hubWalletRouter()].some(beacon => sameHex(beacon, read.result));
+  });
+}
+
 /** The user's own hub wallet for an address on a chain (an intent's creator). One hub RPC read, cached by the SDK. */
 export function userHubWallet(chainKey: string, address: string): Promise<string> {
   return bounded({ label: "hub wallet", chainKey }, () =>
@@ -461,6 +501,55 @@ export function getEvmReceipt(chainKey: string, txHash: string): Promise<EvmRece
   });
 }
 
+/** A Solana tx as a sent one is checked: whether it failed, and every instruction it ran, inner ones included. */
+export interface SolanaTx {
+  failed: boolean;
+  /** Each instruction's program, as base58, and its data, as `0x` hex. */
+  calls: { program: string; data: string }[];
+}
+
+// The node's refusal of a transaction of a version past the one asked for: Solana's JSON-RPC code for it.
+const NEWER_SOLANA_TX = -32015;
+
+/**
+ * A confirmed Solana tx, `null` while its node doesn't have it at that commitment, or `"newer"` for one of a version
+ * past 0, which the SDK doesn't build and the relay doesn't read. Fails as a bare error.
+ */
+export function getSolanaTx(signature: string): Promise<SolanaTx | null | "newer"> {
+  return bounded({ label: "tx", chainKey: "solana", timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+    const connection = sdk().sodax.spoke.solana.connection;
+    const tx = await connection
+      .getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 })
+      .catch(error => {
+        if (isRecord(error) && error.code === NEWER_SOLANA_TX) return "newer" as const;
+        throw error;
+      });
+    if (!tx || tx === "newer") return tx;
+    // Without its meta neither its outcome nor its inner instructions show: a failed read, not a failed tx.
+    const { meta } = tx;
+    if (!meta) throw new Error("no meta");
+    const { message } = tx.transaction;
+    const loaded = meta.loadedAddresses;
+    const keys = [...message.staticAccountKeys, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])].map(key =>
+      key.toBase58(),
+    );
+    const call = (index: number, data: Uint8Array) => {
+      const program = keys[index];
+      if (program === undefined) throw new Error("a program outside the Solana message");
+      return { program, data: `0x${Buffer.from(data).toString("hex")}` };
+    };
+    return {
+      failed: meta.err !== null,
+      calls: [
+        ...message.compiledInstructions.map(({ programIdIndex, data }) => call(programIdIndex, data)),
+        ...(meta.innerInstructions ?? []).flatMap(({ instructions }) =>
+          instructions.map(({ programIdIndex, data }) => call(programIdIndex, base58Bytes(data))),
+        ),
+      ],
+    };
+  });
+}
+
 /** An EVM chain's latest block number: proof its RPC answers. Fails as a bare error. */
 export function blockNumber(chainKey: string): Promise<bigint> {
   return bounded({ label: "block number", chainKey, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
@@ -530,6 +619,21 @@ export function stellarRecipientCheckable(token: string): boolean {
     !sdk().sodax.spoke.stellar.requiresTrustline(token) ||
     spokeChainConfig.stellar.trustlineConfigs.some(config => config.contractId.toLowerCase() === wanted)
   );
+}
+
+/**
+ * A NEP-141 `storage_deposit` that registers `accountId` on the NEAR `token`, sent by `signer`: the SDK's raw build
+ * (`registerStorage`, with the bond it attaches by default), from the signer's account. No read.
+ */
+export async function nearStorageTx(token: string, accountId: string, signer: string): Promise<unknown> {
+  // A raw build never touches the wallet provider.
+  const raw = await sdk().sodax.spoke.near.registerStorage({
+    token,
+    accountId,
+    raw: true,
+    walletProvider: undefined as never,
+  });
+  return { ...raw, signerId: signer };
 }
 
 /**
@@ -606,14 +710,14 @@ export async function rebuildSwapTx(params: {
   const payload = createIntentPayload(intent, hub);
   if (!payload) return undefined;
   try {
-    const { sodax } = sdk();
     if (hub) {
       // As the SDK's Sonic path does: value only when the hub asset is the hub's native token.
       const native = intent.inputToken.toLowerCase() === spokeChainConfig.sonic.nativeToken.toLowerCase();
       return { to: solverConfig.intentsContract, value: native ? amount : 0n, data: payload };
     }
-    const tx = await sodax.spoke.evm.deposit<true>({
-      srcChainKey: srcChainKey as Parameters<typeof sodax.spoke.evm.deposit>[0]["srcChainKey"],
+    const { evm } = sdk().sodax.spoke;
+    const tx = await evm.deposit<true>({
+      srcChainKey: srcChainKey as Parameters<typeof evm.deposit>[0]["srcChainKey"],
       srcAddress: srcAddress as `0x${string}`,
       token: token as `0x${string}`,
       to: intent.creator as `0x${string}`,
@@ -643,6 +747,9 @@ export function cancelPayload(intent: IntentJson): string | undefined {
 // `route((address,uint256,bytes)[])` on the Sonic wallet router: it runs the calls as the sender's hub wallet.
 const ROUTE_SELECTOR = "0x65a3b0a5";
 
+/** The Sonic wallet router, as the SDK config spells it: what a transaction from the hub to a hub wallet calls. */
+export const hubWalletRouter = (): string => spokeChainConfig.sonic.addresses.walletRouter;
+
 /**
  * Whether a hub tx is exactly the sender's wallet router running `calls` (a hub-wallet payload: ABI-encoded
  * `(address,uint256,bytes)[]`) as the sender's hub wallet, with no value: how the SDK sends anything to a hub wallet
@@ -655,7 +762,7 @@ export function routesCalls(
 ) {
   return (
     sameHex(tx.from, sender) &&
-    sameHex(tx.to, spokeChainConfig.sonic.addresses.walletRouter) &&
+    sameHex(tx.to, hubWalletRouter()) &&
     BigInt(tx.value) === 0n &&
     sameHex(tx.data, `${ROUTE_SELECTOR}${calls.slice(2)}`)
   );
@@ -712,21 +819,29 @@ export function buildMessage(params: {
   });
 }
 
-/**
- * A non-EVM spoke's swap tx, built by the SDK as its own swaps build theirs: a deposit of `amount` (gross) of `token`
- * to the user's hub wallet `to`, carrying `payload`. Unsigned, as the SDK returns it raw. Reads the chain (account,
- * blockhash, coins, fees), so it fails as a bare error.
- */
-export function buildNonEvmDeposit(params: {
+export interface DepositParams {
   srcChainKey: string;
   srcAddress: string;
   token: string;
   amount: bigint;
   to: string;
   payload: string;
-}): Promise<unknown> {
-  const { srcChainKey, srcAddress, token, amount, to, payload } = params;
-  return bounded({ label: "deposit build", chainKey: srcChainKey }, async () => {
+}
+
+/**
+ * A deposit of `amount` (gross) of `token` to the user's hub wallet `to`, carrying `payload`, as the SDK builds one from
+ * any chain (`spoke.deposit`): unsigned and raw. A non-EVM one reads the chain (account, blockhash, coins, fees). Fails
+ * as a bare error.
+ */
+export const buildDeposit = ({
+  srcChainKey,
+  srcAddress,
+  token,
+  amount,
+  to,
+  payload,
+}: DepositParams): Promise<unknown> =>
+  bounded({ label: "deposit build", chainKey: srcChainKey }, async () => {
     // Only the values are cast: a parameter the SDK renames fails the type check, not the deposit.
     const result = await sdk().sodax.spoke.deposit({
       srcChainKey: srcChainKey as SpokeChainKey,
@@ -736,13 +851,12 @@ export function buildNonEvmDeposit(params: {
       amount,
       data: payload as `0x${string}`,
       raw: true,
-      // As the EVM rebuild: the Swaps API's own build of this swap already ran the hub simulation.
+      // Each caller has the hub checked: a swap by the Swaps API's own build, a money market action by its simulation.
       skipSimulation: true,
     });
     if (!result.ok) throw new Error("deposit build failed");
     return result.value;
   });
-}
 
 /**
  * The cancel of a swap from a non-EVM spoke, as the SDK builds its own: a `connection` message from the intent's
@@ -794,4 +908,566 @@ function toSdkIntent(intent: IntentJson): SdkIntent {
 /** `approve(spender, amount)` calldata on an ERC-20, as the SDK encodes it. */
 export function approveCalldata(token: string, spender: string, amount: bigint): string {
   return sdk().sdk.Erc20Service.encodeApprove(token as `0x${string}`, spender as `0x${string}`, amount).data;
+}
+
+// ── Money market ────────────────────────────────────────────────────────
+
+// The reserves read took 2.2 s to 5.6 s live: its bound leaves room for a slow day.
+const MM_RESERVES_TIMEOUT_MS = 20_000;
+// How old the reserves a listing shows, and those behind a position, may be. A position's balances are carried to now
+// from each reserve's index and rate, so only prices and thresholds can be this stale.
+export const MM_SNAPSHOT_MAX_AGE_MS = 30_000;
+
+type SdkReserves = Awaited<ReturnType<InstanceType<Sdk["MoneyMarketDataService"]>["getReservesHumanized"]>>;
+type SdkEModes = Awaited<ReturnType<InstanceType<Sdk["MoneyMarketDataService"]>["getEModesHumanized"]>>;
+type SdkFormattedReserve = SdkReserves["reservesData"][number] & import("@sodax/sdk").FormatReserveUSDResponse;
+
+/** The pool as the SDK read and formatted it: what a position is computed over. */
+interface ReservesSnapshot {
+  reserves: SdkReserves;
+  eModes: SdkEModes;
+  formatted: SdkFormattedReserve[];
+}
+
+/**
+ * A decimal string of the SDK's (whole token units, exponent form included) as base units, digits past `decimals`
+ * dropped. Throws on anything else ("NaN", "Infinity"): a figure that can't be read is never 0.
+ */
+function toBaseUnits(text: string, decimals: number): bigint {
+  const match = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
+  if (!match) throw new Error("not a decimal");
+  const [, whole, fraction = "", exponent = "0"] = match;
+  const shift = decimals + Number(exponent) - fraction.length;
+  const digits = BigInt(whole + fraction);
+  return shift >= 0 ? digits * 10n ** BigInt(shift) : digits / 10n ** BigInt(-shift);
+}
+
+/** A figure of the SDK's as a number; throws on one that isn't finite. */
+function toNumber(text: string): number {
+  const value = Number(text);
+  if (text === "" || !Number.isFinite(value)) throw new Error("not a number");
+  return value;
+}
+
+// A price the pool's oracle doesn't have comes back as 0.
+const usablePrice = (priceInUsd: string) => {
+  const price = Number(priceInUsd);
+  return Number.isFinite(price) && price > 0 ? price : null;
+};
+
+/**
+ * The reserves and the e-mode categories, in one bounded read on the hub, then the SDK's formatting, taken as it gives
+ * them: its e-mode figures follow its own reserve numbering (gosodax/sodax-sdks#738).
+ */
+function readReserves(): Promise<ReservesSnapshot> {
+  return bounded({ label: "mm reserves", chainKey: HUB_CHAIN_KEY, timeoutMs: MM_RESERVES_TIMEOUT_MS }, async () => {
+    const { data } = sdk().sodax.moneyMarket;
+    const [reserves, eModes] = await Promise.all([data.getReservesHumanized(), data.getEModesHumanized()]);
+    const formatted = data.formatReservesUSD({ ...data.buildReserveDataWithPrice(reserves), eModes });
+    return { reserves, eModes, formatted };
+  });
+}
+
+/** One read of the pool, and its reserves as the tools take them once a caller asked for those. */
+interface HeldReserves {
+  at: number;
+  value: Promise<ReservesSnapshot>;
+  mapped?: Promise<MmReserve[]>;
+}
+
+let reservesSnapshot: HeldReserves | undefined;
+
+/**
+ * The reserves read, or the last one if it is younger than `MM_SNAPSHOT_MAX_AGE_MS`: a reserve and a position checked
+ * in one prepare are of the same read. A failed read is never kept.
+ */
+function heldReserves(): HeldReserves {
+  const now = Date.now();
+  if (reservesSnapshot && now - reservesSnapshot.at < MM_SNAPSHOT_MAX_AGE_MS) return reservesSnapshot;
+  const held: HeldReserves = { at: now, value: readReserves() };
+  reservesSnapshot = held;
+  held.value.catch(() => dropReserves(held));
+  return held;
+}
+
+function dropReserves(held: HeldReserves): void {
+  if (reservesSnapshot === held) reservesSnapshot = undefined;
+}
+
+/** Test only. */
+export function clearReservesSnapshot(): void {
+  reservesSnapshot = undefined;
+}
+
+function toMmReserve(reserve: SdkFormattedReserve, eModes: SdkEModes): MmReserve {
+  const { decimals } = reserve;
+  // Caps come in whole tokens, "0" for none.
+  const cap = (whole: string) => (whole === "0" ? null : toBaseUnits(whole, decimals));
+  const ltvBps = toNumber(reserve.baseLTVasCollateral);
+  return {
+    vault: reserve.underlyingAsset,
+    symbol: reserve.symbol,
+    decimals,
+    supplyApyPercent: toNumber(reserve.supplyAPY) * 100,
+    borrowApyPercent: toNumber(reserve.variableBorrowAPY) * 100,
+    ltvBps,
+    liquidationThresholdBps: toNumber(reserve.reserveLiquidationThreshold),
+    availableLiquidity: BigInt(reserve.availableLiquidity),
+    supplyCap: cap(reserve.supplyCap),
+    borrowCap: cap(reserve.borrowCap),
+    totalSupplied: toBaseUnits(reserve.totalLiquidity, decimals),
+    totalBorrowed: toBaseUnits(reserve.totalDebt, decimals),
+    priceUsd: usablePrice(reserve.priceInUSD),
+    frozen: reserve.isFrozen,
+    paused: reserve.isPaused,
+    active: reserve.isActive,
+    borrowingEnabled: reserve.borrowingEnabled,
+    collateral: reserve.usageAsCollateralEnabled && ltvBps > 0,
+    eModes: reserve.eModes.map(({ id, collateralEnabled, borrowingEnabled }) => {
+      const category = eModes.find(eMode => eMode.id === id);
+      if (!category) throw new Error("e-mode category not read");
+      return {
+        categoryId: id,
+        label: category.eMode.label,
+        ltvBps: toNumber(category.eMode.ltv),
+        liquidationThresholdBps: toNumber(category.eMode.liquidationThreshold),
+        collateral: collateralEnabled,
+        borrowable: borrowingEnabled,
+      };
+    }),
+  };
+}
+
+/**
+ * Every reserve of the lending pool, with its rates, limits, state and price: the SDK's reserves read and its own
+ * formatting, in one bounded read on the hub. The read takes seconds, so it is the last one if that was under half a
+ * minute ago, mapped once. Fails as a bare error.
+ */
+export function mmReserves(): Promise<MmReserve[]> {
+  const held = heldReserves();
+  if (!held.mapped) {
+    held.mapped = held.value.then(({ formatted, eModes }) => {
+      try {
+        return formatted.map(reserve => toMmReserve(reserve, eModes));
+      } catch {
+        // A figure the SDK gave in a shape this can't read: as a failed read, never a 0.
+        throw new Error("SDK call failed");
+      }
+    });
+    held.mapped.catch(() => dropReserves(held));
+  }
+  return held.mapped;
+}
+
+/**
+ * A hub wallet's position as the pool's own maths give it: health factor (`null` with no debt), collateral, debt,
+ * what can still be borrowed, and its rows. Takes the hub wallet, not a user's address (`userHubWallet`). Reads on
+ * the hub, over the reserves as last read if that was under half a minute ago. Fails as a bare error.
+ */
+export function mmUserSummary(hubWallet: string): Promise<MmUserSummary> {
+  return bounded({ label: "mm position", chainKey: HUB_CHAIN_KEY, timeoutMs: MM_RESERVES_TIMEOUT_MS }, async () => {
+    const { data } = sdk().sodax.moneyMarket;
+    const [{ reserves, formatted }, user] = await Promise.all([
+      heldReserves().value,
+      data.uiPoolDataProviderService.getUserReservesHumanized(hubWallet as `0x${string}`),
+    ]);
+    const summary = data.formatUserSummary(data.buildUserSummaryRequest(reserves, formatted, user));
+    // The SDK carries interest to the clock, which runs ahead of the last block: a little more than the pool pays out
+    // now, so a withdraw of all of it fails. The aToken's balance caps it.
+    const held = summary.userReservesData.filter(row => toBaseUnits(row.underlyingBalance, row.reserve.decimals) > 0n);
+    const [balances = []] =
+      held.length > 0
+        ? await hubBalances(
+            [hubWallet],
+            held.map(row => row.reserve.aTokenAddress),
+          )
+        : [];
+    const onChain = new Map(held.map((row, i) => [row, balances[i]]));
+    const rows = summary.userReservesData.flatMap(row => {
+      const { decimals, symbol, priceInUSD } = row.reserve;
+      const projected = toBaseUnits(row.underlyingBalance, decimals);
+      const balance = onChain.get(row) ?? projected;
+      const supplied = balance < projected ? balance : projected;
+      const borrowed = toBaseUnits(row.totalBorrows, decimals);
+      if (supplied === 0n && borrowed === 0n) return [];
+      const priced = usablePrice(priceInUSD) !== null;
+      return {
+        vault: row.underlyingAsset,
+        symbol,
+        decimals,
+        supplied,
+        suppliedUsd: priced ? toNumber(row.underlyingBalanceUSD) : null,
+        borrowed,
+        borrowedUsd: priced ? toNumber(row.totalBorrowsUSD) : null,
+        usedAsCollateral: row.usageAsCollateralEnabledOnUser,
+      };
+    });
+    // The SDK's "-1": no debt, where the pool's own figure is unbounded.
+    const healthFactor = toNumber(summary.healthFactor);
+    return {
+      hubWallet,
+      healthFactor: healthFactor < 0 ? null : healthFactor,
+      collateralUsd: toNumber(summary.totalCollateralUSD),
+      debtUsd: toNumber(summary.totalBorrowsUSD),
+      availableToBorrowUsd: toNumber(summary.availableBorrowsUSD),
+      liquidationThreshold: toNumber(summary.currentLiquidationThreshold),
+      loanToValue: toNumber(summary.currentLoanToValue),
+      eModeCategoryId: summary.userEmodeCategoryId,
+      rows,
+    };
+  });
+}
+
+/**
+ * Whether a hub asset is a SODAX vault token itself (sodaUSDC, …), as the SDK tells one: it moves as it is, so no vault
+ * takes it in or holds a share of it.
+ */
+export const isVaultHubAsset = (hubAsset: string): boolean =>
+  sdk().sodax.config.isSodaVaultHubAsset(hubAsset as `0x${string}`);
+
+// A `maxDeposit` from here up is read as no cap (`room: null`): the largest uint256 is how a contract spells one, and
+// no token amount comes near 2^255. Every token read live so far had a real cap, far below it.
+const NO_DEPOSIT_CAP = 2n ** 255n;
+
+/**
+ * Each chain's share of a vault: for every packaged money market token whose `vault` this is, whether the vault takes
+ * it, the room under its cap and what the vault holds of it. The vault token itself, which the hub lists as a token
+ * too, is left out: it is supplied and paid out as it is, so the vault holds no share of it and caps none. One bounded
+ * read on the hub; fails as a bare error.
+ */
+export function vaultShares(vault: string): Promise<VaultShare[]> {
+  return bounded({ label: "vault shares", chainKey: HUB_CHAIN_KEY, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+    const { sdk: lib, sodax } = sdk();
+    const tokens = Object.entries(sodax.moneyMarket.getSupportedTokens()).flatMap(([chainKey, list]) =>
+      list
+        .filter(token => sameHex(token.vault, vault) && !isVaultHubAsset(token.hubAsset))
+        .map(token => ({ chainKey, token })),
+    );
+    if (tokens.length === 0) return [];
+    const client = sodax.hubProvider.publicClient;
+    const [infos, reserves] = await Promise.all([
+      lib.EvmVaultTokenService.getTokenInfos(
+        vault as `0x${string}`,
+        tokens.map(({ token }) => token.hubAsset),
+        client,
+      ),
+      lib.EvmVaultTokenService.getVaultReserves(vault as `0x${string}`, client),
+    ]);
+    return tokens.map(({ chainKey, token }, i) => {
+      const { decimals, maxDeposit, isSupported } = infos[i];
+      const at = reserves.tokens.findIndex(asset => sameHex(asset, token.hubAsset));
+      // A hub asset the vault doesn't list holds nothing of it.
+      const held = at < 0 ? 0n : reserves.balances[at];
+      const room = maxDeposit >= NO_DEPOSIT_CAP ? null : maxDeposit > held ? maxDeposit - held : 0n;
+      return { chainKey, token: token.address, hubAsset: token.hubAsset, decimals, supported: isSupported, room, held };
+    });
+  });
+}
+
+// viem tells a contract's refusal from a failed request by the error's name, down its causes; the messages carry the
+// RPC URL.
+function isContractRevert(error: unknown): boolean {
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 8; cause = cause.cause, depth++) {
+    if (/^(ContractFunctionReverted|ContractFunctionZeroData|ExecutionReverted)Error$/.test(cause.name)) return true;
+  }
+  return false;
+}
+
+// The spoke asset manager's getter of its rate limit contract, and that contract's two reads: the SDK has neither.
+const RATE_LIMIT_ABI = [
+  {
+    type: "function",
+    name: "rateLimit",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "address" }],
+  },
+  {
+    type: "function",
+    name: "getAvailable",
+    stateMutability: "view",
+    inputs: [{ name: "token", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "tokenConfigs",
+    stateMutability: "view",
+    inputs: [{ name: "token", type: "address" }],
+    outputs: [
+      { name: "ratePerSecond", type: "uint256" },
+      { name: "lastUpdated", type: "uint256" },
+      { name: "available", type: "uint256" },
+      { name: "maxAvailable", type: "uint256" },
+    ],
+  },
+] as const;
+
+// Each spoke's rate limit contract, once read: it is set at deployment. A chain without one (`null`) is asked again.
+const rateLimitContracts = new TtlCache(Number.POSITIVE_INFINITY);
+
+function rateLimitContract(chainKey: string, read: () => Promise<`0x${string}`>): Promise<`0x${string}` | null> {
+  const contractOf = () =>
+    read().then(
+      contract => (ZERO_ADDRESS_PATTERN.test(contract) ? null : contract),
+      error => {
+        // An asset manager without the getter refuses the call; a failed request is still a failed read.
+        if (isContractRevert(error)) return null;
+        throw error;
+      },
+    );
+  return rateLimitContracts.shared(chainKey, contractOf, contract => contract !== null);
+}
+
+/**
+ * An EVM spoke's rate limit on a token, read on that chain: what can leave its asset manager now, the bucket's size
+ * and its refill. `null` where there is none to read: the chain isn't an EVM spoke, or its asset manager names no
+ * rate limit contract. Fails as a bare error.
+ */
+export async function spokeRateLimit(chainKey: string, token: string): Promise<RateLimit | null> {
+  const assetManager = asEvmAddress(chainConfigs[chainKey]?.addresses?.assetManager);
+  if (isHubChain(chainKey) || evmChainIdFor(chainKey) === undefined || !assetManager) return null;
+  return bounded({ label: "rate limit", chainKey, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+    const client = sdk().sodax.spoke.evm.getPublicClient(chainKey as EvmSpokeOnlyChainKey);
+    const contract = await rateLimitContract(chainKey, () =>
+      client.readContract({ address: assetManager as `0x${string}`, abi: RATE_LIMIT_ABI, functionName: "rateLimit" }),
+    );
+    if (!contract) return null;
+    const read = { address: contract, abi: RATE_LIMIT_ABI, args: [token as `0x${string}`] } as const;
+    // Two plain reads: not every spoke has the multicall contract a batched read needs.
+    const [available, config] = await Promise.all([
+      client.readContract({ ...read, functionName: "getAvailable" }),
+      client.readContract({ ...read, functionName: "tokenConfigs" }),
+    ]);
+    return { available, max: config[3], ratePerSecond: config[0] };
+  });
+}
+
+/** What `spender` may take of `owner`'s `token` on an EVM chain, in the token's base units. Fails as a bare error. */
+export function tokenAllowance(chainKey: string, token: string, owner: string, spender: string): Promise<bigint> {
+  return bounded({ label: "allowance", chainKey, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+    const { sdk: lib, sodax } = sdk();
+    const publicClient = isHubChain(chainKey)
+      ? sodax.hubProvider.publicClient
+      : sodax.spoke.evm.getPublicClient(chainKey as EvmSpokeOnlyChainKey);
+    return lib.Erc20Service.getAllowance({
+      token: token as `0x${string}`,
+      owner: owner as `0x${string}`,
+      spender: spender as `0x${string}`,
+      publicClient,
+    });
+  });
+}
+
+/** A supply or a repay as the SDK's `buildSupplyData` and `buildRepayData` take it. */
+export interface MmInParams {
+  srcChainKey: string;
+  /** The token sent, by its address on `srcChainKey`. */
+  token: string;
+  /** In that token's base units. */
+  amount: bigint;
+  /** The user's hub wallet, which gets the position or whose debt is repaid. */
+  hubWallet: string;
+}
+
+/** A withdraw or a borrow as the SDK's `buildWithdrawData` and `buildBorrowData` take it. */
+export interface MmOutParams {
+  /** The user's hub wallet, which holds the position. */
+  hubWallet: string;
+  dstChainKey: string;
+  /** The recipient on `dstChainKey`, as that chain spells an address: encoded here (`encodeRecipient`). */
+  dstAddress: string;
+  /** The token paid out, by its address on `dstChainKey`. */
+  token: string;
+  /** In that token's base units. */
+  amount: bigint;
+  /** A borrow's: the connection's, taken out of what is paid out. */
+  partnerFee?: { address: string; bps: number };
+}
+
+/**
+ * The call list the user's hub wallet runs for a supply or a repay, as the SDK builds it: pure, no read. `undefined` if
+ * the SDK can't (a token its config doesn't list).
+ */
+export function mmInPayload(action: MmInAction, params: MmInParams): string | undefined {
+  try {
+    const { moneyMarket, config } = sdk().sodax;
+    const chainKey = params.srcChainKey as SpokeChainKey;
+    // The SDK's supply and repay builders take any token of the chain; only the money market's own are built here.
+    if (!config.isMoneyMarketSupportedToken(chainKey, params.token)) return undefined;
+    const build = action === "supply" ? moneyMarket.buildSupplyData : moneyMarket.buildRepayData;
+    return build.call(moneyMarket, chainKey, params.token, params.amount, params.hubWallet as `0x${string}`);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The call list the user's hub wallet runs for a withdraw or a borrow, as the SDK builds it: pure, no read. `undefined`
+ * if the SDK can't (a token its config doesn't list, a recipient it can't encode).
+ */
+export function mmOutPayload(action: MmOutAction, params: MmOutParams): string | undefined {
+  try {
+    const { moneyMarket, config } = sdk().sodax;
+    const chainKey = params.dstChainKey as SpokeChainKey;
+    if (!config.isMoneyMarketSupportedToken(chainKey, params.token)) return undefined;
+    const hubWallet = params.hubWallet as `0x${string}`;
+    const recipient = encodeRecipient(chainKey, params.dstAddress) as `0x${string}` | undefined;
+    if (!recipient) return undefined;
+    if (action === "withdraw") {
+      return moneyMarket.buildWithdrawData(hubWallet, recipient, params.token, params.amount, chainKey);
+    }
+    // The SDK charges a borrow the fee its instance is set up with (`partnerFee`, a getter): this one is built with the
+    // connection's, none without, as a swap is.
+    const withFee: typeof moneyMarket = Object.create(moneyMarket, {
+      partnerFee: { value: sdkPartnerFee(params.partnerFee) },
+    });
+    return withFee.buildBorrowData(hubWallet, recipient, params.token, params.amount, chainKey);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The pool reserve the SDK's call list for `action` acts on, and so the reserve the pool's event names: the token's
+ * vault, except that bnUSD is borrowed and repaid on its debt reserve (`getBorrowReserve`, `buildRepayData`). Config
+ * only; the token is one a call list was built for.
+ */
+export function mmPoolReserve(action: MmAction, token: ChainToken): string {
+  const { vault } = bridgeToken(token);
+  const { bnUSD, bnUSDVault } = moneyMarketConfig;
+  return (action === "borrow" || action === "repay") && sameHex(vault, bnUSDVault) ? bnUSD : vault;
+}
+
+/** A deposit from a spoke to the user's hub wallet, carrying a supply's or a repay's call list. */
+export interface MmDepositParams {
+  srcChainKey: string;
+  srcAddress: string;
+  /** The token sent, by its address on `srcChainKey`. */
+  token: string;
+  /** In that token's base units. */
+  amount: bigint;
+  hubWallet: string;
+  /** The call list, from `mmInPayload`. */
+  payload: string;
+}
+
+/**
+ * The deposit transaction for a supply or a repay, as the SDK's `spoke.deposit` builds one: on a spoke `deposit` on its
+ * asset manager, to the hub wallet, carrying `payload`; on Sonic the wallet router's `route`, which pulls the token
+ * into the hub wallet (wraps native S) and runs `payload`. Unsigned and raw, with the SDK's own simulation off: the
+ * server runs its own (`simulateMmDeposit`, `simulateHubTxs`). `undefined` if the SDK can't.
+ */
+export async function buildMmDeposit(params: MmDepositParams): Promise<SwapTx | undefined> {
+  const { srcChainKey, hubWallet, ...rest } = params;
+  // An EVM transaction only: from another family the SDK builds that family's.
+  if (evmChainIdFor(srcChainKey) === undefined) return undefined;
+  const built = await buildDeposit({ srcChainKey, to: hubWallet, ...rest }).catch(() => undefined);
+  if (!isRecord(built)) return undefined;
+  const { to, value, data } = built as { to: string; value: bigint | string; data: string };
+  return { to, value: BigInt(value), data };
+}
+
+// JSON-RPC's "method not found" and "method not supported", as viem's errors carry them.
+const RPC_METHOD_MISSING: readonly unknown[] = [-32601, -32004];
+
+/**
+ * Whether the hub would run `txs`, sent on it in order from `from`: one is an `eth_call`, more an `eth_simulateV1`, so
+ * the approve a route pulls on counts before it is mined. From Sonic the wallet router runs the calls in the user's own
+ * transaction, and a call that fails reverts it whole. A yes or a no, never why; `undefined` where the RPC doesn't
+ * serve eth_simulateV1, which a retry doesn't change; fails as a bare error when it can't be run otherwise.
+ */
+export function simulateHubTxs(
+  from: string,
+  txs: readonly { to: string; value: bigint; data: string }[],
+): Promise<boolean | undefined> {
+  return bounded({ label: "hub simulation", chainKey: HUB_CHAIN_KEY, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+    const client = sdk().sodax.hubProvider.publicClient;
+    const account = from as `0x${string}`;
+    const calls = txs.map(({ to, value, data }) => ({ to: to as `0x${string}`, value, data: data as `0x${string}` }));
+    const [only, ...more] = calls;
+    if (!only) throw new Error("nothing to simulate");
+    try {
+      if (more.length === 0) {
+        await client.call({ account, ...only });
+        return true;
+      }
+      const { results } = await client.simulateCalls({ account, calls });
+      return results.length === calls.length && results.every(result => result.status === "success");
+    } catch (error) {
+      if (isContractRevert(error)) return false;
+      if (more.length > 0 && RPC_METHOD_MISSING.includes((error as { code?: unknown }).code)) {
+        logger.error(
+          { "sdk.call": "hub simulation", "chain.key": HUB_CHAIN_KEY, "error.type": errorName(error) },
+          "The hub's RPC doesn't serve eth_simulateV1",
+        );
+        return undefined;
+      }
+      // Named as its cause, which the chain read logs.
+      throw Object.assign(new Error("hub simulation not run"), { name: errorName(error) });
+    }
+  });
+}
+
+type SimulationResult = Awaited<ReturnType<ReturnType<typeof spokeClients>["simulateRecvMessage"]>>;
+
+/**
+ * The SDK's simulation result as a yes or a no. The hub's `simulateRecvMessage` reverts with "Simulation completed"
+ * when the calls ran (the SDK's `ok: true`). A no comes two ways, both `ok: false`: the call returned without that
+ * revert (the SDK's own "Function should have reverted" error), or the hub reverted for another reason (viem's revert
+ * error). Any other `ok: false` (a failed request, a timeout, params the SDK can't encode) is not an answer: it throws.
+ */
+function simulationVerdict(result: SimulationResult): boolean {
+  if (result.ok) return result.value;
+  const { error } = result;
+  const notCompleted = error instanceof Error && error.message.startsWith("Function should have reverted");
+  if (notCompleted || isContractRevert(error)) return false;
+  throw new Error("simulation not run");
+}
+
+/**
+ * Whether the hub would run a deposit's call list: the SDK's simulation of exactly this deposit, which needs no token
+ * in the wallet. A yes or a no, never why. Not from the hub itself, which the SDK refuses. Fails as a bare error when
+ * the simulation can't be run.
+ */
+export function simulateMmDeposit(params: MmDepositParams): Promise<boolean> {
+  const { srcChainKey, srcAddress, token, amount, hubWallet, payload } = params;
+  return bounded({ label: "deposit simulation", chainKey: HUB_CHAIN_KEY, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () =>
+    simulationVerdict(
+      await sdk().sodax.spoke.simulateDeposit({
+        srcChainKey: srcChainKey as SpokeChainKey,
+        srcAddress: srcAddress as GetAddressType<SpokeChainKey>,
+        token: token as GetTokenAddressType<SpokeChainKey>,
+        to: hubWallet as `0x${string}`,
+        amount,
+        data: payload as `0x${string}`,
+        raw: true,
+      }),
+    ),
+  );
+}
+
+/**
+ * Whether the hub would run a message's call list for a withdraw or a borrow, sent by `srcAddress` on `srcChainKey`
+ * to its own hub wallet: the SDK's simulation, a yes or a no, never why. Fails as a bare error when it can't be run.
+ */
+export function simulateMmMessage(params: {
+  srcChainKey: string;
+  srcAddress: string;
+  hubWallet: string;
+  payload: string;
+}): Promise<boolean> {
+  const { srcChainKey, srcAddress, hubWallet, payload } = params;
+  return bounded({ label: "message simulation", chainKey: HUB_CHAIN_KEY, timeoutMs: RPC_CALL_TIMEOUT_MS }, async () => {
+    const { sdk: lib, sodax } = sdk();
+    // As the SDK's own `sendMessage` simulates one: the hub wallet receiving `payload` from the sender's chain.
+    return simulationVerdict(
+      await sodax.spoke.simulateRecvMessage({
+        target: hubWallet as `0x${string}`,
+        srcChainId: getIntentRelayChainId(srcChainKey as SpokeChainKey),
+        srcAddress: lib.encodeAddress(srcChainKey as SpokeChainKey, srcAddress),
+        payload: payload as `0x${string}`,
+      }),
+    );
+  });
 }

@@ -1,12 +1,13 @@
 /**
  * How the submit_and_track tools (swap, bridge, leverage) follow a sent transaction: the backend's row
  * if it has one, else one submit with the data kept at prepare, then the row again on each later call. The record
- * says whose it is and the row says where it is; this server reads the source chain only to tell whether an EVM
- * transaction is the record's own (`sentTx.ts`), and remembers nothing between calls but when it first looked.
+ * says whose it is and the row says where it is; this server reads the source chain only to tell whether an EVM or a
+ * Solana transaction is the record's own (`sentTx.ts`), and remembers nothing between calls but when it first looked.
  *
  * The backend keys a row on its transaction alone, so nothing a row says is taken as a record's before the
  * transaction is shown to be that record's (`shown`): every read of a row goes through here (`ownRow`). Only an EVM
- * chain is read for that: elsewhere the row's own intent is all there is, and a row without one passes.
+ * chain and Solana are read for that (`readsSent`): elsewhere the row's own intent is all there is, and a row without
+ * one passes.
  *
  * Submitting is the backend's to dedupe: it keeps one row per transaction, so a repeat is harmless.
  */
@@ -15,7 +16,7 @@ import { callerKeyHash } from "../requestContext.js";
 import { readWhileWaiting } from "../trackWait.js";
 import { TtlCache } from "../ttlCache.js";
 import { alertOperator } from "./alerts.js";
-import { ActionError, NOUN, type Product, REJECTED, SERVICE } from "./errors.js";
+import { ActionError, ID_FIELD, NOUN, type Product, REJECTED, SERVICE } from "./errors.js";
 import { type Records, type StoredRecord, waitedUntil } from "./recordStore.js";
 import { ask } from "./recovery.js";
 import { type Mark, type SentTx, checkSent } from "./sentTx.js";
@@ -38,12 +39,18 @@ export interface Followed<T extends StoredRecord, Row> {
   submit(sent: Sent<T>): Promise<void>;
   /** A way on after submit-tx refused the transaction for good, if the product has one. */
   refused?(sent: Sent<T>, now: number): Promise<FollowState | undefined>;
-  /** What this record's own transaction carries on an EVM chain (`checkSent`). */
+  /** What this record's own transaction carries, on a chain it is read on (`checkSent`). */
   mark(sent: Sent<T>): Mark;
   /** Whether the row is this record's, where the row itself says: the service keys a row on its transaction alone. */
   belongs?(sent: Sent<T>, row: Row): boolean | undefined;
   /** The state the row says; it may ask the service one thing more (a filled swap's arrival). */
   toState(sent: Sent<T>, row: Row, now: number): FollowState | Promise<FollowState>;
+  /**
+   * The state of a transaction that ran where it was sent, once shown to be the record's own: one with no row of its
+   * own to wait for (a money market action from Sonic, which hands only a payout to another chain on to the relay).
+   * `undefined`: submit it.
+   */
+  ran?(sent: Sent<T>, now: number): Promise<FollowState | undefined>;
   /** Epoch ms past which one still waiting is a person's to look at. */
   waitUntil(record: T, trackedSince: number): number;
 }
@@ -122,18 +129,23 @@ export function afterSend(error: unknown, product: Product): unknown {
  * A transaction that can't be the one to submit: the right hash is asked for. That nothing is to be sent again is the
  * decision's to say, which knows a send came before (`errorDecision`).
  */
-function wrongTx(of: Product, chain: string, reason: "reverted" | "no_log" | "unseen" | "other"): ActionError {
+function wrongTx(of: Product, source: Source, reason: "reverted" | "no_log" | "unseen" | "other"): ActionError {
   const product = NOUN[of];
-  const which = `It is the hash of the ${product} transaction the wallet sent on ${chain}: not the approve's, and from a batch, the transaction hash wallet_getCallsStatus reports, not the batch id.`;
-  const id = of === "bridge" ? "bridgeId" : "quoteId";
+  const chain = source.chain.name;
+  // An approve and a batch are an EVM wallet's.
+  const evm = source.adapter.family === "EVM";
+  const which = evm
+    ? `It is the hash of the ${product} transaction the wallet sent on ${chain}: not the approve's, and from a batch, the transaction hash wallet_getCallsStatus reports, not the batch id.`
+    : `It is the hash of the ${product} transaction the wallet sent on ${chain}, as the wallet shows it.`;
+  const id = ID_FIELD[of];
   const [message, explain] = {
     reverted: [
       `That transaction failed on ${chain}.`,
-      `A transaction that failed moved nothing: the wallet may show another for this ${product} (a retry, or the ${product} step after an approve). Only if it shows none may the user prepare a new ${product}. ${which}`,
+      `A transaction that failed moved nothing: the wallet may show another for this ${product} (a retry${evm ? `, or the ${product} step after an approve` : ""}). Only if it shows none may the user prepare a new ${product}. ${which}`,
     ],
     no_log: [
       `That transaction on ${chain} isn't a SODAX ${product}.`,
-      `It succeeded but sent nothing to SODAX. ${which}`,
+      `${evm ? "It succeeded but sent" : "It sent"} nothing to SODAX. ${which}`,
     ],
     unseen: [
       `${chain}'s node doesn't show that transaction yet.`,
@@ -204,11 +216,11 @@ async function shown<T extends StoredRecord, Row>(
   }
   // It carries this record's transfer (else `other`), so a row naming another intent followed another one in it.
   if (onChain === "multiple") return "multiple_messages";
-  if (belongs === false) throw wrongTx(of.product, source.chain.name, "other");
+  if (belongs === false) throw wrongTx(of.product, source, "other");
   if (onChain === "ok") verified.set(memo, true);
   if (belongs === true || onChain === "ok") return "ok";
   if (onChain === "not_mined" || onChain === "unseen") return onChain;
-  throw wrongTx(of.product, source.chain.name, onChain);
+  throw wrongTx(of.product, source, onChain);
 }
 
 /**
@@ -286,8 +298,10 @@ async function read<T extends StoredRecord, Row>(
   if (onChain === "unseen") {
     // Waited for by its own clock: past it the hash is most likely wrong.
     if (stillAwaited(source, txHash, now)) return NOT_MINED;
-    throw wrongTx(product, source.chain.name, "unseen");
+    throw wrongTx(product, source, "unseen");
   }
+  const ran = await of.ran?.(sent, now);
+  if (ran) return bounded(ran);
 
   try {
     await of.submit(sent);

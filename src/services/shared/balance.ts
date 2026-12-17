@@ -2,6 +2,7 @@
 
 import { recipientReady, stellarRecipientCheckable, walletBalance } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
+import { toolsetLabel } from "../toolsets.js";
 import { TtlCache } from "../ttlCache.js";
 import { chainRead } from "./chain.js";
 import { ActionError } from "./errors.js";
@@ -58,7 +59,7 @@ export async function readBalances(
   if (!native)
     throw new ActionError(
       "UPSTREAM_UNAVAILABLE",
-      `The ${catalog.product} token list has no native token for ${chain.name}.`,
+      `The ${toolsetLabel(catalog.product)} token list has no native token for ${chain.name}.`,
     );
   const address = checkAddress(input.address, chain, "address", catalog.product);
   const asked = input.token ? resolveExactly(catalog, chain.key, input.token, "token").token : undefined;
