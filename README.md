@@ -47,9 +47,9 @@ Works with Claude, Cursor, VS Code, Windsurf, ChatGPT, and other MCP-compatible 
 gemini mcp add --scope user --transport http sodax https://mcp.sodax.com/mcp
 ```
 
-The Quick Start config works in Gemini CLI's settings too; older versions take `httpUrl` in place of `url`. For the swap
-tools, add `-H "x-api-key: <your key>"` (see API Key): `--scope user` keeps the key in your user settings, not in the
-project's, which may be committed.
+The Quick Start config works in Gemini CLI's settings from v0.21.0. Through v0.20.0 a `url` is read as SSE, so use
+`httpUrl` in its place there. For the swap tools, add `-H "x-api-key: <your key>"` (see API Key): `--scope user`
+keeps the key in your user settings, not in the project's, which may be committed.
 
 ### Cline and Roo Code
 
