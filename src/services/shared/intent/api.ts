@@ -7,6 +7,7 @@
 
 import { HUB_CHAIN_KEY } from "@sodax/types";
 import { z } from "zod";
+import { TX_HASH_PATTERN } from "../../../constants.js";
 import { HttpError, fetchJson, fetchJsonOrNull, routeOf } from "../../http.js";
 import { logger, redact } from "../../logger.js";
 import type { PartnerFee } from "../../partnerFee.js";
@@ -14,7 +15,7 @@ import { ActionError, type ActionErrorCode, NOUN, type Product } from "../errors
 import { withoutIds } from "../evmTx.js";
 import { type Recovery, ask } from "../recovery.js";
 import type { IntentOperation } from "./records.js";
-import { FILL_TX_HASH, type Intent, type SubmitTxStatus, UINT, submitTxStatusSchema } from "./types.js";
+import { type Intent, type SubmitTxStatus, UINT, submitTxStatusSchema } from "./types.js";
 
 const TIMEOUT_MS = 15_000;
 
@@ -150,7 +151,7 @@ export async function submitTx(
 const packetSchema = z.object({
   status: z.literal("executed"),
   dstChainId: z.union([z.number(), z.string()]),
-  dstTxHash: z.string().regex(FILL_TX_HASH),
+  dstTxHash: z.string().regex(TX_HASH_PATTERN),
 });
 // Under this server's own timeout: the route waits on the relay for as long as it's told.
 const PACKET_WAIT_MS = 8_000;

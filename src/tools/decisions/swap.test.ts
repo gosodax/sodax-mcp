@@ -367,7 +367,7 @@ describe("errorDecision", () => {
 
   it.each<[string, Recovery | undefined, NextAction["type"]]>([
     ["asked for", ask("amount", { name: "toToken", optional: true }), "ask_user"],
-    ["the user's to see to", { kind: "user_acts", question: "Can you raise it?", after: "resume" }, "ask_user"],
+    ["the user's to see to", { kind: "user_acts", question: "Can you raise it?" }, "ask_user"],
     ["nothing to try", undefined, "done"],
   ])("moves on from a refusal with %s as a %s", (_name, recovery, expected) => {
     expect(type(failing(new ActionError("SWAP_REJECTED", "No.", { recovery }), "sodax_swap_prepare"))).toBe(expected);
@@ -387,7 +387,7 @@ describe("errorDecision", () => {
 
   it("makes the same call again once the user has seen to what only they can", () => {
     const trustline = new ActionError("SWAP_REJECTED", "No.", {
-      recovery: { kind: "user_acts", question: "Can you raise it?", after: "resume" },
+      recovery: { kind: "user_acts", question: "Can you raise it?" },
     });
     expect(failing(trustline, "sodax_swap_prepare").nextAction).toMatchObject({
       type: "ask_user",
@@ -415,7 +415,7 @@ describe("errorDecision", () => {
 
   it("sends a cancel built wrong to the help desk, and refuses one before anything was sent", () => {
     const cancel = find("sodax_swap_cancel SWAP_MISMATCH");
-    expect(cancel).toMatchObject({ nextAction: { type: "done", outcome: "unknown" }, terminal: true });
+    expect(cancel).toMatchObject({ nextAction: { type: "done" }, terminal: true, outcome: "unknown" });
     expect(cancel.nextStep).toContain(SODAX_HELP_DESK);
     const prepare = find("sodax_swap_prepare SWAP_MISMATCH");
     expect(prepare).toMatchObject({ nextAction: { type: "done" }, terminal: true });
@@ -452,7 +452,7 @@ describe("errorDecision", () => {
   ])("never ends in a new swap after a send: %s", (_name, recovery) => {
     for (const tool of AFTER_SEND) {
       const decision = failing(new ActionError("SWAP_REJECTED", "No.", { recovery }), tool);
-      expect(decision).toMatchObject({ terminal: true, nextAction: { type: "done", outcome: "unknown" } });
+      expect(decision).toMatchObject({ terminal: true, outcome: "unknown", nextAction: { type: "done" } });
       expect(decision.nextStep).toContain(SODAX_HELP_DESK);
     }
   });

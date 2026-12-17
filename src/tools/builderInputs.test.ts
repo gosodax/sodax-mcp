@@ -22,9 +22,7 @@ function stubApi(bodies: Record<string, unknown> = {}, chains: string[] | null =
   });
 }
 
-// SODAX API routes only: the docs proxy has calls of its own.
-const apiPaths = () =>
-  fetchSpy.mock.calls.map(([input]) => new URL(String(input)).pathname).filter(path => !path.endsWith("/mcp"));
+const apiPaths = () => fetchSpy.mock.calls.map(([input]) => new URL(String(input)).pathname);
 const relayParams = () =>
   fetchSpy.mock.calls
     .filter(([input]) => String(input).endsWith("/relay/"))

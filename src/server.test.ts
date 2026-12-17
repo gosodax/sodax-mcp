@@ -5,9 +5,9 @@ import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } fr
 import { createServer, seedToolRegistry } from "./server.js";
 import { logger } from "./services/logger.js";
 import { type ToolSelection, type Toolsets, describeProfiles, selectToolsets } from "./services/profiles.js";
-import { readSwitches } from "./services/toolsets.js";
+import { TOOLSET_NAMES, perToolset, readSwitches } from "./services/toolsets.js";
 
-// With the docs MCP unreachable only the docs meta-tools register, so the list is stable.
+// The network is down: a tool that calls out fails.
 beforeEach(() => {
   // What fetch rejects with when the network is down.
   vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("fetch failed"));
@@ -19,7 +19,7 @@ afterEach(() => {
 
 /** A client connected in memory to a server with these toolsets. */
 async function connect(toolsets: ToolSelection, takesPartnerFee = false): Promise<Client> {
-  const server = await createServer(toolsets, undefined, takesPartnerFee);
+  const server = createServer(toolsets, undefined, takesPartnerFee);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: "test", version: "0.0.0" });
@@ -213,6 +213,23 @@ describe("instructions", () => {
     );
   });
 
+  // Each of the 32 connections: every tool its instructions or tool list name is one it serves; a family
+  // (`sodax_swap_*`), one it serves some of.
+  const CONNECTIONS = Array.from({ length: 2 ** TOOLSET_NAMES.length }, (_, bits) => {
+    const toolsets = perToolset(toolset => ((bits >> TOOLSET_NAMES.indexOf(toolset)) & 1) === 1);
+    return [TOOLSET_NAMES.filter(toolset => toolsets[toolset]).join(" + ") || "nothing", toolsets] as const;
+  });
+  it.each(CONNECTIONS)("on %s, name only tools the connection serves, as its tool list does", async (_on, toolsets) => {
+    const client = await connect(toolsets);
+    const tools = client.getServerCapabilities()?.tools ? (await client.listTools()).tools : [];
+    const text = `${client.getInstructions() ?? ""} ${JSON.stringify(tools)}`;
+    await client.close();
+    const served = tools.map(tool => tool.name);
+    const isServed = (name: string) =>
+      name.endsWith("*") ? served.some(tool => tool.startsWith(name.slice(0, -1))) : served.includes(name);
+    expect([...new Set(text.match(/\b(?:sodax|docs)_[a-z_]*\*?/g))].filter(name => !isServed(name))).toEqual([]);
+  });
+
   it("send a builder connection's money market questions to the money market tools", async () => {
     const both = await instructions({ builder: true, swap: false, bridge: false, leverage: false, moneyMarket: true });
     expect(both).toContain("use `sodax_mm_position`, not `sodax_get_user_position` (which takes a hub wallet)");
@@ -327,7 +344,6 @@ describe("server.json", () => {
     tools: { name: string; description: string }[];
   };
 
-  // The proxied docs tools change with docs.sodax.com, so only the docs meta-tools are listed.
   it("lists every static tool a keyed connection gets with no switch set, and nothing else", async () => {
     const served = (await toolList({ builder: true, ...readSwitches({}) })).map(tool => tool.name);
     expect(meta.tools.map(tool => tool.name).sort()).toEqual(served.sort());

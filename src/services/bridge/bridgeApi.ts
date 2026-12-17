@@ -17,12 +17,13 @@ import type {
   CreateBridgeIntentResponseV2,
 } from "@sodax/types";
 import { z } from "zod";
-import { EVM_ADDRESS_PATTERN, SODAX_BRIDGE_BASE_URL } from "../../constants.js";
+import { EVM_ADDRESS_PATTERN, SODAX_BRIDGE_BASE_URL, TX_HASH_PATTERN } from "../../constants.js";
 import { HttpError, fetchJson, fetchJsonOrNull, routeOf } from "../http.js";
 import { logger, redact } from "../logger.js";
 import type { PartnerFee } from "../partnerFee.js";
 import { ActionError } from "../shared/errors.js";
 import { type EvmTx, asEvmTx, withoutIds } from "../shared/evmTx.js";
+import { userActs } from "../shared/recovery.js";
 import { type SdkBridgeRequest, bridgeWireParams } from "../sodax.js";
 
 // Above bridge-api's own 15 s deadline on a build's chain reads, so its 504 arrives before our timeout.
@@ -54,9 +55,6 @@ const submitSchema = accepting<BridgeSubmitTxResponseV2>()(
   z.object({ success: z.boolean(), data: z.object({ status: z.enum(["inserted", "duplicate"]) }).optional() }),
 );
 
-// A transaction hash as any chain spells it: never free text.
-const DELIVERY_TX_HASH = /^[A-Za-z0-9:_-]{1,128}$/;
-
 // Only what tracking acts on: `userMessage` and `failureReason` are upstream text and stay out. A hash that doesn't
 // look like one is dropped, not passed on.
 const statusSchema = accepting<BridgeSubmitTxStatusResponseV2>()(
@@ -68,7 +66,7 @@ const statusSchema = accepting<BridgeSubmitTxStatusResponseV2>()(
       abandonedAt: z.string().max(64).optional(),
       // Where the relay delivered the transaction: the hub tx from a spoke, the destination chain's own from Sonic,
       // in that chain's spelling (base58 on Solana, a txid without 0x on Bitcoin).
-      result: z.object({ dstIntentTxHash: z.string().regex(DELIVERY_TX_HASH).optional().catch(undefined) }).optional(),
+      result: z.object({ dstIntentTxHash: z.string().regex(TX_HASH_PATTERN).optional().catch(undefined) }).optional(),
     }),
   }),
 );
@@ -200,11 +198,7 @@ function toActionError(error: unknown, route: string): ActionError {
       explain:
         "That key was made before bridging was added: a new one carries it. An organisation's Owner or Admin creates one in the partner portal, https://portal.sodax.com (API keys, then Create key).",
       details: { reason: "missing_bridge_scope" },
-      recovery: {
-        kind: "user_acts",
-        question: "Can you connect with a new SODAX API key that allows bridging, then tell me?",
-        after: "resume",
-      },
+      recovery: userActs("Can you connect with a new SODAX API key that allows bridging, then tell me?"),
     });
   }
   if (status === 401 || status === 403) {

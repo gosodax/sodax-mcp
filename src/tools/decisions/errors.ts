@@ -75,7 +75,7 @@ type Resolved =
   | { kind: "retry"; call: Call; afterSec: number }
   | { kind: "ask"; fields: AskedField[]; call: Call }
   | { kind: "pick"; question: string; options: { label: string; call: Call }[] }
-  | { kind: "user_acts"; question: string; resume?: Call }
+  | { kind: "user_acts"; question: string; resume: Call }
   | { kind: "call"; call: Call; change: CallChange }
   | { kind: "balance"; call: Call }
   | { kind: "end"; why: "over" | "kept_failing" };
@@ -175,7 +175,6 @@ function resolve(failure: ActionError, context: FailureContext, product: Product
       return { kind: "pick", question: recovery.question ?? pickQuestion(recovery.field), options };
     }
     case "user_acts": {
-      if (recovery.after === "end") return { kind: "user_acts", question: recovery.question };
       const resume = same();
       const problem = unfit(resume);
       return problem ? fault(problem) : { kind: "user_acts", question: recovery.question, resume };
@@ -251,7 +250,6 @@ function render(
         askOptions(resolved.question, resolved.options),
       );
     case "user_acts":
-      if (!resolved.resume) return done(`${facts} Tell the user: ${resolved.question}`, sent ? "unknown" : undefined);
       return ongoing(
         `${facts} Ask the user to see to it, then call ${tool} again with the same arguments once they have.${noResend}`,
         askRetry(resolved.question, resolved.resume),

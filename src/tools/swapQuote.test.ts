@@ -37,6 +37,8 @@ vi.mock("../services/sodax.js", async importOriginal => {
     userHubWallet: vi.fn(async () => `0x${"c".repeat(40)}`),
     blockNumber: vi.fn(async () => 1n),
     recipientReady: vi.fn(actual.recipientReady),
+    // A named NEAR recipient exists: its native balance reads (null would mean no account).
+    walletBalance: vi.fn(async () => 0n),
     rebuildSwapTx: vi.fn(actual.rebuildSwapTx),
     // A non-EVM swap tx is built here by the SDK, which reads that chain.
     buildDeposit: vi.fn(async () => SUI_RAW_TX),

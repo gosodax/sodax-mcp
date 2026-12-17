@@ -35,7 +35,7 @@ describe("what follows a tracked swap", () => {
 
   it("calls the same tool again with the full arguments while the swap waits", () => {
     const waiting = STATES.filter(s => s.status === "pending" || s.status === "in_progress");
-    for (const state of waiting.filter(s => !("stage" in s && s.stage === "cancelling"))) {
+    for (const state of waiting) {
       expect(swap(state)).toMatchObject({
         terminal: false,
         nextAction: {
@@ -48,11 +48,31 @@ describe("what follows a tracked swap", () => {
     }
   });
 
-  it("follows a sent cancel with the cancel tool, which also hands it on", () => {
-    expect(swap({ status: "in_progress", stage: "cancelling", retryAfterSec: 15 })).toMatchObject({
+  it("follows a sent cancel with the track tool, never another cancel", () => {
+    const cancelling = swap({ status: "in_progress", stage: "cancelling", retryAfterSec: 15 });
+    expect(cancelling).toMatchObject({
       terminal: false,
-      nextAction: { type: "call_tool", tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID }, afterSec: 15 },
+      nextAction: {
+        type: "call_tool",
+        tool: "sodax_swap_submit_and_track",
+        args: { txHash: TX, quoteId: ID },
+        afterSec: 15,
+      },
     });
+    expect(cancelling.nextStep).toContain("must not send another cancel");
+    // As the cancel tool said: a cancel that doesn't land leaves the swap to its refund.
+    expect(cancelling.nextStep).toContain("otherwise the swap will be refunded there after its deadline");
+  });
+
+  it("waits for the refund, before the deadline too, never saying it has passed", () => {
+    const refunding = swap({ status: "in_progress", stage: "refunding", retryAfterSec: 15 });
+    expect(refunding).toMatchObject({
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_swap_submit_and_track", args: { txHash: TX, quoteId: ID } },
+    });
+    expect(refunding.nextStep).toContain("on their own after its deadline");
+    expect(refunding.nextStep).not.toContain("has passed");
+    expect(JSON.stringify(refunding.nextAction)).not.toContain("cancel");
   });
 
   it("says arrived only when the arrival is confirmed", () => {
@@ -74,32 +94,30 @@ describe("what follows a tracked swap", () => {
   });
 
   it("offers a cancel only for funds that wait in an open intent", () => {
-    expect(swap({ status: "failed", funds: "cancel_to_recover" })).toMatchObject({
+    const recover = swap({ status: "failed", funds: "cancel_to_recover" });
+    expect(recover).toMatchObject({
       terminal: false,
       nextAction: {
         type: "ask_user",
         options: [{ label: "Cancel the swap", call: { tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID } } }],
       },
     });
+    // Unfilled, it is refunded after its deadline anyway: a cancel only makes it sooner.
+    expect(recover.nextStep).toContain("on their own after its deadline");
+    expect(recover.nextStep).toContain("sooner");
     expect(swap({ status: "failed", funds: "returned" })).toMatchObject({ terminal: true, outcome: "cancelled" });
     expect(swap({ status: "failed", funds: "returning" })).toMatchObject({ terminal: true, outcome: "refunding" });
   });
 
   it("sends a swap a person must look at to the help desk, and ends the calls", () => {
-    const held = swap({ status: "needs_support", reason: "failed", alerted: false });
-    expect(held).toMatchObject({ terminal: true, outcome: "held", nextAction: { type: "done", outcome: "held" } });
+    const held = swap({ status: "needs_support", reason: "failed" });
+    expect(held).toMatchObject({ terminal: true, outcome: "held", nextAction: { type: "done" } });
     expect(held.nextStep).toContain(`give the transaction hash ${TX} and this result's requestId to`);
-    expect(swap({ status: "needs_support", reason: "submit_refused", alerted: true })).toMatchObject({
-      nextAction: { type: "done", outcome: "held" },
+    expect(swap({ status: "needs_support", reason: "submit_refused" })).toMatchObject({
+      outcome: "held",
+      nextAction: { type: "done" },
     });
-    expect(swap({ status: "needs_support", reason: "stalled", alerted: false })).toMatchObject({ outcome: "unknown" });
-  });
-
-  it("says the hub ran it and the pool didn't, with nothing coming back by itself", () => {
-    const refused = swap({ status: "needs_support", reason: "hub_refused", alerted: true });
-    expect(refused).toMatchObject({ terminal: true, outcome: "held" });
-    expect(refused.nextStep).toContain("the lending pool did not carry it out, and nothing moves back by itself");
-    expect(refused.nextStep).toContain(`give the transaction hash ${TX}`);
+    expect(swap({ status: "needs_support", reason: "stalled" })).toMatchObject({ outcome: "unknown" });
   });
 
   it("asks for the quoteId when the record is gone, keeping the hash", () => {
@@ -111,6 +129,12 @@ describe("what follows a tracked swap", () => {
         answer: { fields: [{ name: "quoteId" }], call: { tool: "sodax_swap_submit_and_track", args: { txHash: TX } } },
       },
     });
+  });
+
+  it("says the operators were alerted when a swap stalls", () => {
+    const stalled = swap({ status: "needs_support", reason: "stalled" });
+    expect(stalled).toMatchObject({ terminal: true, outcome: "unknown" });
+    expect(stalled.nextStep).toContain("SODAX's operators were alerted");
   });
 });
 
@@ -135,7 +159,7 @@ describe("what follows a tracked bridge", () => {
 
 describe("what follows a cancel", () => {
   const RESULTS = CANCEL_RESULTS;
-  const SENT = ["cancelling", "cancelled", "cancel_unconfirmed"];
+  const SENT = ["cancelling", "cancelled"];
   /** The one result of that status (and, not cancellable, of that reason). */
   const one = (status: string, reason?: string) => {
     const found = RESULTS.find(
@@ -150,6 +174,7 @@ describe("what follows a cancel", () => {
     expect(contractBreaks(decision, { from: "sodax_swap_cancel", sends: result.status === "ready" })).toEqual([]);
     expect(asksToResend(decision.nextStep)).toBe(false);
     if (decision.terminal) expect(decision.outcome).toBeDefined();
+    expect(decision.nextStep).not.toMatch(/refunded by/);
   });
 
   it("keeps a sent cancel's hash in the call that asks for the right quoteId", () => {
@@ -183,6 +208,41 @@ describe("what follows a cancel", () => {
       const { nextAction } = cancelDecision(result);
       expect(nextAction.type).not.toBe("wallet_send");
     }
-    expect(cancelDecision(one("cancel_unconfirmed"))).toMatchObject({ terminal: true, outcome: "unknown" });
+  });
+
+  it("follows a kept cancel with track, as handed over", () => {
+    const decision = cancelDecision(one("cancelling"));
+    expect(decision).toMatchObject({
+      terminal: false,
+      nextAction: {
+        type: "call_tool",
+        tool: "sodax_swap_submit_and_track",
+        args: { txHash: TX, quoteId: ID },
+        afterSec: 15,
+      },
+    });
+    expect(decision.nextStep).toContain("handed over");
+    expect(decision.nextStep).toContain("will be refunded");
+    expect(decision.nextStep).not.toContain("is cancelled");
+  });
+
+  it.each(["not_submitted", "too_late"])("has track follow one with nothing to cancel yet (%s)", reason => {
+    const decision = cancelDecision(one("not_cancellable", reason));
+    expect(decision).toMatchObject({
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_swap_submit_and_track", args: { txHash: TX, quoteId: ID } },
+    });
+    if (reason === "too_late") expect(decision.nextStep).toContain("will be refunded");
+  });
+
+  it("asks for the cancel again shortly while the intent hasn't reached the hub", () => {
+    expect(cancelDecision(one("not_cancellable", "not_on_hub_yet"))).toMatchObject({
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_swap_cancel", args: { txHash: TX, quoteId: ID }, afterSec: 30 },
+    });
+  });
+
+  it.each(["solved", "cancelled", "refunding"])("ends with one there is nothing to cancel for (%s)", reason => {
+    expect(cancelDecision(one("not_cancellable", reason))).toMatchObject({ terminal: true });
   });
 });

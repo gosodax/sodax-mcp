@@ -1,79 +1,58 @@
 /**
- * SODAX Docs MCP Proxy Service
- *
- * Connects to the SODAX developer-docs MCP server at docs.sodax.com and proxies
- * its documentation tools through this server, so conceptual questions
- * ("is chain X supported?", "how does the bridge module work?") land on live
- * docs search instead of the model's stale training priors.
+ * The SODAX docs MCP client: the two docs.sodax.com tools this server serves, calls proxied to them, and a probe of
+ * whether docs.sodax.com still lists them.
  *
  * History: docs.sodax.com migrated from GitBook to Mintlify. The old
  * `/~gitbook/mcp` endpoint now returns HTTP 405; this proxy targets the
  * Mintlify endpoint `/mcp` (MCP protocol 2025-06-18, SSE-framed HTTP).
  */
 
+import { notifyError } from "./discord.js";
 import { BadResponseError, HttpError, timedFetch } from "./http.js";
 import { logger } from "./logger.js";
 import { failedResult, markFailure } from "./toolFailure.js";
 
 // SODAX docs MCP endpoint (Mintlify). The retired GitBook endpoint was
 // `https://docs.sodax.com/~gitbook/mcp` and now 405s.
-const DOCS_MCP_URL = "https://docs.sodax.com/mcp";
+export const DOCS_MCP_URL = "https://docs.sodax.com/mcp";
 const DOCS_TIMEOUT_MS = 30_000;
 const DOCS_PROTOCOL_VERSION = "2025-06-18";
-
-/**
- * Only these upstream tools are proxied. The docs MCP is an untrusted,
- * third-party-operated surface whose tool set can change without notice, so we
- * register a fixed allowlist rather than whatever it happens to return: this
- * keeps the write-capable `submit_feedback` tool it also exposes out of our
- * read-only server, and stops a compromised/altered upstream from introducing
- * arbitrary attacker-named tools into clients. New read tools are added here
- * deliberately after review.
- */
-const DOCS_TOOL_ALLOWLIST: ReadonlySet<string> = new Set(["search_sodax_docs", "query_docs_filesystem_sodax_docs"]);
-
-// Cache for tools list (refresh every 10 minutes)
-let cachedTools: DocsTool[] | null = null;
-let toolsCacheTime = 0;
-const TOOLS_CACHE_DURATION = 10 * 60 * 1000; // 10 minutes
-
-// Negative cache. createServer() awaits fetchDocsTools() on EVERY /mcp and /sse
-// request, so without a back-off a failed or empty fetch would make each request
-// re-run the initialize + tools/list round-trips (up to 30s each when upstream
-// hangs). After a failed or empty fetch we serve whatever is cached (possibly
-// nothing) for this long before trying upstream again. Startup warm-up and
-// docs_refresh bypass it via `force` / refreshDocsTools().
-const FAILED_FETCH_BACKOFF_MS = 60 * 1000;
-let lastFailedFetchAt = 0;
-
-// Concurrent per-request servers would otherwise start overlapping fetches whose
-// completions race on the shared state above — e.g. a slow failure finishing
-// after a success re-sets lastFailedFetchAt and leaves health false for the whole
-// TTL. So at most one fetch runs at a time and concurrent callers share it.
-// clearDocsCache() (tests only) bumps the generation, so a fetch already in
-// flight when it runs is discarded rather than overwriting the cleared state.
-let inFlight: Promise<DocsTool[]> | null = null;
-let generation = 0;
-
-// docs_refresh is open to every caller, so it reaches upstream at most once per
-// window. It never clears the cache: other requests keep the current tools.
-const REFRESH_MIN_INTERVAL_MS = 60 * 1000;
-let lastRefreshAt = 0;
 
 // MCP session id, if the docs server issues one via the `Mcp-Session-Id`
 // response header. Mintlify currently answers statelessly (no session), so this
 // stays null; captured and echoed back defensively in case that changes.
 let sessionId: string | null = null;
 
+/** A docs.sodax.com tool this server serves: each param is a required string, keyed to its description. */
 export interface DocsTool {
   name: string;
   description: string;
-  inputSchema: {
-    type: string;
-    properties?: Record<string, unknown>;
-    required?: string[];
-  };
+  params: Record<string, string>;
 }
+
+/**
+ * The docs MCP tools served, as docs.sodax.com declares them; `pnpm check:docs` diffs them with upstream's.
+ * A fixed list: the write-capable `submit_feedback` it also lists stays out of this read-only server.
+ */
+export const DOCS_TOOLS: readonly DocsTool[] = [
+  {
+    name: "search_sodax_docs",
+    description:
+      "Search across the SODAX Docs knowledge base to find relevant information, code examples, API references, and guides. Use this tool when you need to answer questions about SODAX Docs, find specific documentation, understand how features work, or locate implementation details. The search returns contextual content with titles and direct links to the documentation pages. If you need the full content of a specific page, use the query_docs_filesystem tool to `head` or `cat` the page path (append `.mdx` to the path returned from search — e.g. a result at `/some/page` is read with `head -200 /some/page.mdx`).",
+    params: {
+      query: "Search query",
+    },
+  },
+  {
+    name: "query_docs_filesystem_sodax_docs",
+    description:
+      'Run a read-only shell-like query against a virtualized, in-memory filesystem rooted at `/` that contains ONLY the SODAX Docs documentation pages. This is NOT a shell on any real machine — nothing runs on the user\'s computer, the server host, or any network. The filesystem is a sandbox backed by documentation chunks.\n\nThis is how you read documentation pages: there is no separate "get page" tool. To read a page, pass its `.mdx` path to `head` or `cat` — a page at the URL path `/some/page` lives at `/some/page.mdx`. To search the docs with exact keyword or regex matches, use `rg`. To understand the docs structure, use `tree` or `ls`.\n\n**Paths are specific to this site — never guess them.** Discover real paths with `tree / -L 2`, `ls /`, or the search tool before reading. If a path does not exist, that only means the guess was wrong; it does NOT mean the topic is undocumented — use `rg -il "keyword" /` to find where it is covered.\n\n**Workflow:** Start with the search tool for broad or conceptual queries like "how to authenticate" or "rate limiting". Use this tool when you need exact keyword/regex matching, structural exploration, or to read the full content of a specific page by path.\n\nSupported commands: rg (ripgrep), grep, find, tree, ls, cat, head, tail, stat, wc, sort, uniq, cut, sed, jq, plus basic text utilities. No writes, no network, no process control. Run `--help` on any command for usage.\n\nEach call is STATELESS: the working directory always resets to `/` and no shell variables, aliases, or history carry over between calls. If you need to operate in a subdirectory, chain commands in one call with `&&` or pass absolute paths (e.g., `cd /some-directory && ls` or `ls /some-directory`). Do NOT assume that `cd` in one call affects the next call.\n\nExamples (replace the placeholder paths with real ones from `tree` or search):\n- `tree / -L 2` — see the top-level directory layout\n- `rg -il "rate limit" /` — find all files mentioning "rate limit"\n- `rg -C 3 "apiKey" /some-directory/` — show matches with 3 lines of context around each hit\n- `head -80 /some/page.mdx` — read the top 80 lines of a specific page\n- `head -80 /page-one.mdx /page-two.mdx /section/page-three.mdx` — read multiple pages in one call\n- `cat /some/page.mdx` — read a full page when you need everything\n\nOutput is truncated to 30KB per call. Prefer targeted `rg -C` or `head -N` over broad `cat` on large files. To read only the relevant sections of a large file, use `rg -C 3 "pattern" /path/file.mdx`. Batch multiple file reads into a single `head` or `cat` call whenever possible.\n\nWhen referencing pages in your response to the user, convert filesystem paths to URL paths by removing the `.mdx` extension. For example, `/some/page.mdx` becomes `/some/page`.',
+    params: {
+      command:
+        'A shell command to run against the virtualized documentation filesystem (e.g., `rg -il "keyword" /`, `tree / -L 2`, `head -80 /path/file.mdx`).',
+    },
+  },
+];
 
 export interface DocsToolResult {
   content: Array<{
@@ -193,88 +172,67 @@ async function initializeConnection(): Promise<void> {
   }
 }
 
-/**
- * Fetch available (allowlisted) tools from the docs MCP server
- */
-export async function fetchDocsTools(options: { force?: boolean } = {}): Promise<DocsTool[]> {
-  // Return cached tools if still valid. An EMPTY cache is deliberately not
-  // treated as a valid hit: caching `[]` (upstream up but no allowlisted tools,
-  // e.g. a tool rename) would otherwise poison the cache for the full TTL, so an
-  // empty result is only held for the short FAILED_FETCH_BACKOFF_MS window, and
-  // warmDocsCache's startup retries pass `force` to skip even that.
-  if (cachedTools && cachedTools.length > 0 && Date.now() - toolsCacheTime < TOOLS_CACHE_DURATION) {
-    return cachedTools;
-  }
-  if (!options.force && Date.now() - lastFailedFetchAt < FAILED_FETCH_BACKOFF_MS) {
-    return cachedTools || [];
-  }
-
-  return inFlight ?? startFetch();
+/** Upstream's tools/list; throws when the docs MCP doesn't answer. */
+export async function listDocsTools(): Promise<{ name: string; description?: string; inputSchema?: unknown }[]> {
+  await initializeConnection();
+  const result = (await sendMcpRequest("tools/list")) as
+    | { tools?: { name: string; description?: string; inputSchema?: unknown }[] }
+    | undefined;
+  return result?.tools ?? [];
 }
 
-/**
- * Re-fetch the docs tools for docs_refresh, bypassing the TTL and the failure
- * back-off at most once per REFRESH_MIN_INTERVAL_MS; otherwise same as fetchDocsTools().
- * `fetched` is false when the result came from the cache instead of upstream.
- */
-export async function refreshDocsTools(): Promise<{ tools: DocsTool[]; fetched: boolean }> {
-  if (inFlight) return { tools: await inFlight, fetched: true };
-  if (Date.now() - lastRefreshAt < REFRESH_MIN_INTERVAL_MS) return { tools: await fetchDocsTools(), fetched: false };
-  lastRefreshAt = Date.now();
-  return { tools: await startFetch(), fetched: true };
-}
-
-function startFetch(): Promise<DocsTool[]> {
-  const attempt = fetchAndApply(generation);
-  inFlight = attempt;
-  attempt.finally(() => {
-    if (inFlight === attempt) inFlight = null;
-  });
-  return attempt;
-}
-
-async function fetchAndApply(gen: number): Promise<DocsTool[]> {
+async function listsServedTools(): Promise<boolean> {
   try {
-    // Initialize connection first
-    await initializeConnection();
-
-    // Fetch tools list
-    const result = (await sendMcpRequest("tools/list")) as { tools: DocsTool[] };
-    const upstream = result.tools || [];
-    const allowed = upstream.filter(t => DOCS_TOOL_ALLOWLIST.has(t.name));
-
-    const dropped = upstream.filter(t => !DOCS_TOOL_ALLOWLIST.has(t.name)).map(t => t.name);
-    if (dropped.length > 0) {
-      logger.debug({ dropped }, "docs MCP: ignoring non-allowlisted upstream tools");
-    }
-
-    if (gen !== generation) return allowed; // cache was cleared mid-fetch; don't apply
-    cachedTools = allowed;
-    toolsCacheTime = Date.now();
-
-    if (cachedTools.length > 0) {
-      lastFailedFetchAt = 0;
-      logger.debug({ "tool.count": cachedTools.length }, "Fetched tools from SODAX docs MCP");
-    } else {
-      lastFailedFetchAt = Date.now();
-      logger.warn({ "upstream.tool_count": upstream.length }, "SODAX docs MCP returned no allowlisted tools");
-    }
-    return cachedTools;
-  } catch (error) {
-    logger.error({ err: error }, "Failed to fetch SODAX docs tools");
-    if (gen === generation) lastFailedFetchAt = Date.now();
-    // Return cached tools even if expired, or empty array
-    return cachedTools || [];
+    const listed = await listDocsTools();
+    return DOCS_TOOLS.every(({ name }) => listed.some(tool => tool.name === name));
+  } catch {
+    return false; // the request's own "Upstream call" record says why
   }
 }
+
+// docs_health and docs_refresh are open to every caller: the docs MCP is probed at most once a minute.
+const PROBE_MIN_INTERVAL_MS = 60_000;
+// The last minute's probe, kept while it runs so concurrent callers share it.
+let lastProbe: { at: number; up: Promise<boolean> } | undefined;
+// The latest probe's answer, for /health and the heartbeat; false until one finishes.
+let docsUp = false;
+
+/** Whether docs.sodax.com answers and lists every served tool; `fresh` is false when the last minute's probe answered. */
+export async function probeDocs(): Promise<{ up: boolean; fresh: boolean }> {
+  if (lastProbe && Date.now() - lastProbe.at < PROBE_MIN_INTERVAL_MS) return { up: await lastProbe.up, fresh: false };
+  const probe = { at: Date.now(), up: listsServedTools() };
+  lastProbe = probe;
+  const up = await probe.up;
+  // A probe can outlast the minute (three requests of up to 30 s each): only the latest one sets the answer.
+  if (lastProbe === probe) docsUp = up;
+  return { up, fresh: true };
+}
+
+// /health and the heartbeat read the latest probe; this keeps it at most 10 minutes old.
+const WATCH_INTERVAL_MS = 10 * 60_000;
+
+/** Probes docs.sodax.com now, alerting when it doesn't list the docs tools, and every 10 minutes after. */
+export function watchDocs(): void {
+  void probeDocs().then(({ up }) => {
+    if (!up) {
+      void notifyError(
+        "SDK docs proxy unavailable at startup",
+        `${DOCS_MCP_URL} doesn't list the docs tools: they are served, but docs_* calls fail until it does.`,
+      );
+    }
+  });
+  setInterval(() => void probeDocs(), WATCH_INTERVAL_MS).unref();
+}
+
+/** The latest probe's answer and the served tool count; no request. */
+export const docsHealth = () => ({ healthy: docsUp, toolCount: DOCS_TOOLS.length });
 
 /**
  * Call a tool on the docs MCP server
  */
 export async function callDocsTool(toolName: string, args: Record<string, unknown>): Promise<DocsToolResult> {
-  // Defence in depth: never forward a call to a non-allowlisted upstream tool,
-  // even if a caller somehow constructs the name.
-  if (!DOCS_TOOL_ALLOWLIST.has(toolName)) {
+  // Defence in depth: never forward a call to a tool outside DOCS_TOOLS, even if a caller constructs the name.
+  if (!DOCS_TOOLS.some(tool => tool.name === toolName)) {
     return {
       content: [{ type: "text", text: `Unknown docs tool: ${toolName}` }],
       isError: true,
@@ -302,54 +260,4 @@ export async function callDocsTool(toolName: string, args: Record<string, unknow
     }
     return result;
   }
-}
-
-/**
- * Check if the docs MCP is reachable
- */
-export async function checkDocsHealth(): Promise<{ healthy: boolean; toolCount: number }> {
-  try {
-    await fetchDocsTools();
-    return getCachedDocsHealth();
-  } catch {
-    return { healthy: false, toolCount: 0 };
-  }
-}
-
-/**
- * Names of the currently cached docs tools WITHOUT triggering a network
- * fetch. Returns a fresh array of the cached tool names (even if expired), or an
- * empty array if nothing has been cached yet. Names are immutable strings and
- * the array is a copy, so callers cannot mutate the cache through it. Lets
- * display-count callers avoid blocking on a 30s docs request when the cache
- * is cold or expired.
- */
-export function getCachedDocsToolNames(): string[] {
-  return (cachedTools ?? []).map(t => t.name);
-}
-
-/**
- * Docs proxy health derived from the current cache WITHOUT a network fetch:
- * `healthy` is true only while tools are cached AND the most recent fetch
- * succeeded — a failed or empty refresh flips it to false even though the
- * stale tools stay cached and registered, so a docs endpoint that moves or
- * goes down after a good fetch is still reported. `toolCount` is the cached
- * proxy-tool count. Lets `/health` report proxy
- * status without blocking up to 30s on a live fetch when the docs MCP is
- * unreachable — unlike `checkDocsHealth()`, which awaits `fetchDocsTools()`.
- */
-export function getCachedDocsHealth(): { healthy: boolean; toolCount: number } {
-  const toolCount = cachedTools?.length ?? 0;
-  return { healthy: toolCount > 0 && lastFailedFetchAt === 0, toolCount };
-}
-
-/**
- * Clear the tools cache. Tests only: docs_refresh keeps the cache (refreshDocsTools).
- */
-export function clearDocsCache(): void {
-  cachedTools = null;
-  toolsCacheTime = 0;
-  lastFailedFetchAt = 0;
-  inFlight = null;
-  generation++;
 }

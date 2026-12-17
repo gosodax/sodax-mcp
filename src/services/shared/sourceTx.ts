@@ -11,6 +11,8 @@ import { HUB_CHAIN_KEY, getIntentRelayChainId } from "@sodax/types";
 const SEND_MESSAGE_SELECTOR = "0x6ea9cec9";
 /** The hub's relay id: every message to the hub goes there. */
 export const HUB_RELAY_ID = BigInt(getIntentRelayChainId(HUB_CHAIN_KEY));
+/** The hub's chain id, as the relay names it. */
+export const HUB_ID = HUB_RELAY_ID.toString();
 
 /** `sendMessage(dstChainId, dstAddress, payload)` calldata, decoded; `undefined` for anything else. */
 export function decodeSendMessage(

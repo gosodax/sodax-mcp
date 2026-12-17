@@ -20,7 +20,6 @@ import {
   type Priced,
   type ReadyIntent,
   checkIntent,
-  hubWalletOf,
   keepIntent,
   legOf,
   priceIntent,
@@ -36,6 +35,7 @@ import {
   chainConfigOf,
   checkNotHubWallet,
   checkSenderAddress,
+  hubWalletOf,
   resolveAddresses,
   resolveSide,
 } from "../shared/sides.js";
@@ -54,7 +54,7 @@ import {
   getWithdrawQuote,
   previewWithdraw,
 } from "./leverageApi.js";
-import { depositHubWallets, positions, sharesHeld } from "./position.js";
+import { depositChains, positions, sharesHeld } from "./position.js";
 import { type Vault, type VaultFacts, resolveVault, vaultFacts, withVaultSize } from "./vaults.js";
 
 export type Operation = IntentOperation;
@@ -149,10 +149,11 @@ export async function quoteDeposit(input: DepositInput, partnerFee?: PartnerFee)
     : undefined;
   const prepareNeeds: AddressField[] = fromAddress ? [] : ["fromAddress"];
   if (input.mode === "prepare" && !fromAddress) throw addressesNeeded(prepareNeeds, side.chain, to.chain, "leverage");
-  const isReady = input.mode === "prepare" && fromAddress !== undefined;
-  if (isReady) await LEVERAGE.records.checkRoom();
+  // Only a prepare reserves room, so watching a price can't use up the key's open quotes.
+  const ready = input.mode === "prepare" && fromAddress !== undefined;
+  if (ready) await LEVERAGE.records.checkRoom();
 
-  const quoted = await price("deposit", vault, {
+  const { priced, summary } = await price("deposit", vault, {
     from,
     to,
     amount,
@@ -165,12 +166,11 @@ export async function quoteDeposit(input: DepositInput, partnerFee?: PartnerFee)
         amount,
         partnerFee,
       }),
-    ...(isReady && { prepare: { source, deadlineMinutes: input.deadlineMinutes } }),
+    ...(ready && { prepare: { source, deadlineMinutes: input.deadlineMinutes } }),
     slippageBps: input.slippageBps,
   });
-  const { priced, summary } = quoted;
   const { deadline } = priced;
-  if (!isReady || deadline === undefined) {
+  if (!ready || deadline === undefined) {
     return { status: "price", ...summary, prepareNeeds, ...(fromAddress && { fromAddress }) };
   }
 
@@ -296,6 +296,57 @@ const moreThanHeld = (vault: Vault, held: bigint) => {
   });
 };
 
+const maxNeedsSender = () =>
+  new ActionError("INVALID_ADDRESS", 'A withdraw of "max" needs fromAddress: the shares held are read from it.', {
+    details: { field: "fromAddress" },
+    recovery: ask("fromAddress"),
+  });
+
+/** The sender, the hub wallet it deposited into, and that wallet's shares of the vault, in base units. */
+interface Holding {
+  fromAddress: string;
+  hubWallet: string;
+  shares: bigint;
+}
+
+/**
+ * The shares a withdraw sells and, given the sender, what its hub wallet holds. Holding none is the first answer,
+ * before any trouble counting the amount; "max" is every share held, so it needs the sender.
+ */
+async function sharesToSell(
+  vault: Vault,
+  chain: ChainInfo,
+  { amount, unit }: Pick<WithdrawInput, "amount" | "unit">,
+  sender: string | undefined,
+): Promise<{ shares: bigint; holding?: Holding }> {
+  const max = isMax(amount);
+  if (max && !sender) throw maxNeedsSender();
+  const [held, asked] = await Promise.allSettled([
+    sender ? sharesHeld(chain, sender, vault).then(read => ({ fromAddress: sender, ...read })) : undefined,
+    max ? undefined : sharesFor(vault, amount, unit),
+  ]);
+  if (held.status === "rejected") throw held.reason;
+  const holding = held.value;
+  if (holding?.shares === 0n) throw await noShares(vault, chain, holding.fromAddress);
+  if (asked.status === "rejected") throw asked.reason;
+  const shares = asked.value ?? holding?.shares ?? 0n;
+  if (shares === 0n) throw zeroOutput(false);
+  if (holding && shares > holding.shares) throw moreThanHeld(vault, holding.shares);
+  return { shares, holding };
+}
+
+/**
+ * A prepare's sender, hub wallet and recipient, once the store has room. `notHub` refuses any hub wallet of the signer's
+ * as the recipient (a deposit's result names one; a withdraw paid there reaches no wallet), awaited before the build.
+ */
+async function readyToSign(holding: Holding | undefined, toAddress: string | undefined, needed: () => ActionError) {
+  if (!holding || !toAddress) throw needed();
+  await LEVERAGE.records.checkRoom();
+  const notHub = checkNotHubWallet(toAddress, holding.fromAddress, depositChains, "toAddress");
+  notHub.catch(() => {});
+  return { ...holding, toAddress, notHub };
+}
+
 /**
  * A vault's shares out to a token on a chain, signed on the chain and from the address that deposited them: their hub
  * wallet holds the shares and creates the intent, so nothing leaves the user's wallet.
@@ -310,50 +361,16 @@ export async function quoteWithdraw(input: WithdrawInput): Promise<LeverageQuote
   checkWithdrawTo(side.chain);
   const from = shareLeg(vault, chain);
   const to = legOf(side);
-  const { fromAddress, toAddress, missing } = resolveAddresses(input, {
-    from: chain,
-    to: side,
-    source,
-    product: "leverage",
-  });
-  const max = isMax(input.amount);
-  // The shares held are read from the hub wallet, which only the sender's address names. A recipient is asked for
-  // after them: holding none is the first answer.
-  if (!fromAddress && (input.mode === "prepare" || max)) {
-    throw input.mode === "prepare"
-      ? addressesNeeded(missing, chain, side.chain, "leverage")
-      : new ActionError("INVALID_ADDRESS", 'A withdraw of "max" needs fromAddress: the shares held are read from it.', {
-          details: { field: "fromAddress" },
-          recovery: ask("fromAddress"),
-        });
-  }
-
-  // Read together; holding none is the answer before any trouble counting the amount.
-  const [held, asked] = await Promise.allSettled([
-    fromAddress ? sharesHeld(chain, fromAddress, vault) : undefined,
-    max ? undefined : sharesFor(vault, input.amount, input.unit),
-  ]);
-  if (held.status === "rejected") throw held.reason;
-  const holding = held.value;
-  if (fromAddress && holding?.shares === 0n) throw await noShares(vault, chain, fromAddress);
-  if (asked.status === "rejected") throw asked.reason;
-  const shares = asked.value ?? holding?.shares ?? 0n;
-  if (shares === 0n) throw zeroOutput(false);
-  if (holding && shares > holding.shares) throw moreThanHeld(vault, holding.shares);
-  if (input.mode === "prepare" && missing.length > 0) throw addressesNeeded(missing, chain, side.chain, "leverage");
-  const isReady = input.mode === "prepare" && fromAddress !== undefined && toAddress !== undefined;
-  if (isReady) await LEVERAGE.records.checkRoom();
-  // A deposit's result names a hub wallet as its toAddress, the signer's from any chain a deposit starts from: a
-  // withdraw paid to one reaches no wallet. Read beside the price, and refused before anything is built.
-  const notHub =
-    isReady && fromAddress && toAddress
-      ? checkNotHubWallet(toAddress, () => depositHubWallets(fromAddress), "toAddress")
-      : undefined;
-  notHub?.catch(() => {});
+  const addresses = resolveAddresses(input, { from: chain, to: side, source, product: "leverage" });
+  const needed = () => addressesNeeded(addresses.missing, chain, side.chain, "leverage");
+  // The shares are read from the hub wallet only the sender names: a prepare needs it first, and a recipient after them.
+  if (input.mode === "prepare" && !addresses.fromAddress) throw needed();
+  const { shares, holding } = await sharesToSell(vault, chain, input, addresses.fromAddress);
+  const ready = input.mode === "prepare" ? await readyToSign(holding, addresses.toAddress, needed) : undefined;
 
   // One read for the summary and a no-route refusal alike.
   const read = readFacts(vault);
-  const quoted = await price(
+  const { priced, summary } = await price(
     "withdraw",
     vault,
     {
@@ -373,19 +390,22 @@ export async function quoteWithdraw(input: WithdrawInput): Promise<LeverageQuote
         }).catch(async (error: unknown) => {
           throw withVaultSize(error, await read);
         }),
-      ...(isReady && { prepare: { source, deadlineMinutes: input.deadlineMinutes } }),
+      ...(ready && { prepare: { source, deadlineMinutes: input.deadlineMinutes } }),
       slippageBps: input.slippageBps,
     },
     read,
   );
-  const { priced, summary } = quoted;
   const { deadline } = priced;
-  if (!isReady || !holding || deadline === undefined) {
-    const given = { ...(fromAddress && { fromAddress }), ...(input.toAddress && toAddress && { toAddress }) };
-    return { status: "price", ...summary, prepareNeeds: missing, ...given };
+  if (!ready || deadline === undefined) {
+    // The addresses given, which preparing takes again: a recipient defaulted to the sender isn't one.
+    const given = {
+      ...(addresses.fromAddress && { fromAddress: addresses.fromAddress }),
+      ...(input.toAddress && { toAddress: addresses.toAddress }),
+    };
+    return { status: "price", ...summary, prepareNeeds: addresses.missing, ...given };
   }
-  const { hubWallet } = holding;
-  await notHub;
+  const { fromAddress, toAddress, hubWallet } = ready;
+  await ready.notHub;
 
   checkPinnedConfig(chain.key, config, source);
   const [recipient, built] = await Promise.all([

@@ -167,6 +167,8 @@ export const MONEY_MARKET_HELP = helpWith("a money market supply, borrow, repay 
 export const EVM_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
 export const ZERO_ADDRESS_PATTERN = /^0x0{40}$/i;
 export const EVM_TX_HASH_PATTERN = /^0x[0-9a-fA-F]{64}$/;
+// A transaction hash as any chain spells it: never free text.
+export const TX_HASH_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
 // 64 hex characters, 0x or not: a Stellar or Injective tx hash, or as well a private key.
 export const HEX_64 = /^(?:0x)?([0-9a-fA-F]{64})$/;
 // Base58's characters, for a character class: no 0, O, I or l.

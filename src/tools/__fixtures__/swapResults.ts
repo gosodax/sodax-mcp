@@ -21,7 +21,9 @@ const SUMMARY = {
   quotedAt: LATER,
 };
 
-export const PRICE = { ...SUMMARY, status: "price", prepareNeeds: ["fromAddress"] } as unknown as SwapQuote;
+export const PRICE = { ...SUMMARY, status: "price", prepareNeeds: ["fromAddress"] } satisfies SwapQuote;
+
+const tx = (to: string) => ({ from: "0xUser", to, value: "0x0", data: "0x", chainId: "0xa4b1" });
 
 export const READY = {
   ...SUMMARY,
@@ -36,11 +38,20 @@ export const READY = {
   toAddress: "0xuser",
   checks: { balance: "not_checked", recipient: "ok" },
   steps: [
-    { kind: "approve", chainId: 42161, tx: {}, approves: { spender: "0xspender", amount: "5", symbol: "USDC" } },
-    { kind: "swap", chainId: 42161, tx: {} },
+    {
+      kind: "approve",
+      chainId: 42161,
+      tx: tx("0xusdc"),
+      approves: { token: "0xusdc", spender: "0xspender", amount: "5", symbol: "USDC" },
+    },
+    { kind: "swap", chainId: 42161, tx: tx("0xspender") },
   ],
-  batch: { replaces: ["approve", "swap"], method: "wallet_sendCalls", params: [] },
-} as unknown as SwapQuote;
+  batch: {
+    replaces: ["approve", "swap"],
+    method: "wallet_sendCalls",
+    params: [{ version: "2.0.0", chainId: "0xa4b1", from: "0xUser", atomicRequired: true }],
+  },
+} satisfies SwapQuote;
 
 export const failure = (
   code: ActionErrorCode,

@@ -35,7 +35,7 @@ import {
   startKeyCheck,
 } from "./services/apiKeyVerification.js";
 import { isDiscordConfigured, notifyError, notifyServerStarted, notifyServerStopping } from "./services/discord.js";
-import { fetchDocsTools, getCachedDocsHealth } from "./services/docsProxy.js";
+import { DOCS_MCP_URL, docsHealth, watchDocs } from "./services/docsProxy.js";
 import {
   type SseLease,
   SseSessionLimiter,
@@ -79,59 +79,12 @@ import { ActionError } from "./services/shared/errors.js";
 import { swapCatalogAgeSec } from "./services/shared/intent/catalog.js";
 import { type RpcOverride, initSodax, parseRpcOverrides } from "./services/sodax.js";
 import { getIntegratedNetworksCount } from "./services/sodaxApi.js";
-import { getStaticToolCounts, getToolNamesByModule } from "./services/toolRegistry.js";
+import { getToolCounts, getToolNamesByModule } from "./services/toolRegistry.js";
 import { readSwitches, toolsetLabel } from "./services/toolsets.js";
 import { TRACK_WAIT_SEC } from "./services/trackWait.js";
-import { getCachedDocsToolNames } from "./tools/docsProxy.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-
-// SDK docs proxy state
-let docsInitAttempts = 0;
-const MAX_DOCS_RETRIES = 3;
-const DOCS_RETRY_DELAY = 5000; // 5 seconds
-
-/**
- * Warm the SDK docs tools cache at startup with retry logic.
- * Tools are cached in the service layer and reused by createServer().
- */
-async function warmDocsCache(retryCount = 0): Promise<boolean> {
-  docsInitAttempts++;
-  const attempt = retryCount + 1;
-  logger.info({ attempt, max: MAX_DOCS_RETRIES }, "SDK docs proxy init attempt");
-
-  try {
-    // force: each startup attempt must reach upstream, not the failure back-off.
-    const tools = await fetchDocsTools({ force: true });
-
-    if (tools.length > 0) {
-      logger.info({ "tool.count": tools.length }, "SDK docs proxy initialized");
-      return true;
-    }
-    logger.warn("SDK docs returned 0 tools");
-  } catch (error) {
-    logger.warn({ err: error, attempt }, "SDK docs proxy attempt failed");
-  }
-
-  // Retry if we haven't exceeded max attempts
-  if (retryCount < MAX_DOCS_RETRIES - 1) {
-    logger.info({ "retry.delay_ms": DOCS_RETRY_DELAY }, "Retrying SDK docs proxy init");
-    await new Promise(resolve => setTimeout(resolve, DOCS_RETRY_DELAY));
-    return warmDocsCache(retryCount + 1);
-  }
-
-  logger.warn({ "retry.max_attempts": MAX_DOCS_RETRIES }, "SDK docs proxy unavailable; meta-tools still available");
-  // Alert loudly: a dead docs proxy silently degrades conceptual answers (see
-  // the Mintlify migration incident). Best-effort — no-op if Discord isn't set.
-  void notifyError(
-    "SDK docs proxy unavailable at startup",
-    new Error(
-      `docs MCP (https://docs.sodax.com/mcp) returned no tools after ${MAX_DOCS_RETRIES} attempts. docs_* documentation tools are NOT registered; conceptual 'is X supported?' answers may regress.`,
-    ),
-  );
-  return false;
-}
 
 /** `rpcOverrides`: the RPC overrides the swap tools read through, already checked. */
 async function runStdio(rpcOverrides: Record<string, RpcOverride>, switches: Switches): Promise<void> {
@@ -146,7 +99,7 @@ async function runStdio(rpcOverrides: Record<string, RpcOverride>, switches: Swi
     logger.warn("API_KEY_ENFORCEMENT is ignored over stdio: the key is checked only for its shape");
   }
   if (keyStatus === "malformed") logger.warn("SODAX_API_KEY is not a SODAX API key (sodax_…); calls go out keyless");
-  // Before the docs warm-up, so a refused profile or partner fee fails fast.
+  // First, so a refused profile fails fast.
   const toolsets = selectToolsets(profileFromArgs(process.argv.slice(2), process.env), {
     apiKey: keyStatus,
     switches,
@@ -162,14 +115,11 @@ async function runStdio(rpcOverrides: Record<string, RpcOverride>, switches: Swi
   }
   const partnerFee = partnerFeeFromEnv(process.env);
 
-  // Warm SDK docs cache before creating server; a swap-only server has no docs tools.
-  if (toolsets.builder) {
-    logger.info("Initializing SODAX docs proxy...");
-    await warmDocsCache();
-  }
+  // A swap-only server has no docs tools.
+  if (toolsets.builder) watchDocs();
 
   setFallbackRequestContext({ apiKey, partnerFee });
-  const server = await createServer(toolsets, undefined, !!partnerFee);
+  const server = createServer(toolsets, undefined, !!partnerFee);
   const transport = new StdioServerTransport();
   await server.connect(transport);
   logger.info(
@@ -195,19 +145,18 @@ async function runHTTP(rpcOverrides: Record<string, RpcOverride>, switches: Swit
   if (process.env.SODAX_PARTNER_FEE_ADDRESS || process.env.SODAX_PARTNER_FEE_BPS) {
     logger.warn("SODAX_PARTNER_FEE_* is ignored over HTTP: each client sets its own partner fee");
   }
-  // Before the warm-up, so a missing verifier token fails fast.
+  // Before anything starts, so a missing verifier token fails fast.
   const keyCheckConfig = parseKeyCheckConfig(process.env);
-  // Warm the SDK docs cache, and load the SDK while the swap or bridge tools are on: any keyed connection can get them.
+  // Load the SDK while the swap or bridge tools are on: any keyed connection can get them.
   const keyedTools = KEYED_TOOLSETS.some(toolset => switches[toolset]);
-  logger.info("Initializing SODAX docs proxy...");
   const [keyChecker] = await Promise.all([
     keyCheckConfig && startKeyCheck(keyCheckConfig),
     openRecordStores(switches),
     keyedTools ? initSodax(rpcOverrides) : undefined,
-    warmDocsCache(),
   ]);
 
   seedToolRegistry({ builder: true, ...switches });
+  watchDocs();
 
   listen(
     createHttpApp(switches, keyChecker),
@@ -314,7 +263,7 @@ function logMcpRequests(req: Request, res: Response, next: NextFunction): void {
 }
 
 /**
- * The routes and their guards, without the docs warm-up or a listener, so a test can serve them.
+ * The routes and their guards, without the docs probe or a listener, so a test can serve them.
  * `keyChecker`: the running API key check; none while API_KEY_ENFORCEMENT is off.
  */
 export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Express {
@@ -381,11 +330,7 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
     } catch (error) {
       logger.warn({ err: error }, "Failed to fetch integrated networks count for landing page");
     }
-    // Non-blocking: derive the docs count from the warmed cache so a cold or
-    // expired SDK docs cache can't stall the landing page on a 30s fetch — it
-    // renders with the cached (or meta-only) count instead.
-    const sdkDocsToolCount = getCachedDocsToolNames().length;
-    res.type("html").send(renderLandingPage(landingTemplate, { networks, sdkDocsToolCount }));
+    res.type("html").send(renderLandingPage(landingTemplate, { networks }));
   };
 
   app.get("/", serveLandingPage);
@@ -394,17 +339,6 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
   app.use(express.static(join(__dirname, "public")));
 
   app.get("/health", async (_req: Request, res: Response) => {
-    // Non-blocking: read SDK docs health/tool counts from the warmed cache so a
-    // cold or expired cache can't stall the health check on a 30s SDK docs fetch
-    // (orchestrators treat a slow /health as unhealthy). warmDocsCache() and
-    // per-request servers keep the cache fresh; docs_health does the live probe.
-    const docsHealth = getCachedDocsHealth();
-    const docsToolNames = getCachedDocsToolNames();
-    // Per-group breakdown derived from the tool registry. `api` covers backend
-    // + solver tools; `relay` the intent-relay tools; `swap` the swap profile;
-    // `sdkDocs` the dynamic SDK docs proxy.
-    const { total: staticToolCount, ...staticToolCounts } = getStaticToolCounts();
-    const sdkDocsToolCount = docsToolNames.length;
     // Live integrated-networks count (ICON filtered out), mirroring the
     // frontend. Best-effort: a backend hiccup must not fail the health check,
     // so this stays null and callers fall back to the evergreen floor.
@@ -430,15 +364,10 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
       version: SERVER_VERSION,
       uptime_seconds: Math.floor(process.uptime()),
       networks,
-      tools: {
-        total: staticToolCount + sdkDocsToolCount,
-        ...staticToolCounts,
-        sdkDocs: sdkDocsToolCount,
-      },
-      sdkDocsProxy: {
-        healthy: docsHealth.healthy,
-        toolCount: docsHealth.toolCount,
-      },
+      // From the tool registry: `api` the backend and solver tools, `relay`, each keyed toolset, `sdkDocs`; the docs
+      // proxy's health is the latest probe (no request here).
+      tools: getToolCounts(),
+      sdkDocsProxy: docsHealth(),
       // The prepared swaps, bridges and vault swaps kept for their track and cancel calls: in memory a restart loses
       // them (README, Operating the swap tools).
       ...Object.fromEntries(await stores),
@@ -456,7 +385,7 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
     asyncHandler(async (req: Request, res: Response) => {
       const connection = resolveConnection(req, res, switches, keyChecker);
       if (!connection) return;
-      const requestServer = await createServer(
+      const requestServer = createServer(
         connection.toolsets,
         getRequestContext().clientId,
         !!connection.context.partnerFee,
@@ -536,7 +465,7 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
         return;
       }
 
-      const sseServer = await createServer(
+      const sseServer = createServer(
         connection.toolsets,
         getRequestContext().clientId,
         !!connection.context.partnerFee,
@@ -588,12 +517,7 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
   );
 
   app.get("/api", async (_req: Request, res: Response) => {
-    // Non-blocking: docs tool list from the warmed cache (see /health) so a cold
-    // or expired SDK docs cache can't stall the response on a 30s fetch.
-    const docsTools = getCachedDocsToolNames();
-    // Current proxy health, so recovery after startup (a later request or
-    // docs_refresh) and a failed refresh after a good start are both reflected.
-    const docsConnected = getCachedDocsHealth().healthy;
+    const docsConnected = docsHealth().healthy;
 
     // Best-effort live network count for the description; evergreen fallback.
     let networks: number | null = null;
@@ -613,20 +537,13 @@ export function createHttpApp(switches: Switches, keyChecker?: KeyChecker): Expr
         select: "?profile=<name> or the x-sodax-profile header",
         ...describeProfiles(switches),
       },
-      // Tool lists derived from the tool registry; sdkDocs reflects the live
-      // SDK docs proxy list.
-      tools: {
-        ...getToolNamesByModule(),
-        sdkDocs: docsTools,
-      },
+      // From the tool registry.
+      tools: getToolNamesByModule(),
       sdkDocsProxy: {
-        source: "https://docs.sodax.com/mcp",
-        description: "SDK documentation tools are proxied from docs.sodax.com (Mintlify) and update automatically",
+        source: DOCS_MCP_URL,
+        description: "SDK documentation tools are proxied from docs.sodax.com (Mintlify)",
         status: docsConnected ? "connected" : "unavailable",
-        initAttempts: docsInitAttempts,
-        hint: docsConnected
-          ? "docs_* tools are ready to use"
-          : "Use docs_list_tools or docs_refresh to check availability",
+        hint: docsConnected ? "docs_* tools are ready to use" : "Use docs_health or docs_refresh to check availability",
       },
     });
   });
@@ -714,7 +631,7 @@ export function serverGauges(): () => Record<string, unknown> {
       "process.memory.heap_used_bytes": heapUsed,
       "event_loop.delay_p99_ms": Math.round(delayP99Ms * 10) / 10,
       "swap_catalog.age_s": swapCatalogAgeSec(),
-      "docs_proxy.healthy": getCachedDocsHealth().healthy,
+      "docs_proxy.healthy": docsHealth().healthy,
       "keyset.age_s": keyset?.snapshotAgeMs === undefined ? undefined : Math.round(keyset.snapshotAgeMs / 1000),
       "keyset.poll_failures": keyset?.consecutivePollFailures,
     };

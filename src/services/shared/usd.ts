@@ -10,7 +10,7 @@ import type { OraclePrice } from "../../types.js";
 import { runWithRequestContext, withoutCredentials } from "../requestContext.js";
 import { bounded } from "../sodax.js";
 import { getSolverOracle } from "../solver.js";
-import { HUB_RELAY_ID } from "./sourceTx.js";
+import { HUB_ID } from "./sourceTx.js";
 
 const MAX_PRICE_AGE_MS = 60 * 60 * 1000;
 // The quote waits on this next to the Swaps API quote; it mustn't hold the quote up.
@@ -45,7 +45,7 @@ export async function usdValue(hubAsset: string, amount: string): Promise<number
       typeof p.priceUsd === "number" &&
       // A price of zero or less is the oracle having none: valued at $0, an output would be refused as off market.
       p.priceUsd > 0 &&
-      p.chainId === String(HUB_RELAY_ID) &&
+      p.chainId === HUB_ID &&
       sameHex(p.address, hubAsset),
   );
   // Written so a missing or NaN timestamp counts as stale.

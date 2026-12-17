@@ -116,6 +116,7 @@ describe("checkSent", () => {
     ]);
     expect(await checkSent(ARBITRUM, TX, "swap", MARK)).toBe("multiple");
     expect(await checkSent(ARBITRUM, TX, "bridge", MARK)).toBe("multiple");
+    expect(await checkSent(ARBITRUM, TX, "moneyMarket", MARK)).toBe("multiple");
     // A cancel is relayed as its transaction, every message in it.
     expect(await checkSent(ARBITRUM, TX, "cancel", MARK)).toBe("ok");
     mined([

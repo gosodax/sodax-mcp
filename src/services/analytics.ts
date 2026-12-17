@@ -31,14 +31,10 @@ export const POSTHOG_ENABLED = POSTHOG_API_KEY !== "";
 /** With the secret the id is an HMAC, so it can be stored in logs; the plain hash could be brute-forced back to the IP. */
 export const CLIENT_ID_KEYED = CLIENT_ID_SECRET !== "";
 
-/**
- * Resolve tool group for PostHog filtering — derived from the tool registry,
- * with a prefix-based fallback for dynamically registered SDK docs proxy tools
- * (docs_*) which are not in the registry.
- */
+/** The tool's PostHog group, from the tool registry; the docs tools keep the dashboards' "sdk-docs". */
 function resolveToolGroup(toolName: string): string {
   const module = getToolModule(toolName);
-  const group = module ? toolGroup(module) : toolName.startsWith("docs_") ? "sdkDocs" : "unknown";
+  const group = module ? toolGroup(module) : "unknown";
   return group === "sdkDocs" ? "sdk-docs" : group;
 }
 

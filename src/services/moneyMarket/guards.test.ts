@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ActionError } from "../shared/errors.js";
 import { toChain } from "../shared/resolver.js";
 import { parseUnits } from "../shared/units.js";
 import { walletBalance } from "../sodax.js";
@@ -16,6 +17,7 @@ import {
   positionAmount,
   toChainUnits,
   toVaultUnits,
+  withinAll,
 } from "./guards.js";
 import { payoutRoom, supplyRoom } from "./reserves.js";
 
@@ -320,6 +322,44 @@ describe("the wallet", () => {
 
   it('refuses a "max" of nothing', () => {
     expect(() => checkWithin("repay", SIDE, 0n, 0n)).toThrow(expect.objectContaining({ code: "AMOUNT_TOO_LARGE" }));
+  });
+});
+
+describe("withinAll", () => {
+  const within = (action: "withdraw" | "repay", most: number) => () => checkWithin(action, SIDE, usdc(10), usdc(most));
+
+  it("throws the refusal offering least, after every other check ran", async () => {
+    const after = vi.fn();
+    await expect(withinAll([within("withdraw", 5), within("repay", 3), after])).rejects.toMatchObject({
+      code: "AMOUNT_TOO_LARGE",
+      details: { reason: "over_debt", maxAmount: "3" },
+    });
+    expect(after).toHaveBeenCalled();
+  });
+
+  it("keeps the first of two equal offers", async () => {
+    await expect(withinAll([within("withdraw", 5), within("repay", 5)])).rejects.toMatchObject({
+      details: { reason: "over_supplied", maxAmount: "5" },
+    });
+  });
+
+  it.each([
+    ["a zero offer", within("withdraw", 0), "nothing_supplied"],
+    [
+      "a refusal that isn't about the amount",
+      () => {
+        throw new ActionError("RESTRICTED_TOKEN", "x", { details: { reason: "frozen" } });
+      },
+      "frozen",
+    ],
+  ])("throws %s at once", async (_, refused, reason) => {
+    const after = vi.fn();
+    await expect(withinAll([within("repay", 3), refused, after])).rejects.toMatchObject({ details: { reason } });
+    expect(after).not.toHaveBeenCalled();
+  });
+
+  it("gives every result in order when all pass", async () => {
+    await expect(withinAll([() => 1, async () => "two", within("repay", 10)])).resolves.toEqual([1, "two", undefined]);
   });
 });
 

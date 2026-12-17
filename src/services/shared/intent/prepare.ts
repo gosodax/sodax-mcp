@@ -5,7 +5,7 @@
  */
 
 import type { PartnerFee } from "../../partnerFee.js";
-import { intentHash, userHubWallet } from "../../sodax.js";
+import { intentHash } from "../../sodax.js";
 import type { ChainInfo } from "../../sodaxApi.js";
 import { chainRead, logRelayData } from "../chain.js";
 import type { RecipientCheck } from "../destination.js";
@@ -232,12 +232,6 @@ export async function keepIntent(
     ...args.prepared,
   };
 }
-
-/** The user's hub wallet on the SODAX hub for an address on a chain: an intent's creator, and where it sends. */
-export const hubWalletOf = (chainKey: string, address: string) =>
-  userHubWallet(chainKey, address).catch(() => {
-    throw new ActionError("UPSTREAM_UNAVAILABLE", "Couldn't look up the user's SODAX hub wallet.");
-  });
 
 /** A built intent other than the one quoted: possibly a compromised or broken upstream. */
 export function checkIntent(want: ExpectedIntent, built: BuiltIntent): void {

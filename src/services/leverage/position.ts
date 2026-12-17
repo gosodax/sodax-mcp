@@ -7,9 +7,9 @@
 import { HUB_CHAIN_KEY } from "@sodax/types";
 import { ActionError } from "../shared/errors.js";
 import { getSwapCatalog } from "../shared/intent/catalog.js";
-import { hubWalletOf } from "../shared/intent/prepare.js";
 import { catalogChains, checkAddress, resolveChain } from "../shared/resolver.js";
 import { rejectHex64 } from "../shared/secrets.js";
+import { hubWalletOf, hubWalletsOf } from "../shared/sides.js";
 import { pinnedSourceOf } from "../shared/sources/index.js";
 import { formatUnits } from "../shared/units.js";
 import { usdValue } from "../shared/usd.js";
@@ -44,17 +44,9 @@ function startsDeposits(chain: ChainInfo): boolean {
 }
 
 /** The chains a vault deposit starts from that take this address. */
-async function depositChains(address: string): Promise<ChainInfo[]> {
+export async function depositChains(address: string): Promise<ChainInfo[]> {
   const catalog = await getSwapCatalog();
   return catalogChains(catalog, true).filter(chain => startsDeposits(chain) && encodeRecipient(chain.key, address));
-}
-
-/**
- * The signer's hub wallets, one per chain a vault deposit starts from that takes its address: a deposit's result names
- * the one it went through, and none of them is a wallet a payout can reach.
- */
-export async function depositHubWallets(address: string): Promise<string[]> {
-  return Promise.all((await depositChains(address)).map(chain => hubWalletOf(chain.key, address)));
 }
 
 /** Each hub wallet's shares of each vault, `[i][j]` for `hubWallets[i]` and `vaults[j]`. */
@@ -115,7 +107,7 @@ export async function positions(given: string, chain?: string, only?: Vault): Pr
     });
   }
   const vaults = only ? [only] : VAULTS;
-  const hubWallets = await Promise.all(chainsRead.map(read => hubWalletOf(read.key, address)));
+  const hubWallets = await hubWalletsOf(chainsRead, address);
   const balances = await shareBalances(hubWallets, vaults);
   const held = chainsRead.flatMap((read, i) =>
     vaults.flatMap((vault, j) => (balances[i][j] > 0n ? [{ chain: read, vault, shares: balances[i][j] }] : [])),

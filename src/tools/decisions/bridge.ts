@@ -8,7 +8,7 @@ import type { BridgeDestinations, BridgePairs } from "../../services/bridge/pair
 import type { BridgePreview, BridgeQuote, PartnerFeeAmount } from "../../services/bridge/prepare.js";
 import type { BridgeTrack } from "../../services/bridge/track.js";
 import { addressAsk } from "../../services/shared/sides.js";
-import { type ConfirmSummary, type Decision, askAnswer, askOptions, done, ongoing } from "../nextAction.js";
+import { type ConfirmSummary, type Decision, askAnswer, askOptions, callTool, done, ongoing } from "../nextAction.js";
 import {
   approveField,
   approveOf,
@@ -61,7 +61,10 @@ export function destinationsDecision({ from, destinations }: BridgeDestinations)
  */
 export function pairsDecision({ from, to, pairs }: BridgePairs): Decision {
   if (pairs.length === 0) {
-    return done(`Nothing on ${from.name} bridges to ${to.name}: ask the user which other chain to bridge to.`);
+    return ongoing(
+      `Nothing on ${from.name} bridges to ${to.name}. Call ${TOKENS} with fromChain alone: it lists the chains ${from.name} bridges to, for the user to pick one.`,
+      callTool(TOKENS, { fromChain: from.key }),
+    );
   }
   const labels = pairs.map(pair => `${pair.from.symbol} to ${pair.to.symbol}`);
   const listed = pairs.map((pair, i) => {

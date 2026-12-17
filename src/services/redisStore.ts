@@ -1,7 +1,6 @@
 /**
- * What the Redis stores share (`REDIS_URL`): a client that never waits for a Redis that's down or slow, and Lua scripts
- * run atomically under the store's own key prefix, weighing time by the caller's clock. The swap quotes and the bridge
- * builds each have a store of their own on it.
+ * What the Redis stores share (`REDIS_URL`): a client that never waits for a Redis that's down or slow, keys under the
+ * store's own prefix. The swap quotes and the bridge builds each have a store of their own on it.
  */
 
 import { setTimeout as sleep } from "node:timers/promises";
@@ -14,7 +13,7 @@ const CALL_TIMEOUT_MS = 2_000;
 const RETRY_AFTER_SEC = 30;
 // Replies a Redis gives while it starts (replaying its append-only file), fails over or runs a slow script.
 const TRANSIENT_REPLY = /^(LOADING|READONLY|MASTERDOWN|BUSY|TRYAGAIN)\b/;
-// Any other error Redis answers with (a script bug, a full Redis, a key of another type, a wrong password) won't pass
+// Any other error Redis answers with (a full Redis, a key of another type, a wrong password) won't pass
 // by itself: a fault, not an outage.
 const isRefusal = (error: unknown): error is ErrorReply =>
   error instanceof ErrorReply && !TRANSIENT_REPLY.test(error.message);
@@ -89,11 +88,6 @@ export abstract class RedisStore {
   connected(): void {
     this.refusal = undefined;
     logger.info(`Connected to the ${this.name}`);
-  }
-
-  /** A script over the keys it names (KEYS), as a cluster needs them named, with `args` as ARGV. */
-  protected run(script: string, keys: string[], args: string[]): Promise<unknown> {
-    return this.call(() => this.client.eval(script, { keys, arguments: args }));
   }
 
   /** Once a minute at most: a Redis that's down fails every call, and the client retries every few seconds. */

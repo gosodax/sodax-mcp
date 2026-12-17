@@ -21,17 +21,15 @@ describe("suggestAmount", () => {
     expect(error.explain).toContain("too little to withdraw on its own");
   });
 
-  // Any larger amount is refused as more than held, offering only "max": an ask for another would loop. Without a
-  // price nothing says it is worth too little, so the same call is tried again until a price reads.
-  it("retries all that is held when it has no USD price", () => {
-    const error = suggestAmount(TOO_LOW, TOKEN, AMOUNT, null, { verb: "withdraw", held: AMOUNT });
-    expect(error).toMatchObject({ code: "AMOUNT_TOO_LOW", retryable: true, recovery: { kind: "retry" } });
+  // Any larger amount is refused as more than held, offering only "max": an ask for another would loop.
+  it.each([
+    ["no USD price", null],
+    ["a price above the usual least", 3],
+  ])("ends when all that is held quotes too little, with %s", (_, usd) => {
+    const error = suggestAmount(TOO_LOW, TOKEN, AMOUNT, usd, { verb: "withdraw", held: AMOUNT });
+    expect(error).toMatchObject({ code: "AMOUNT_TOO_LOW", retryable: false, recovery: undefined });
     expect(error.details).toMatchObject({ held: "0.000001" });
-    expect(error.explain).not.toContain("$");
-  });
-
-  it("stays the plain ask for all that is held when it is worth the usual least: its value isn't why", () => {
-    expect(suggestAmount(TOO_LOW, TOKEN, AMOUNT, 3, { verb: "withdraw", held: AMOUNT })).toBe(TOO_LOW);
+    expect(error.explain).toBe("All 0.000001 lsodaWEETH held quotes too little to withdraw now.");
   });
 
   it("stays the plain ask without a price when more is held than was asked for", () => {

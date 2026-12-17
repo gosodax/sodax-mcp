@@ -222,6 +222,13 @@ describe("bridge choices", () => {
     expect(nextStep).toContain(`USDC to USDC (0xother to ${PAIRS.pairs[0].to.address})`);
   });
 
+  it("lists where the source bridges to when nothing bridges to the chain asked", () => {
+    expect(pairsDecision({ ...PAIRS, pairs: [] })).toMatchObject({
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_bridge_tokens", args: { fromChain: ARBITRUM.key } },
+    });
+  });
+
   it("says a pair arrives as another token when its symbols differ", () => {
     const vault = { ...PAIRS.pairs[0], to: { symbol: "sodaUSDC", address: "0xvault" } };
     const { nextStep } = pairsDecision({ ...PAIRS, pairs: [...PAIRS.pairs, vault] });

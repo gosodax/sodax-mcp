@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { formatAsMarkdown } from "./formatters.js";
+import { InputError, failedResult, failureOf } from "../services/toolFailure.js";
+import { ResponseFormat } from "../types.js";
+import { dataTool, formatAsMarkdown, formatLookup, formatResponse } from "./formatters.js";
 
 describe("formatAsMarkdown tables", () => {
   it("keeps addresses and hashes whole", () => {
@@ -24,5 +26,36 @@ describe("formatAsMarkdown tables", () => {
     expect(md).toContain("| T19 |");
     expect(md).not.toContain("| T20 |");
     expect(md).toContain('... and 65 more items: call again with format "json" for all of them.');
+  });
+});
+
+describe("dataTool", () => {
+  it("answers with the text", async () => {
+    const handler = dataTool(async ({ name }: { name: string }) => `hi ${name}`);
+    expect(await handler({ name: "x" })).toEqual({ content: [{ type: "text", text: "hi x" }] });
+  });
+
+  it("turns a throw into the failed result", async () => {
+    const error = new InputError("bad chain");
+    const result = await dataTool(async () => {
+      throw error;
+    })({});
+    expect(result).toEqual({ content: [{ type: "text", text: "Error: bad chain" }], isError: true });
+    expect(result).toEqual(failedResult(error));
+    expect(failureOf(result)).toEqual({ code: "INVALID_INPUT" });
+  });
+});
+
+describe("formatLookup", () => {
+  it("answers a lookup that found nothing with null as JSON and the sentence as Markdown", () => {
+    expect(formatLookup(null, ResponseFormat.JSON, "## H\n\n", "Not found: x")).toBe("null");
+    expect(formatLookup(null, ResponseFormat.MARKDOWN, "## H\n\n", "Not found: x")).toBe("Not found: x");
+  });
+
+  it("formats what it found under the header", () => {
+    const data = { id: "x" };
+    for (const format of [ResponseFormat.JSON, ResponseFormat.MARKDOWN]) {
+      expect(formatLookup(data, format, "## H\n\n", "Not found: x")).toBe(formatResponse(data, format, "## H\n\n"));
+    }
   });
 });

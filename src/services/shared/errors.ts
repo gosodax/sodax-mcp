@@ -1,5 +1,6 @@
 /** Failures the swap, bridge and leverage tools return as `{ status: "error", error: { code, message }, nextStep }` with `isError`. */
 
+import type { KeyedToolset } from "../toolsets.js";
 import type { Recovery } from "./recovery.js";
 
 export const ACTION_ERROR_CODES = [
@@ -56,8 +57,8 @@ export const SODAX_SIDE_CODES: readonly ActionErrorCode[] = [
   "UPSTREAM_UNAVAILABLE",
 ];
 
-/** Which toolset a failure is worded for: the shared checks serve all four. */
-export type Product = "swap" | "bridge" | "leverage" | "moneyMarket";
+/** The keyed toolset a transfer belongs to: what a failure is worded for. */
+export type Product = KeyedToolset;
 
 /**
  * What a product's sentences call one of its transfers. A vault deposit or withdraw is a swap to or from vault shares,

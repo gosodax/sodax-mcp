@@ -10,7 +10,7 @@ import type { IntentFlow } from "../shared/intent/flow.js";
 import type { IntentRecord } from "../shared/intent/records.js";
 import { Records } from "../shared/recordStore.js";
 import { cancelPayload } from "../sodax.js";
-import { type LeverageAction, checkLeverageOn, leverageRefusal } from "./families.js";
+import { type LeverageAction, leverageRefusal } from "./families.js";
 
 export const leverageRecords = new Records<IntentRecord>("leverage");
 
@@ -23,7 +23,6 @@ export const LEVERAGE: IntentFlow = {
   base: SODAX_LEVERAGE_BASE_URL,
   cancelRefusal: (source, record) => leverageRefusal(source, cancelOf(record)),
   async cancelStep(source, record) {
-    checkLeverageOn(source, cancelOf(record));
     const payload = cancelPayload(record.intent);
     // Built without a read: the same intent fails the same way, so a retry only alerts again.
     if (!payload) {

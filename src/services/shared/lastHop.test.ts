@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getRelayTransactionPackets } from "../relay.js";
+import { fetchJson } from "../http.js";
 import { initSodax } from "../sodax.js";
+import { NOT_FOUND, answerRelay, relayReads } from "./__fixtures__/relay.js";
 import { LAST_HOP_UNREAD_MS, LAST_HOP_WAIT_MS, arrival, clearLastHopMemo } from "./lastHop.js";
 import type { FollowState } from "./states.js";
 
-vi.mock("../relay.js", () => ({ getRelayTransactionPackets: vi.fn() }));
+vi.mock("../http.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../http.js")>()),
+  fetchJson: vi.fn(),
+}));
 
 await initSodax();
 
@@ -14,23 +18,26 @@ const DST_TX = `0x${"2".repeat(64)}`;
 const TO_BASE = { dstChainKey: "0x2105.base" };
 const ON_ITS_WAY: FollowState = { status: "delivered", arrival: "final_hop", hubTxHash: HUB_TX };
 // The hub's packet to a chain by its relay id (Base is 30).
-const packet = (dst_chain_id: number, status = "executed") =>
-  ({ success: true, data: [{ dst_chain_id, status, dst_tx_hash: DST_TX }] }) as never;
+const packet = (dst_chain_id: number, status = "executed") => ({
+  success: true,
+  data: [{ dst_chain_id, status, dst_tx_hash: DST_TX }],
+});
 
 beforeEach(() => {
   clearLastHopMemo();
-  vi.mocked(getRelayTransactionPackets).mockReset().mockResolvedValue({ success: false, message: "not found" });
+  vi.mocked(fetchJson).mockReset();
+  answerRelay(() => NOT_FOUND);
 });
 
 describe("arrival", () => {
   it("is confirmed by the hub transaction's executed packet to the payout chain", async () => {
-    vi.mocked(getRelayTransactionPackets).mockResolvedValue(packet(30));
+    answerRelay(() => packet(30));
     expect(await arrival(TO_BASE, ON_ITS_WAY, NOW)).toEqual({ ...ON_ITS_WAY, arrival: "confirmed", dstTxHash: DST_TX });
-    expect(getRelayTransactionPackets).toHaveBeenCalledExactlyOnceWith({ chain_id: "146", tx_hash: HUB_TX });
+    expect(relayReads()).toEqual([{ chain_id: "146", tx_hash: HUB_TX }]);
   });
 
   it("is asked again for three minutes from the first look at that hub transaction, then left as it is", async () => {
-    vi.mocked(getRelayTransactionPackets).mockResolvedValue(packet(30, "executing"));
+    answerRelay(() => packet(30, "executing"));
     expect(await arrival(TO_BASE, ON_ITS_WAY, NOW)).toEqual({ ...ON_ITS_WAY, retryAfterSec: 15 });
     expect(await arrival(TO_BASE, ON_ITS_WAY, NOW + LAST_HOP_WAIT_MS - 1)).toHaveProperty("retryAfterSec");
     expect(await arrival(TO_BASE, ON_ITS_WAY, NOW + LAST_HOP_WAIT_MS)).toEqual(ON_ITS_WAY);
@@ -40,7 +47,9 @@ describe("arrival", () => {
   });
 
   it("waits longer for a relay that can't be read, up to its own ceiling, then says it can't be read", async () => {
-    vi.mocked(getRelayTransactionPackets).mockRejectedValue(new Error("down"));
+    answerRelay(() => {
+      throw new Error("down");
+    });
     expect(await arrival(TO_BASE, ON_ITS_WAY, NOW)).toEqual({ ...ON_ITS_WAY, retryAfterSec: 15 });
     expect(await arrival(TO_BASE, ON_ITS_WAY, NOW + LAST_HOP_UNREAD_MS - 1)).toHaveProperty("retryAfterSec");
     // Then said as unread, with the hub transaction, never as a payout the relay showed and didn't deliver.
@@ -50,7 +59,7 @@ describe("arrival", () => {
       message: expect.stringContaining(HUB_TX),
     });
     // A read that answers is held to the shorter wait, from the same first call.
-    vi.mocked(getRelayTransactionPackets).mockResolvedValue(packet(30, "executing"));
+    answerRelay(() => packet(30, "executing"));
     expect(await arrival(TO_BASE, ON_ITS_WAY, NOW + LAST_HOP_WAIT_MS)).toEqual(ON_ITS_WAY);
   });
 
@@ -63,6 +72,6 @@ describe("arrival", () => {
     ["a state that isn't delivered", TO_BASE, { status: "in_progress", stage: "relaying", retryAfterSec: 15 }],
   ])("asks the relay nothing for %s", async (_name, paidOut, state) => {
     expect(await arrival(paidOut, state, NOW)).toBe(state);
-    expect(getRelayTransactionPackets).not.toHaveBeenCalled();
+    expect(relayReads()).toEqual([]);
   });
 });

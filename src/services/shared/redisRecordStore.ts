@@ -1,29 +1,14 @@
 /**
  * Records in Redis (`REDIS_URL`), so a restart keeps them. Each record is a hash that expires by itself; a sorted set
- * of ids by expiry counts them. Plain commands in transactions, and two scripts (EVAL) to replace or clear a sent
- * cancel only while it is still the one kept.
+ * of ids by expiry counts them. Plain commands, in transactions.
  */
 
 import { RedisStore, connectRedisStore } from "../redisStore.js";
-import { FACT_NAMES, type FactFields, type RecordBackend, type RecordFacts } from "./recordStore.js";
+import { FACT_NAMES, type FactFields, type RecordBackend } from "./recordStore.js";
 
 // A hash outlives its record by this much, so a Redis clock behind this server's never drops one early; `get` weighs
 // expiry by the caller's clock.
 const EXPIRY_SLACK_MS = 60 * 1000;
-
-// KEYS: the record. ARGV: the fact, the value it must hold, then the facts to set, as name and value. Returns the hash.
-const REPLACE_IF = `
-if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then
-  for i = 3, #ARGV, 2 do redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1]) end
-end
-return redis.call('HGETALL', KEYS[1])
-`;
-
-// KEYS: the record. ARGV: the fact, the value it must hold, then the facts to clear.
-const UNSET_IF = `
-if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
-return redis.call('HDEL', KEYS[1], unpack(ARGV, 3))
-`;
 
 const factsOf = (hash: Record<string, string>): FactFields =>
   Object.fromEntries(FACT_NAMES.flatMap(field => (hash[field] ? [[field, hash[field]]] : [])));
@@ -73,23 +58,6 @@ export class RedisRecordBackend extends RedisStore implements RecordBackend {
     const replies = await this.call(() => multi.exec());
     const hash = replies.at(-1) as unknown as Record<string, string> | undefined;
     return hash?.data ? factsOf(hash) : {};
-  }
-
-  async unsetIf(id: string, fact: keyof RecordFacts, value: string, facts: (keyof RecordFacts)[]): Promise<void> {
-    await this.run(UNSET_IF, [this.key(id)], [fact, value, ...facts]);
-  }
-
-  async replaceIf(
-    id: string,
-    fact: keyof RecordFacts,
-    value: string,
-    facts: FactFields,
-    now: number,
-  ): Promise<FactFields> {
-    const pairs = Object.entries(facts).flatMap(([name, text]) => (text === undefined ? [] : [name, text]));
-    const flat = (await this.run(REPLACE_IF, [this.key(id)], [fact, value, ...pairs])) as string[];
-    const hash = Object.fromEntries(flat.flatMap((entry, i) => (i % 2 === 0 ? [[entry, flat[i + 1]]] : [])));
-    return hash.data && Number(hash.expiresAt) > now ? factsOf(hash) : {};
   }
 
   async count(now: number): Promise<{ kept: number; until: number }> {
