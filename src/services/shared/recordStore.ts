@@ -3,8 +3,8 @@
  * until it expires. In memory by default, where a restart loses it; in Redis when `REDIS_URL` is set.
  *
  * A record belongs to the API key that prepared it. It is written once and never edited, but for the facts it gains,
- * each set once: when it was first tracked, the cancel its user's wallet sent, and when that cancel was taken. A sent
- * cancel is cleared only when its own transaction shows it isn't one, so another can be built.
+ * each set once: when it was first tracked, the cancel its user's wallet sent (once read on its chain), and the deposit
+ * relayed for its refund. None is ever cleared.
  */
 
 import { randomUUID } from "node:crypto";
@@ -36,11 +36,11 @@ export const MAX_RECORDS = 10_000;
 export interface RecordFacts {
   /** Epoch ms of the first track call that found its transaction real (not refused): its waits are bounded from here. */
   trackedSince?: number;
-  /** The cancel its user's wallet sent, and when this server first heard of it: kept before it is mined. */
+  /**
+   * The cancel its user's wallet sent, kept once its chain shows it is this record's (on a chain this server can't
+   * read, as named) and, from a spoke, the relay took it.
+   */
   cancelTxHash?: string;
-  cancelSentAt?: number;
-  /** When that cancel was found on chain and handed on (to the relay, from a spoke): it is only waited for since. */
-  cancelTakenAt?: number;
   /**
    * The deposit that, refused by submit-tx past its deadline, was relayed to the hub for its refund: it isn't relayed
    * again, as a second relay of it may be refused. One per record: another deposit under it isn't this one.
@@ -61,8 +61,7 @@ export type FactFields = Partial<Record<keyof RecordFacts, string>>;
 
 /**
  * Where records are kept. A method that weighs expiry takes the caller's clock. `put` stores one record unless the
- * store is full; `setOnce` sets each fact that isn't set yet and returns all of them as they stand; `unsetIf` clears
- * `facts` while `fact` still holds `value`, and `replaceIf` sets them, each in one step.
+ * store is full; `setOnce` sets each fact that isn't set yet and returns all of them as they stand, in one step.
  */
 export interface RecordBackend {
   readonly kind: "memory" | "redis";
@@ -70,8 +69,6 @@ export interface RecordBackend {
   put(id: string, data: string, now: number, expiresAt: number, max: number): Promise<"stored" | "full">;
   get(id: string, now: number): Promise<{ data: string; facts: FactFields } | undefined>;
   setOnce(id: string, facts: FactFields, now: number, expiresAt: number): Promise<FactFields>;
-  unsetIf(id: string, fact: keyof RecordFacts, value: string, facts: (keyof RecordFacts)[]): Promise<void>;
-  replaceIf(id: string, fact: keyof RecordFacts, value: string, facts: FactFields, now: number): Promise<FactFields>;
   /** The records kept now, and when the last of them expires (epoch ms, 0 with none). */
   count(now: number): Promise<{ kept: number; until: number }>;
   /** `count` without a call, for the heartbeat: memory's now, Redis's as the last read found it. */
@@ -101,25 +98,6 @@ export class MemoryRecordBackend implements RecordBackend {
     const record = this.live(id, now);
     if (!record) return {};
     record.facts = { ...facts, ...record.facts };
-    return { ...record.facts };
-  }
-
-  async unsetIf(id: string, fact: keyof RecordFacts, value: string, facts: (keyof RecordFacts)[]): Promise<void> {
-    const record = this.records.get(id);
-    if (record?.facts[fact] !== value) return;
-    for (const name of facts) delete record.facts[name];
-  }
-
-  async replaceIf(
-    id: string,
-    fact: keyof RecordFacts,
-    value: string,
-    facts: FactFields,
-    now: number,
-  ): Promise<FactFields> {
-    const record = this.live(id, now);
-    if (!record) return {};
-    if (record.facts[fact] === value) record.facts = { ...record.facts, ...facts };
     return { ...record.facts };
   }
 
@@ -169,12 +147,9 @@ const OTHER_KEY: Record<Product, string> = {
 const FACT_PARSERS = {
   trackedSince: Number,
   cancelTxHash: String,
-  cancelSentAt: Number,
-  cancelTakenAt: Number,
   refundRelayedTx: String,
 } satisfies { [Fact in keyof RecordFacts]-?: (text: string) => RecordFacts[Fact] };
 export const FACT_NAMES = Object.keys(FACT_PARSERS) as (keyof RecordFacts)[];
-const CANCEL_FACTS: (keyof RecordFacts)[] = ["cancelTxHash", "cancelSentAt", "cancelTakenAt"];
 
 const toFacts = (fields: FactFields): RecordFacts =>
   Object.fromEntries(
@@ -251,46 +226,18 @@ export class Records<T extends StoredRecord> {
   }
 
   /**
-   * Records the cancel the user's wallet sent, as soon as it is named; the first one stands until it is dropped.
-   * Returns the record with the cancel it holds.
+   * Keeps the cancel its user's wallet sent, once read on its chain and handed on; the first one kept stands. Returns
+   * the record with the cancel it holds.
    */
   async cancelSent(record: T, cancelTxHash: string): Promise<T> {
     if (record.cancelTxHash) return record;
-    return this.withFacts(record, { cancelTxHash, cancelSentAt: String(Date.now()) });
-  }
-
-  /**
-   * Records that the sent cancel ran on chain and was handed on, if it is still the one kept: from then it is only
-   * waited for. One dropped or replaced meanwhile by another call isn't marked.
-   */
-  async cancelTaken(record: T, cancelTxHash: string): Promise<T> {
-    const now = Date.now();
-    const taken = { cancelTakenAt: String(now) };
-    const stored = await this.backend.replaceIf(record.id, "cancelTxHash", cancelTxHash, taken, now);
-    return { ...record, ...toFacts(stored) };
-  }
-
-  /**
-   * Puts `to` in place of the sent cancel `from`, if `from` is still the one kept: for a cancel its chain shows more of
-   * than of `from` (`takeCancel`). Its wait still runs from the first one named.
-   */
-  async cancelReplaced(record: T, from: string, to: string): Promise<T> {
-    const now = Date.now();
-    const stored = await this.backend.replaceIf(record.id, "cancelTxHash", from, { cancelTxHash: to }, now);
-    return { ...record, ...toFacts(stored) };
+    return this.withFacts(record, { cancelTxHash });
   }
 
   /** Records the deposit relayed for its refund; the first one stands. */
   async refundRelayed(record: T, txHash: string): Promise<T> {
     if (record.refundRelayedTx !== undefined) return record;
     return this.withFacts(record, { refundRelayedTx: txHash });
-  }
-
-  /** Drops a sent cancel its own transaction shows isn't one, if it is still the one kept: another may be built. */
-  async cancelDropped(record: T, cancelTxHash: string): Promise<T> {
-    await this.backend.unsetIf(record.id, "cancelTxHash", cancelTxHash, CANCEL_FACTS);
-    const { cancelTxHash: _hash, cancelSentAt: _at, cancelTakenAt: _taken, ...rest } = record;
-    return rest as T;
   }
 
   private async withFacts(record: T, facts: FactFields): Promise<T> {

@@ -5,19 +5,17 @@
 
 import { EVM_TX_HASH_PATTERN, sameHex as same } from "../../../constants.js";
 import { intentHash, isHubChain } from "../../sodax.js";
-import { LAST_ANSWER_MS, waitedUntil } from "../recordStore.js";
-import { type FollowState, RETRY_AFTER_SEC } from "../states.js";
+import { LAST_ANSWER_MS } from "../recordStore.js";
+import { type FollowState, RETRY_AFTER_SEC, type Stage, stageOf } from "../states.js";
 import type { IntentRecord } from "./records.js";
 import type { SubmitTxStatus } from "./types.js";
 
 /** The swap service's steps between queued and solved, in order. */
-const STAGES: readonly string[] = ["relaying", "relayed", "posting_execution", "posted_execution"];
-/** How long a sent cancel is waited for before a person looks: the hub runs it within the relay's couple of minutes. */
-export const CANCEL_WAIT_MS = 10 * 60 * 1000;
+const STEPS: readonly Stage[] = ["relaying", "relayed", "posting_execution", "posted_execution"];
 /** An intent is followed this long past its deadline: its refund starts within it. */
 export const INTENT_GRACE_MS = 30 * 60 * 1000;
-/** How long past its deadline a quote is kept: a cancel sent at the end of the grace is still waited for. */
-export const INTENT_KEEP_MS = INTENT_GRACE_MS + CANCEL_WAIT_MS + LAST_ANSWER_MS;
+/** How long past its deadline a quote is kept: through the grace it is followed for, then its last answer. */
+export const INTENT_KEEP_MS = INTENT_GRACE_MS + LAST_ANSWER_MS;
 
 export const deadlineMs = (record: Pick<IntentRecord, "intent">) => Number(record.intent.deadline) * 1000;
 
@@ -27,9 +25,8 @@ export type NotCancellable =
   | "cancelled"
   | "refunding"
   | "not_on_hub_yet"
-  | "too_late"
-  /** Its flow serves no cancel for it (`IntentFlow.cancelRefusal`): it is followed to its fill or refund instead. */
-  | "not_served";
+  /** Its deadline has passed: it will be refunded, and a cancel gets nothing back sooner. */
+  | "too_late";
 
 /**
  * Why a submitted swap can't be cancelled, or `undefined` if it can: only an intent on the hub that isn't solved,
@@ -53,18 +50,14 @@ export function rowIsOf(record: Pick<IntentRecord, "intent">, row: SubmitTxStatu
   return followed === undefined ? undefined : same(followed, intentHash(record.intent));
 }
 
-/** Whether a sent cancel is still worth waiting for: past it, or near the record's own end, a person looks. */
-export const cancelWaited = (record: Pick<IntentRecord, "cancelSentAt" | "expiresAt">, now: number) =>
-  now < waitedUntil((record.cancelSentAt ?? 0) + CANCEL_WAIT_MS, record);
-
 /** Until when an intent is followed (epoch ms): its refund starts within the grace past its deadline. */
 export const followedUntil = (record: Pick<IntentRecord, "intent">) => deadlineMs(record) + INTENT_GRACE_MS;
 
 /**
  * The row's own end comes first, whatever was sent since: filled, cancelled, or being refunded. Then a cancel the user
- * sent, which no other state may hide: it is waited for, then a person's, and never offered again.
+ * kept, waited for as a step and never offered again.
  */
-export function intentState(record: IntentRecord, row: SubmitTxStatus, now: number): FollowState {
+export function intentState(record: IntentRecord, row: SubmitTxStatus): FollowState {
   const hubTxHash = row.result?.dstIntentTxHash;
   if (row.status === "solved") {
     // The fill is on the hub: to another chain the tokens travel one more hop, confirmed apart (`track.ts`).
@@ -81,25 +74,20 @@ export function intentState(record: IntentRecord, row: SubmitTxStatus, now: numb
   }
   if (row.intentCancelled) return { status: "failed", funds: "returned" };
   if (row.relayedForRefundAt) return { status: "failed", funds: "returning" };
-  if (record.cancelTxHash) {
-    return cancelWaited(record, now)
-      ? { status: "in_progress", stage: "cancelling", retryAfterSec: RETRY_AFTER_SEC }
-      : { status: "needs_support", reason: "cancel_unconfirmed", alerted: false };
-  }
+  if (record.cancelTxHash) return { status: "in_progress", stage: "cancelling", retryAfterSec: RETRY_AFTER_SEC };
   switch (row.status) {
     case "failed":
-      // A cancel is offered while this server can still wait for it: past that the quote is about to go.
-      if (whyNotCancellable(row) === undefined && now < followedUntil(record)) {
-        return { status: "failed", funds: "cancel_to_recover" };
-      }
-      return { status: "needs_support", reason: row.abandonedAt ? "abandoned" : "failed", alerted: false };
+      // On the hub its open intent holds the funds (`track.ts` checks it's this transaction's); before, a person looks.
+      return hubTxHash
+        ? { status: "failed", funds: "cancel_to_recover" }
+        : { status: "needs_support", reason: row.abandonedAt ? "abandoned" : "failed" };
     case "pending":
       return { status: "pending", reason: "queued", retryAfterSec: RETRY_AFTER_SEC };
     default:
       // A status added upstream is waited on like a step: the wait's bound ends it.
       return {
         status: "in_progress",
-        stage: STAGES.includes(row.status) ? row.status : "unknown",
+        stage: stageOf(row.status, STEPS),
         ...(hubTxHash && { hubTxHash }),
         retryAfterSec: RETRY_AFTER_SEC,
       };

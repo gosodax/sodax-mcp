@@ -197,7 +197,7 @@ describe("failures", () => {
     expect(error.details).toEqual({ reason: "missing_bridge_scope" });
     expect(error.explain).toContain("https://portal.sodax.com");
     // The user reconnects with a new key; it is never asked for as a tool input.
-    expect(error.recovery).toMatchObject({ kind: "user_acts", after: "resume" });
+    expect(error.recovery).toMatchObject({ kind: "user_acts" });
   });
 
   it("waits out Retry-After on a 429", async () => {

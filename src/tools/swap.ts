@@ -157,7 +157,7 @@ export function registerSwapTools(server: McpServer): void {
   registerActionTool(
     server,
     "sodax_swap_cancel",
-    "Cancel a submitted swap that hasn't been filled. The first call returns the cancel transaction for the user's wallet to sign, checked against the quote's swap; once the wallet has sent it, call again with cancelTxHash: this server hands it to the relay where the source chain needs one, then reports whether the swap service shows the swap cancelled. One cancel per swap. This server never signs or moves funds.",
+    "Cancel a submitted swap that hasn't been filled. The first call returns the cancel transaction for the user's wallet to sign, checked against the quote's swap; once the wallet has sent it, call again with cancelTxHash: this server hands it to the relay where the source chain needs one, then sodax_swap_submit_and_track follows it. One cancel per swap. This server never signs or moves funds.",
     {
       ...swapArgs,
       cancelTxHash: txHashArg()

@@ -250,7 +250,7 @@ export function registerLeverageTools(server: McpServer): void {
   registerActionTool(
     server,
     "sodax_leverage_cancel",
-    "Cancel a submitted vault deposit or withdraw that hasn't been filled, where its track result offers a cancel. The first call returns the cancel transaction for the user's wallet to sign, built and checked here; once the wallet has sent it, call again with cancelTxHash: this server hands it to the relay where the source chain needs one, then reports whether the swap service shows it cancelled. One cancel each. This server never signs or moves funds.",
+    "Cancel a submitted vault deposit or withdraw that hasn't been filled, where its track result offers a cancel. The first call returns the cancel transaction for the user's wallet to sign, built and checked here; once the wallet has sent it, call again with cancelTxHash: this server hands it to the relay where the source chain needs one, then sodax_leverage_submit_and_track follows it. One cancel each. This server never signs or moves funds.",
     {
       ...followArgs,
       cancelTxHash: txHashArg()

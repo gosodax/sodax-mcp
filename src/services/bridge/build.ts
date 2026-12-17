@@ -15,7 +15,7 @@ import { sameHex as same } from "../../constants.js";
 import { logger } from "../logger.js";
 import { ActionError } from "../shared/errors.js";
 import { type EvmTx, asEvmTx } from "../shared/evmTx.js";
-import { ask } from "../shared/recovery.js";
+import { ask, userActs } from "../shared/recovery.js";
 import { toChain } from "../shared/resolver.js";
 import { approveSpender, approveTxs, approvesExactly, withApproves } from "../shared/sources/evm.js";
 import { apiTarget } from "../shared/sources/nonEvm.js";
@@ -117,7 +117,7 @@ function notApproved({ adapter, chain }: Source, symbol: string): ActionError {
     return new ActionError("BRIDGE_REJECTED", `The wallet's ${symbol} trustline has too little room for this amount.`, {
       explain: `Their Stellar wallet must raise its ${symbol} trustline limit by the amount sent.`,
       details: { reason: "trustline_room" },
-      recovery: { kind: "user_acts", question: TRUSTLINE_QUESTION, after: "resume" },
+      recovery: userActs(TRUSTLINE_QUESTION),
     });
   }
   return new ActionError(

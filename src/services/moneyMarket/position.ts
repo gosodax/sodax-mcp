@@ -6,9 +6,9 @@
 import { HUB_CHAIN_KEY } from "@sodax/types";
 import { HEX_64, sameHex } from "../../constants.js";
 import { ActionError } from "../shared/errors.js";
-import { hubWalletOf } from "../shared/intent/prepare.js";
 import { ask } from "../shared/recovery.js";
 import { checkAddress, resolveChain, toChain } from "../shared/resolver.js";
+import { hubWalletOf } from "../shared/sides.js";
 import { pinnedSourceOf } from "../shared/sources/index.js";
 import { formatUnits } from "../shared/units.js";
 import { mmUserSummary } from "../sodax.js";

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FollowState } from "../states.js";
 import type { IntentRecord } from "./records.js";
-import { CANCEL_WAIT_MS, intentState, whyNotCancellable } from "./state.js";
+import { intentState, whyNotCancellable } from "./state.js";
 import type { SubmitTxStatus } from "./types.js";
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
@@ -22,7 +22,7 @@ const record = (over: Partial<IntentRecord> = {}): IntentRecord =>
     ...over,
   }) as IntentRecord;
 const row = (over: Partial<SubmitTxStatus>): SubmitTxStatus => ({ status: "pending", ...over });
-const state = (r: Partial<SubmitTxStatus>, rec = record()) => intentState(rec, row(r), NOW);
+const state = (r: Partial<SubmitTxStatus>, rec = record()) => intentState(rec, row(r));
 
 describe("intentState", () => {
   it.each<[string, Partial<SubmitTxStatus>, FollowState]>([
@@ -52,11 +52,16 @@ describe("intentState", () => {
       { status: "failed", result: { dstIntentTxHash: HUB_TX } },
       { status: "failed", funds: "cancel_to_recover" },
     ],
-    ["failed before the hub", { status: "failed" }, { status: "needs_support", reason: "failed", alerted: false }],
+    [
+      "given up on the hub",
+      { status: "failed", abandonedAt: "t", result: { dstIntentTxHash: HUB_TX } },
+      { status: "failed", funds: "cancel_to_recover" },
+    ],
+    ["failed before the hub", { status: "failed" }, { status: "needs_support", reason: "failed" }],
     [
       "given up before the hub",
       { status: "failed", abandonedAt: "t" },
-      { status: "needs_support", reason: "abandoned", alerted: false },
+      { status: "needs_support", reason: "abandoned" },
     ],
   ])("%s", (_name, r, expected) => {
     expect(state(r)).toEqual(expected);
@@ -79,23 +84,21 @@ describe("intentState", () => {
   });
 
   describe("with a cancel sent", () => {
-    const sent = (ago: number) => record({ cancelTxHash: "0xc", cancelSentAt: NOW - ago });
+    const sent = record({ cancelTxHash: "0xc" });
     const cancelling: FollowState = { status: "in_progress", stage: "cancelling", retryAfterSec: 15 };
-    const unconfirmed: FollowState = { status: "needs_support", reason: "cancel_unconfirmed", alerted: false };
 
     it.each<[string, Partial<SubmitTxStatus>]>([
       ["still queued", { status: "pending" }],
       ["still with the solver", { status: "posted_execution", result: { dstIntentTxHash: HUB_TX } }],
       ["failed, not shown cancelled", { status: "failed", result: { dstIntentTxHash: HUB_TX } }],
       ["given up, the flag gone", { status: "failed", abandonedAt: "t", result: { dstIntentTxHash: HUB_TX } }],
-    ])("waits for it while it's recent, then hands it to a person: %s", (_name, r) => {
-      expect(state(r, sent(CANCEL_WAIT_MS - 1))).toEqual(cancelling);
-      expect(state(r, sent(CANCEL_WAIT_MS))).toEqual(unconfirmed);
+    ])("follows a kept cancel as a step, however long ago it was sent: %s", (_name, r) => {
+      expect(state(r, sent)).toEqual(cancelling);
     });
 
     it("never offers a second cancel", () => {
       const failed = { status: "failed", result: { dstIntentTxHash: HUB_TX } };
-      expect(state(failed, sent(60 * 60_000))).not.toMatchObject({ funds: "cancel_to_recover" });
+      expect(state(failed, sent)).not.toMatchObject({ funds: "cancel_to_recover" });
     });
 
     it.each<[string, Partial<SubmitTxStatus>, FollowState["status"]]>([
@@ -104,7 +107,7 @@ describe("intentState", () => {
       ["filled first", { status: "solved" }, "delivered"],
       ["refunding", { status: "failed", relayedForRefundAt: "t" }, "failed"],
     ])("lets the row's own end stand: %s", (_name, r, status) => {
-      expect(state(r, sent(60 * 60_000)).status).toBe(status);
+      expect(state(r, sent).status).toBe(status);
     });
   });
 });

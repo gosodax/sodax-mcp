@@ -206,7 +206,7 @@ describe("approvals", () => {
   });
 
   it.each([
-    ["another spender", (token: string, spender: string) => approveTx(token, RECIPIENT, 5_000_000n), false],
+    ["another spender", (token: string) => approveTx(token, RECIPIENT, 5_000_000n), false],
     ["more than the amount", (token: string, spender: string) => approveTx(token, spender, 10n ** 30n), false],
     ["another token", (_: string, spender: string) => approveTx(RECIPIENT, spender, 5_000_000n), false],
     ["a reset that isn't to zero", (token: string, spender: string) => approveTx(token, spender, 1n), true],

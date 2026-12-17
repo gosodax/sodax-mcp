@@ -12,6 +12,7 @@ export interface OpenApiSchema {
   items?: OpenApiSchema;
   additionalProperties?: OpenApiSchema | boolean;
   allOf?: OpenApiSchema[];
+  required?: string[];
 }
 
 /**
@@ -67,6 +68,15 @@ export function resolveResponseFields(
   if (schema.type) return { kind: "primitive" };
 
   return { kind: "unknown" };
+}
+
+/** The top-level fields a request body schema requires, through one `$ref`. */
+export function requiredFields(
+  schema: OpenApiSchema | undefined,
+  components: Record<string, OpenApiSchema> | undefined,
+): string[] {
+  const target = schema?.$ref ? components?.[schema.$ref.replace("#/components/schemas/", "")] : schema;
+  return target?.required ?? [];
 }
 
 /**

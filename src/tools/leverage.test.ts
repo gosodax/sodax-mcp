@@ -6,8 +6,10 @@ import { leverageRecords } from "../services/leverage/flow.js";
 import { VAULTS, clearVaultFacts } from "../services/leverage/vaults.js";
 import { setFallbackRequestContext } from "../services/requestContext.js";
 import { catalogFetch } from "../services/shared/__fixtures__/catalog.js";
+import { ActionError } from "../services/shared/errors.js";
 import { clearSubmitMemo } from "../services/shared/follow.js";
 import { clearSwapCatalogCache } from "../services/shared/intent/catalog.js";
+import { deadlineMs } from "../services/shared/intent/state.js";
 import { checkSent } from "../services/shared/sentTx.js";
 import { HUB_RELAY_ID, decodeSendMessage } from "../services/shared/sourceTx.js";
 import type { EvmStep } from "../services/shared/sources/types.js";
@@ -227,6 +229,12 @@ const priced = (...prices: [address: string, priceUsd: number][]) =>
     })),
   );
 
+/** The leverage store refusing every prepare, as a full one does. */
+const storeFull = () =>
+  vi
+    .spyOn(leverageRecords, "checkRoom")
+    .mockRejectedValue(new ActionError("RATE_LIMITED", "full", { details: { retryAfterSec: 300, reason: "store" } }));
+
 const DEPOSIT = { vault: VAULT.name, fromChain: "0xa4b1.arbitrum", fromToken: ARB_USDC, amount: "5" };
 const WITHDRAW = {
   vault: VAULT.name,
@@ -310,6 +318,7 @@ describe("sodax_leverage_vaults and sodax_leverage_position", () => {
   });
 
   it("refuses a 64-hex address before any read, as it may be a private key", async () => {
+    stubLeverage();
     const out = await call("sodax_leverage_position", { address: `0x${"ab".repeat(32)}`, chain: "0xa4b1.arbitrum" });
     expect(out.error?.code).toBe("SECRET_REJECTED");
     expect(vi.mocked(hubBalances)).not.toHaveBeenCalled();
@@ -474,6 +483,31 @@ describe("a vault deposit", () => {
     });
   });
 
+  // Only an ask that offers another toToken becomes one for another fromToken; the plain ask for an amount stays.
+  it("keeps the plain ask for an amount when a deposit quote is too small, offering no other token", async () => {
+    stubLeverage({
+      respond: path =>
+        path === "/quote/deposit"
+          ? Response.json({ message: "Input amount too low", code: -23 }, { status: 422 })
+          : undefined,
+    });
+    const out = await call("sodax_leverage_quote", { action: "deposit", ...DEPOSIT });
+    expect(out.error?.code).toBe("AMOUNT_TOO_LOW");
+    expect(out.nextAction).toMatchObject({ type: "ask_user", answer: { fields: [{ name: "amount" }] } });
+    expect(out.nextAction).not.toHaveProperty("answer.fields.1");
+  });
+
+  it("refuses to prepare a deposit while the store is full, before any quote, but still prices", async () => {
+    const calls = stubLeverage();
+    storeFull();
+    const out = await call("sodax_leverage_deposit_prepare", { ...DEPOSIT, fromAddress: USER });
+    expect(out.error).toMatchObject({ code: "RATE_LIMITED", reason: "store" });
+    expect(calls.map(({ path }) => path)).not.toContain("/quote/deposit");
+    expect((await call("sodax_leverage_quote", { action: "deposit", ...DEPOSIT, fromAddress: USER })).status).toBe(
+      "price",
+    );
+  });
+
   // Shares too: an amount named in shares is never read as that many tokens.
   it.each(["usd", "shares"])("refuses a deposit counted in %s rather than pricing that many tokens", async unit => {
     const calls = stubLeverage();
@@ -518,7 +552,7 @@ describe("a vault deposit", () => {
     const calls = stubLeverage();
     const { quoteId } = await call("sodax_leverage_deposit_prepare", { ...DEPOSIT, fromAddress: USER });
     const out = await call("sodax_leverage_submit_and_track", { txHash: TX, quoteId });
-    expect(out).toMatchObject({ status: "pending", reason: "submitted", operation: "deposit", terminal: false });
+    expect(out).toMatchObject({ status: "pending", reason: "queued", operation: "deposit", terminal: false });
     expect(calls.find(({ path }) => path === "/submit-tx")?.body).toMatchObject({
       txHash: TX,
       srcChainKey: "0xa4b1.arbitrum",
@@ -529,6 +563,39 @@ describe("a vault deposit", () => {
       type: "call_tool",
       tool: "sodax_leverage_submit_and_track",
       args: { txHash: TX, quoteId },
+    });
+  });
+
+  it("waits out a 60-minute deadline past the retry bound, then sends the agent to track the refund", async () => {
+    const deadline = NOW + 60 * 60_000;
+    const calls = stubLeverage({
+      respond: path => {
+        if (path.startsWith("/deadline?")) return Response.json({ deadline: String(deadline / 1000) });
+        return path === "/intents/submit" ? Response.json({ result: { success: false } }) : undefined;
+      },
+    });
+    const prepared = { ...DEPOSIT, fromAddress: USER, deadlineMinutes: 60 };
+    const { quoteId } = await call("sodax_leverage_deposit_prepare", prepared);
+    const record = await leverageRecords.get(quoteId as string);
+    if (!record || record === "key_mismatch") throw new Error("no record");
+    expect(deadlineMs(record)).toBe(deadline);
+    const args = { txHash: TX, quoteId, cancelTxHash: `0x${"b".repeat(64)}` };
+    const refused = (afterSec: number) => ({
+      error: { code: "UPSTREAM_UNAVAILABLE" },
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_leverage_cancel", args, afterSec },
+    });
+    expect(await call("sodax_leverage_cancel", args)).toMatchObject(refused(3600));
+    expect(calls.some(({ path }) => path === "/intents/submit")).toBe(true);
+    // Called again early, it is still told to wait for the deadline.
+    vi.setSystemTime(NOW + 20 * 60_000);
+    expect(await call("sodax_leverage_cancel", args)).toMatchObject(refused(2400));
+    vi.setSystemTime(Date.now() + 2400 * 1000);
+    expect(await call("sodax_leverage_cancel", args)).toMatchObject({
+      status: "not_cancellable",
+      reason: "too_late",
+      terminal: false,
+      nextAction: { type: "call_tool", tool: "sodax_leverage_submit_and_track", args: { txHash: TX, quoteId } },
     });
   });
 
@@ -563,6 +630,65 @@ describe("a vault withdraw", () => {
     stubLeverage();
     const out = await call("sodax_leverage_withdraw_prepare", { ...WITHDRAW, toChain: "sui", toToken: "SUI" });
     expect(out.error?.code).toBe("NO_SHARES");
+  });
+
+  it("asks for both addresses at once when a withdraw prepare names neither, reading no shares", async () => {
+    stubLeverage();
+    const { fromAddress: _, ...anonymous } = WITHDRAW;
+    const out = await call("sodax_leverage_withdraw_prepare", { ...anonymous, toChain: "sui", toToken: "SUI" });
+    expect(out.error).toMatchObject({ code: "INVALID_ADDRESS", missing: ["fromAddress", "toAddress"] });
+    expect(vi.mocked(hubBalances)).not.toHaveBeenCalled();
+  });
+
+  it('needs fromAddress to price "max", reading no shares', async () => {
+    stubLeverage();
+    const { fromAddress: _, ...anonymous } = WITHDRAW;
+    const out = await call("sodax_leverage_quote", { action: "withdraw", ...anonymous, amount: "max" });
+    expect(out.error).toMatchObject({ code: "INVALID_ADDRESS", field: "fromAddress" });
+    expect(out.nextAction).toMatchObject({ type: "ask_user", answer: { fields: [{ name: "fromAddress" }] } });
+    expect(vi.mocked(hubBalances)).not.toHaveBeenCalled();
+  });
+
+  it("answers that no shares are held before an amount it can't count", async () => {
+    stubLeverage();
+    const out = await call("sodax_leverage_quote", { action: "withdraw", ...WITHDRAW, amount: "500", unit: "usd" });
+    expect(out.error?.code).toBe("NO_SHARES");
+  });
+
+  it("prices a withdraw without an address, reading no shares and naming what preparing needs", async () => {
+    stubLeverage();
+    const { fromAddress: _, ...anonymous } = WITHDRAW;
+    const out = await call("sodax_leverage_quote", { action: "withdraw", ...anonymous });
+    expect(out).toMatchObject({ status: "price", from: { amount: "1" }, prepareNeeds: ["fromAddress"] });
+    expect(out).not.toHaveProperty("fromAddress");
+    expect(vi.mocked(hubBalances)).not.toHaveBeenCalled();
+  });
+
+  it("prices with the addresses given, never a recipient defaulted to the sender", async () => {
+    stubLeverage();
+    holding(SHARES);
+    const own = await call("sodax_leverage_quote", { action: "withdraw", ...WITHDRAW });
+    expect(own).toMatchObject({ status: "price", prepareNeeds: [], fromAddress: USER });
+    expect(own).not.toHaveProperty("toAddress");
+    const other = `0x${"e".repeat(40)}`;
+    const named = await call("sodax_leverage_quote", { action: "withdraw", ...WITHDRAW, toAddress: other });
+    expect(named).toMatchObject({ status: "price", fromAddress: USER, toAddress: other });
+  });
+
+  it("refuses to prepare a withdraw while the store is full, after the shares and before any quote", async () => {
+    const calls = stubLeverage();
+    const full = storeFull();
+    // Holding none is answered first.
+    expect((await call("sodax_leverage_withdraw_prepare", WITHDRAW)).error?.code).toBe("NO_SHARES");
+    expect(full).not.toHaveBeenCalled();
+    holding(SHARES);
+    const out = await call("sodax_leverage_withdraw_prepare", WITHDRAW);
+    expect(out.error).toMatchObject({ code: "RATE_LIMITED", reason: "store" });
+    expect(calls.map(({ path }) => path)).not.toContain("/quote/withdraw");
+    expect(vi.mocked(isHubWallet)).not.toHaveBeenCalled();
+    // A price reserves nothing.
+    expect((await call("sodax_leverage_quote", { action: "withdraw", ...WITHDRAW })).status).toBe("price");
+    expect(full).toHaveBeenCalledTimes(1);
   });
 
   it("refuses more shares than are held, offering every one", async () => {
@@ -652,13 +778,18 @@ describe("a vault withdraw", () => {
     },
   );
 
-  it("tries again when every share held quotes to nothing and has no USD price, rather than asking again", async () => {
+  // Any larger amount is more than held, so neither a retry nor an ask for another amount can pass.
+  it.each([
+    ["no USD price", []],
+    ["a price above the usual least", [[VAULT.address, 100]]],
+  ] as [string, [string, number][]][])("ends when every share held quotes to nothing, with %s", async (_, prices) => {
+    priced(...prices);
     stubLeverage({ quotedAmount: "0" });
     holding(SHARES);
-    const quote = { action: "withdraw", ...WITHDRAW, amount: "max" };
-    const out = await call("sodax_leverage_quote", quote);
+    const out = await call("sodax_leverage_quote", { action: "withdraw", ...WITHDRAW, amount: "max" });
     expect(out.error).toMatchObject({ code: "AMOUNT_TOO_LOW", held: "2" });
-    expect(out.nextAction).toMatchObject({ type: "call_tool", tool: "sodax_leverage_quote", args: { amount: "max" } });
+    expect(out.error?.suggestedAmount).toBeUndefined();
+    expect(out.nextAction).toEqual({ type: "done" });
     expect(out.nextStep).not.toContain("$");
   });
 
@@ -804,19 +935,14 @@ describe("a vault withdraw", () => {
     expect(await leverageRecords.keptNow()).toBe(0);
   });
 
-  it("answers a withdraw's cancel as not served, storing and relaying nothing", async () => {
+  it("refuses a withdraw's cancel with UNSUPPORTED_SOURCE, storing and relaying nothing", async () => {
     const calls = stubLeverage();
     holding(SHARES);
     const { quoteId } = await call("sodax_leverage_withdraw_prepare", WITHDRAW);
     const prepared = calls.length;
     const out = await call("sodax_leverage_cancel", { txHash: TX, quoteId, cancelTxHash: `0x${"b".repeat(64)}` });
-    expect(out).toMatchObject({
-      status: "not_cancellable",
-      reason: "not_served",
-      operation: "withdraw",
-      terminal: false,
-    });
-    expect(out.nextAction).toMatchObject({ type: "call_tool", tool: "sodax_leverage_submit_and_track" });
+    expect(out.error?.code).toBe("UNSUPPORTED_SOURCE");
+    expect(out.terminal).toBe(true);
     expect(calls.slice(prepared)).toEqual([]);
     expect(await leverageRecords.get(quoteId as string)).not.toHaveProperty("cancelTxHash");
   });

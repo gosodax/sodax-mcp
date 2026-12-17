@@ -8,28 +8,50 @@ const SERVICES = fileURLToPath(new URL(".", import.meta.url));
 function sources(dir: string): string[] {
   return readdirSync(join(SERVICES, dir), { withFileTypes: true }).flatMap(entry => {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) return entry.name === "__fixtures__" ? [] : sources(path);
+    if (entry.isDirectory()) return ["__fixtures__", "__mocks__"].includes(entry.name) ? [] : sources(path);
     return path.endsWith(".ts") && !path.endsWith(".test.ts") ? [path] : [];
   });
 }
 
-/** Every `import … from "<specifier>"` in a file, type-only ones included. */
-function imports(file: string): { target: string }[] {
-  const text = readFileSync(join(SERVICES, file), "utf8");
-  return [...text.matchAll(/import\s+(?:type\s+)?[^;]*?from\s+"(\.[^"]+)"/g)].map(([, specifier]) => ({
-    target: relative(SERVICES, join(SERVICES, file, "..", specifier)),
-  }));
-}
+/** Every module `text` loads: `import`/`export … from`, a bare `import` and `import()`, type-only ones included. */
+const specifiers = (text: string): string[] =>
+  [...text.matchAll(/\b(?:import|export)\b[^;]*?\bfrom\s+"([^"]+)"|\bimport\s*\(?\s*"([^"]+)"/g)].map(
+    ([, from, loaded]) => from ?? loaded,
+  );
+
+const specifiersOf = (file: string) => specifiers(readFileSync(join(SERVICES, file), "utf8"));
 
 const reaches = (file: string, module: string) =>
-  imports(file)
-    .filter(({ target }) => target.startsWith(`${module}/`))
-    .map(({ target }) => `${file} -> ${target}`);
+  specifiersOf(file)
+    .filter(specifier => specifier.startsWith("."))
+    .map(specifier => relative(SERVICES, join(SERVICES, file, "..", specifier)))
+    .filter(target => target.startsWith(`${module}/`))
+    .map(target => `${file} -> ${target}`);
 
 /** The product modules: each builds on shared code alone. */
 const PRODUCTS = ["swap", "bridge", "leverage", "moneyMarket"];
 
 describe("module boundaries", () => {
+  it.each([
+    'import { a } from "m";',
+    'import type { A } from "m";',
+    'export { a } from "m";',
+    'export * from "m";',
+    'import "m";',
+    'const m = await import("m");',
+    'type M = typeof import("m");',
+  ])("reads the module %s loads", line => {
+    expect(specifiers(line)).toEqual(["m"]);
+  });
+
+  // The SDK pulls in every chain's client library: sodax.ts loads it once, lazily, for the keyed toolsets alone.
+  it("loads @sodax/sdk only in sodax.ts", () => {
+    const loaders = sources("..").filter(file =>
+      specifiersOf(file).some(specifier => specifier === "@sodax/sdk" || specifier.startsWith("@sodax/sdk/")),
+    );
+    expect(loaders).toEqual(["../services/sodax.ts"]);
+  });
+
   it("no product module imports another", () => {
     const crossings = PRODUCTS.flatMap(product =>
       sources(product).flatMap(file =>

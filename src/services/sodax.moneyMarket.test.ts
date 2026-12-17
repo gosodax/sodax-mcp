@@ -34,6 +34,7 @@ import {
   isHubWallet,
   mmInPayload,
   mmOutPayload,
+  mmPoolAmount,
   mmPoolReserve,
   mmReserves,
   mmUserSummary,
@@ -734,14 +735,24 @@ describe("mmInPayload and mmOutPayload", () => {
   });
 });
 
-describe("mmPoolReserve", () => {
+describe("mmPoolReserve and mmPoolAmount", () => {
   const POOL_CALL = /^(supply|withdraw|borrow|repay)\(/;
+  /** The reserve and amount of the one pool call in a call list. */
+  const poolCall = (payload: string | undefined) => {
+    const pool = decodeCalls(payload as string).filter(
+      call => call.to.toLowerCase() === moneyMarketConfig.lendingPool.toLowerCase() && POOL_CALL.test(call.function),
+    );
+    expect(pool).toHaveLength(1);
+    const [reserve, amount] = pool[0].args as [string, string];
+    return { reserve, amount: BigInt(amount) };
+  };
 
   // bnUSD is the one reserve whose borrow and repay go to another reserve, its debt one.
   it.each(["USDC", "bnUSD"] as const)(
-    "is the reserve the pool call of each %s call list the SDK builds names",
+    "are the reserve and amount the pool call of each %s call list the SDK builds names",
     symbol => {
       const { address } = spokeChainConfig[ARBITRUM].supportedTokens[symbol];
+      const token = { chainKey: ARBITRUM, address };
       const amount = 1_000_000n;
       for (const action of MM_ACTIONS) {
         const payload =
@@ -754,16 +765,26 @@ describe("mmPoolReserve", () => {
                 token: address,
                 amount,
               });
-        const pool = decodeCalls(payload as string).filter(
-          call =>
-            call.to.toLowerCase() === moneyMarketConfig.lendingPool.toLowerCase() && POOL_CALL.test(call.function),
-        );
-        expect(pool).toHaveLength(1);
-        const [reserve] = pool[0].args as string[];
-        expect(reserve.toLowerCase()).toBe(mmPoolReserve(action, { chainKey: ARBITRUM, address }).toLowerCase());
+        const pool = poolCall(payload);
+        expect(pool.reserve.toLowerCase()).toBe(mmPoolReserve(action, token).toLowerCase());
+        expect(pool.amount).toBe(mmPoolAmount(token, amount));
       }
     },
   );
+
+  it("is a borrow's whole amount with a partner fee: the fee comes out of the payout after", () => {
+    const token = { chainKey: ARBITRUM, address: USDC.address };
+    const amount = 1_000_000n;
+    const payload = mmOutPayload("borrow", {
+      hubWallet: HUB_WALLET,
+      dstChainKey: ARBITRUM,
+      dstAddress: USER,
+      token: USDC.address,
+      amount,
+      partnerFee: { address: `0x${"f".repeat(40)}`, bps: 100 },
+    });
+    expect(poolCall(payload).amount).toBe(mmPoolAmount(token, amount));
+  });
 });
 
 describe("buildMmDeposit", () => {

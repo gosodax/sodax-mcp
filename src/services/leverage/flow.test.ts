@@ -8,7 +8,7 @@ import { createdIntentIn } from "../shared/hubTx.js";
 import { getSubmitTxStatus, relaySpokeTx, submitTx } from "../shared/intent/api.js";
 import { cancelIntent } from "../shared/intent/cancel.js";
 import { sourceOf } from "../shared/intent/records.js";
-import { INTENT_KEEP_MS } from "../shared/intent/state.js";
+import { INTENT_GRACE_MS, INTENT_KEEP_MS } from "../shared/intent/state.js";
 import { trackIntent } from "../shared/intent/track.js";
 import type { BuiltIntent } from "../shared/intent/types.js";
 import { MemoryRecordBackend } from "../shared/recordStore.js";
@@ -29,11 +29,7 @@ vi.mock("../shared/sentTx.js", async importOriginal => ({
   checkSent: vi.fn(),
 }));
 
-vi.mock("../shared/hubTx.js", () => ({
-  hookFailedIn: vi.fn(),
-  createdIntentIn: vi.fn(),
-  clearHubReceipts: () => undefined,
-}));
+vi.mock("../shared/hubTx.js");
 
 await initSodax();
 
@@ -71,7 +67,6 @@ beforeEach(() => {
   vi.mocked(relaySpokeTx).mockResolvedValue(true);
   clearSubmitMemo();
   vi.mocked(checkSent).mockResolvedValue("ok");
-  vi.mocked(createdIntentIn).mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -94,17 +89,38 @@ describe("the leverage flow", () => {
     expect(await tracked(deposit.id)).not.toHaveProperty("cancellable");
   });
 
+  it("follows a withdrawal that fails on the hub to its refund, then to the stall alert", async () => {
+    const { id } = await prepare("withdraw");
+    vi.mocked(getSubmitTxStatus).mockResolvedValue({
+      status: "failed",
+      result: { dstIntentTxHash: `0x${"1".repeat(64)}`, intent_hash: intentHash(BUILT.intent) },
+    } as never);
+    vi.mocked(createdIntentIn).mockResolvedValue(true);
+    const tracked = () => asKey(() => trackIntent(LEVERAGE, { txHash: TX, quoteId: id }));
+    expect(await tracked()).toMatchObject({ status: "in_progress", stage: "refunding" });
+    vi.setSystemTime(Number(BUILT.intent.deadline) * 1000 + INTENT_GRACE_MS);
+    expect(await tracked()).toMatchObject({ status: "needs_support", reason: "stalled" });
+  });
+
   it.each([
     ["to build", undefined],
     ["already sent", `0x${"b".repeat(64)}`],
-  ])("answers a withdrawal's cancel %s as not served, keeping and relaying nothing", async (_what, cancelTxHash) => {
-    const { id } = await prepare("withdraw");
-    const result = await asKey(() => cancelIntent(LEVERAGE, { txHash: TX, quoteId: id, cancelTxHash }));
-    expect(result).toMatchObject({ status: "not_cancellable", reason: "not_served", operation: "withdraw" });
-    expect(submitTx).not.toHaveBeenCalled();
-    expect(relaySpokeTx).not.toHaveBeenCalled();
-    expect(await asKey(() => leverageRecords.get(id))).not.toHaveProperty("cancelTxHash");
-  });
+  ])(
+    "refuses a withdrawal's cancel %s with UNSUPPORTED_SOURCE, reading, keeping and relaying nothing",
+    async (_what, cancelTxHash) => {
+      const { id } = await prepare("withdraw");
+      await expect(
+        asKey(() => cancelIntent(LEVERAGE, { txHash: TX, quoteId: id, cancelTxHash })),
+      ).rejects.toMatchObject({
+        code: "UNSUPPORTED_SOURCE",
+        explain: expect.stringContaining("refunded after its deadline"),
+      });
+      expect(getSubmitTxStatus).not.toHaveBeenCalled();
+      expect(submitTx).not.toHaveBeenCalled();
+      expect(relaySpokeTx).not.toHaveBeenCalled();
+      expect(await asKey(() => leverageRecords.get(id))).not.toHaveProperty("cancelTxHash");
+    },
+  );
 
   // What the swap service answers for a transaction whose intent it won't take: past the deadline, an expired one.
   const refused = () =>
@@ -149,7 +165,7 @@ describe("the leverage flow", () => {
     const { id } = await prepare("withdraw");
     const record = await asKey(() => leverageRecords.get(id));
     if (!record || record === "key_mismatch") throw new Error("no record");
-    await expect(LEVERAGE.cancelStep(sourceOf(record), record)).rejects.toMatchObject({
+    expect(LEVERAGE.cancelRefusal?.(sourceOf(record), record)).toMatchObject({
       code: "UNSUPPORTED_SOURCE",
       explain: expect.stringContaining("its shares go back to the user's SODAX account"),
     });
@@ -179,7 +195,7 @@ describe("the leverage flow", () => {
       });
       vi.mocked(createdIntentIn).mockResolvedValue(false);
       const cancel = () => asKey(() => cancelIntent(LEVERAGE, { txHash: SECOND, quoteId: id }));
-      await expect(cancel()).rejects.toMatchObject({ code: "SWAP_REJECTED", retryable: false });
+      expect(await cancel()).toMatchObject({ status: "not_cancellable", reason: "not_on_hub_yet" });
       vi.mocked(createdIntentIn).mockResolvedValue(true);
       expect(await cancel()).toMatchObject({ status: "ready" });
     });

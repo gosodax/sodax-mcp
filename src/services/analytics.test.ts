@@ -18,7 +18,7 @@ vi.mock("posthog-node", () => ({
 async function wrapTool(
   key: string | undefined,
   handler: () => Promise<unknown>,
-  module: "swap" | "bridge" | "moneyMarketActions" | "api" = "swap",
+  module: "swap" | "bridge" | "moneyMarketActions" | "api" | "sdkDocs" = "swap",
   outputSchema?: unknown,
 ) {
   vi.resetModules();
@@ -51,7 +51,11 @@ async function wrapTool(
 }
 
 /** The wrapped tool called once: the PostHog event's properties. */
-async function wrappedTool(key: string | undefined, result: unknown, module: "swap" | "bridge" | "api" = "swap") {
+async function wrappedTool(
+  key: string | undefined,
+  result: unknown,
+  module: "swap" | "bridge" | "api" | "sdkDocs" = "swap",
+) {
   const { call } = await wrapTool(key, async () => result, module);
   await call();
   return capture.mock.calls.at(-1)?.[0]?.properties as Record<string, unknown> | undefined;
@@ -180,6 +184,10 @@ describe("analytics", () => {
     });
     expect(record).not.toHaveProperty("swap.status");
     expect(JSON.stringify(record)).not.toContain("dEaD");
+  });
+
+  it("groups a docs tool as sdk-docs, the dashboards' name", async () => {
+    expect(await wrappedTool("phc_test", { content: [] }, "sdkDocs")).toMatchObject({ tool_group: "sdk-docs" });
   });
 
   it("sends nothing without POSTHOG_API_KEY", async () => {

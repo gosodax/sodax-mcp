@@ -284,11 +284,19 @@
     },
     {
       "name": "docs_refresh",
-      "description": "Reconnect to SDK documentation and refresh available tools"
+      "description": "Reconnect to SDK documentation"
     },
     {
       "name": "docs_list_tools",
       "description": "List all available SDK documentation tools"
+    },
+    {
+      "name": "docs_search_sodax_docs",
+      "description": "Search the SDK docs, integration guides and code examples"
+    },
+    {
+      "name": "docs_query_docs_filesystem_sodax_docs",
+      "description": "Read a full SDK documentation page"
     }
   ]
 }

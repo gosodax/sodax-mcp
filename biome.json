@@ -65,16 +65,15 @@
         "noExplicitAny": "error",
         "noArrayIndexKey": "off",
         "noImplicitAnyLet": "error",
-        "noAssignInExpressions": "off",
-        "noAsyncPromiseExecutor": "off"
+        "noAssignInExpressions": "off"
       },
       "performance": {
         "noDelete": "off",
         "noAccumulatingSpread": "off"
       },
       "correctness": {
-        "noUnsafeFinally": "off",
-        "noUnusedImports": "error"
+        "noUnusedImports": "error",
+        "noUnusedVariables": "error"
       },
       "a11y": {
         "useAltText": "off",

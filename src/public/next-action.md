@@ -3,9 +3,10 @@
 Every swap, bridge, leverage and money market tool result, errors included, carries one `nextAction`: what happens next and who does it.
 `nextStep` says the same as an instruction in a sentence; both come from one decision, so they don't disagree.
 `terminal` is true exactly when the action is `done`, and `outcome` then says where the funds ended up: `succeeded`,
-`sent` (on their way to the recipient, by a last step this server can't see), `cancelled`, `refunding`, `failed` (a
-money market borrow or withdraw the pool didn't carry out: nothing moved), `held` (not lost, and SODAX's team recovers
-them) or `unknown`. Each type's fields are in the JSON Schema served as the MCP resource `sodax://next-action/schema`.
+`sent` (on their way to the recipient, by a last step this server can't see), `cancelled`, `refunding`, `held` (not
+lost, and SODAX's team takes it from here: it recovers funds held on the way, and checks a money market action the
+pool can't be confirmed to have carried out) or `unknown`. Each type's fields are in the JSON Schema served as the MCP
+resource `sodax://next-action/schema`.
 
 There are four types. None contains another action, and every call is given with its arguments in full.
 
@@ -21,9 +22,10 @@ What to keep to:
 - **Arguments.** Use each call's `args` as given. The only values to add are the fields an `ask_user`'s `answer`
   names and the hash a `wallet_send`'s `afterSend.needs` names. Never carry arguments over from an earlier call.
 - **Waiting.** Nothing here is counted. While a swap, bridge, vault deposit or withdraw, or money market action waits, the result is a `call_tool` of the same tool;
-  the server knows how long it has waited and answers `needs_support` once that is too long. A failure that may pass
-  is a `call_tool` of the same call; the server ends it with a `done` once it has kept failing too long (a few
-  minutes before anything was sent; after, half an hour, or sooner once the transfer's own wait is over).
+  the server knows how long it has waited and answers `needs_support` once that is too long, with SODAX's operators
+  alerted. A failure that may pass is a `call_tool` of the same call; the server ends it with a `done` once it has
+  kept failing too long (a few minutes before anything was sent; after, half an hour, or sooner once the transfer's
+  own wait is over).
 - **Sending.** Don't start a `wallet_send` past its `expiresAt`: prepare again. Save `afterSend`'s arguments and the
   hash the moment the last step is broadcast, and make that call even if the quote has just expired or the receipt
   then fails: it is the call that hands the transaction to SODAX. A wallet that batches (EIP-5792) may send the
@@ -37,9 +39,13 @@ What to keep to:
 - **Money market.** A supply, repay, borrow or withdraw is not an intent: it has no cancel, and nothing it sent comes
   back by itself. A withdraw or a borrow that would leave the position's health factor under 1.5 carries
   `low_health_factor` in its `confirm.warnings`: the user agrees to it before their wallet opens.
-- **Cancels.** One cancel is taken per swap or vault deposit: once a sent cancel's hash was given, every later answer follows it and
-  no other is built, even when a call leaves the hash out. A cancel that failed on chain cancelled nothing, and its
-  result says to build another.
+- **Cancels.** A cancel only gets the funds back sooner: a swap or vault deposit nobody fills will be refunded after
+  its deadline anyway. A sent cancel's hash is read on its chain before it is kept: one not mined yet is asked for
+  again until the deadline; one that failed on chain or isn't this intent's cancel is refused and nothing is kept (a
+  cancel that failed on chain cancelled nothing, and its result says to build another). Once one is kept no other is
+  built, even when a call leaves the hash out, and track follows it. From the deadline on nothing is cancelled: the
+  funds will be refunded. A failed one a cancel would get back sooner asks whether to cancel. One whose cancel isn't
+  served is followed to its refund as a wait.
 - **No contract.** A result with no `nextAction` came from the MCP SDK refusing the arguments before the tool ran (a
   text error with no `structuredContent`): fix the arguments only when the message says the input was invalid,
   otherwise stop, keeping any hash already sent.

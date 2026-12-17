@@ -16,7 +16,7 @@ export const bridgeClient = () =>
 export async function mcpClient(toolsets: ToolSelection): Promise<Client> {
   // The keyed tools need the SDK, which the server loads at boot.
   if (toolsets.swap || toolsets.bridge || toolsets.leverage || toolsets.moneyMarket) await initSodax();
-  const server = await createServer(toolsets);
+  const server = createServer(toolsets);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: "test", version: "0.0.0" });

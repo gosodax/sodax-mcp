@@ -16,7 +16,10 @@ export const executedOnSend = (chainKey: string) =>
   isBitcoinChainKey(chainKey as never) || isInjectiveChainKey(chainKey as never);
 
 export type NeedsSupport =
-  /** The backend failed it and nothing here says the funds are on their way back. */
+  /**
+   * The backend failed it, or the pool can't be confirmed to have done a withdraw or a borrow the hub ran: nothing
+   * here says funds are on their way.
+   */
   | "failed"
   /** The backend gave up on it: its operators were paged. */
   | "abandoned"
@@ -29,17 +32,32 @@ export type NeedsSupport =
   /** The hub took the deposit, but its calls after it failed: the tokens wait in the user's hub wallet. */
   | "held_on_hub"
   /** Still not finished long past the time it should take. */
-  | "stalled"
-  /** A cancel was sent and the backend hasn't shown it cancelled. */
-  | "cancel_unconfirmed"
-  /** The hub ran the transaction's packet but the lending pool did not do the action: nothing moved back by itself. */
-  | "hub_refused";
+  | "stalled";
+
+/**
+ * Where an in-progress action is: a service's own step, a sent cancel, a refund on its way (past the deadline, or for one
+ * whose cancel isn't served), or a step not known here.
+ */
+export const STAGES = [
+  "relaying",
+  "relayed",
+  "posting_execution",
+  "posted_execution",
+  "cancelling",
+  "refunding",
+  "unknown",
+] as const;
+export type Stage = (typeof STAGES)[number];
+
+/** A service's status as a stage: one of its `steps`, else `unknown`, waited on until the wait's bound. */
+export const stageOf = (status: string, steps: readonly Stage[]): Stage =>
+  steps.find(step => step === status) ?? "unknown";
 
 export type FollowState =
   /** No record for that id here: it expired, or this server restarted. */
   | { status: "not_found" }
-  | { status: "pending"; reason: "not_mined" | "submitted" | "queued"; retryAfterSec: number }
-  | { status: "in_progress"; stage: string; hubTxHash?: string; retryAfterSec: number }
+  | { status: "pending"; reason: "not_mined" | "queued"; retryAfterSec: number }
+  | { status: "in_progress"; stage: Stage; hubTxHash?: string; retryAfterSec: number }
   | {
       status: "delivered";
       arrival: Arrival;
@@ -50,9 +68,12 @@ export type FollowState =
       /** With `final_hop`, while a later call can still confirm the arrival. */
       retryAfterSec?: number;
     }
-  /** It won't complete, and the funds are back, on their way back, or the user's to get back by cancelling. */
+  /**
+   * It won't complete, and the funds are back, on their way back, or in its open intent: refunded after its deadline,
+   * sooner by a cancel.
+   */
   | { status: "failed"; funds: "returned" | "returning" | "cancel_to_recover" }
-  | { status: "needs_support"; reason: NeedsSupport; alerted: boolean };
+  | { status: "needs_support"; reason: NeedsSupport };
 
 export type Waiting = Extract<FollowState, { status: "pending" | "in_progress" }>;
 

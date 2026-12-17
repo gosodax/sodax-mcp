@@ -56,10 +56,8 @@ const TOKEN_USE: Record<Product, { call: string; amount: string }> = {
 
 // The agent knows which call returned UNKNOWN_TOKEN; a lookup of its own is most often for a quote, a bridge, or the
 // money market's list.
-const unknownTokenCall = (product: Product) =>
-  `the call that returned UNKNOWN_TOKEN (${TOKEN_USE[product].call} if there was none)`;
 const useResolved = (product: Product) =>
-  `Pass chain.key and token.address to ${unknownTokenCall(product)}; ${TOKEN_USE[product].amount} amount stays in token units.`;
+  `Pass chain.key and token.address to the call that returned UNKNOWN_TOKEN (${TOKEN_USE[product].call} if there was none); ${TOKEN_USE[product].amount} amount stays in token units.`;
 
 // ── Balance and token lookups ───────────────────────────────────────────
 
@@ -127,7 +125,7 @@ export function resolveNextStep(
         labels.length === 1
           ? `whether they mean ${labels[0]} on ${chain}`
           : `which of ${labels.join(", ")} on ${chain} they mean`;
-      return `Ask the user ${ask}, then pass its address to ${unknownTokenCall(product)}.`;
+      return `Ask the user ${ask}, then call sodax_resolve_token again with the one they pick.`;
     }
     case "not_found": {
       const [first] = resolution.suggestions;

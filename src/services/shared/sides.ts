@@ -1,8 +1,8 @@
-/** One side of a swap or a bridge as the user names it, and the addresses preparing one needs. */
+/** One side of a swap or a bridge as the user names it, the addresses preparing one needs, and the user's hub wallets. */
 
 import { HUB_CHAIN_KEY } from "@sodax/types";
 import { EVM_ADDRESS_PATTERN, sameHex as same } from "../../constants.js";
-import { isHubWallet, packagedToken, stellarRecipientCheckable } from "../sodax.js";
+import { isHubWallet, packagedToken, stellarRecipientCheckable, userHubWallet } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { chainRead, configDisagrees, sourceChainFor } from "./chain.js";
 import { ActionError, NOUN, type Product } from "./errors.js";
@@ -112,17 +112,34 @@ export function checkNotBurnAddress(address: string, chain: ChainInfo, chainType
   });
 }
 
+/** The hub wallet SODAX keeps for `address` on `chainKey`: an intent's creator, a deposit's recipient, a position. */
+export const hubWalletOf = (chainKey: string, address: string): Promise<string> =>
+  userHubWallet(chainKey, address).catch(() => {
+    throw new ActionError("UPSTREAM_UNAVAILABLE", "Couldn't look up the user's SODAX hub wallet.");
+  });
+
+/** The hub wallets of `address`, one per chain of `chains`, in that order. */
+export const hubWalletsOf = (chains: readonly ChainInfo[], address: string): Promise<string[]> =>
+  Promise.all(chains.map(chain => hubWalletOf(chain.key, address)));
+
 /**
  * A recipient that is a SODAX account (hub wallet), named in `field`: no key signs for one, so what goes to it can't be
- * taken back out with these tools. `own` reads the signer's, known before they are deployed; anyone else's is told by its
- * code on the hub once deployed. A failed read of the hub is `CHAIN_UNAVAILABLE`, never a wallet.
+ * taken back out with these tools. The signer's own on every chain `chainsOf` gives are refused (results name them,
+ * deployed or not); anyone else's is told by its code on the hub once deployed. A failed read of the hub is
+ * `CHAIN_UNAVAILABLE`, never a wallet.
  */
-export async function checkNotHubWallet(address: string, own: () => Promise<string[]>, field: string): Promise<void> {
+export async function checkNotHubWallet(
+  address: string,
+  signer: string,
+  chainsOf: (signer: string) => ChainInfo[] | Promise<ChainInfo[]>,
+  field: string,
+): Promise<void> {
   // A hub wallet is an EVM address: no other spelling is one, and nothing is read for one.
   if (!EVM_ADDRESS_PATTERN.test(address)) return;
   const anyones = chainRead(toChain(HUB_CHAIN_KEY), () => isHubWallet(address));
   anyones.catch(() => {});
-  const whose = (await own()).some(wallet => same(wallet, address)) ? "the signing wallet's" : (await anyones) && "a";
+  const own = await hubWalletsOf(await chainsOf(signer), signer);
+  const whose = own.some(wallet => same(wallet, address)) ? "the signing wallet's" : (await anyones) && "a";
   if (!whose) return;
   throw new ActionError("INVALID_ADDRESS", `That is ${whose} SODAX account (hub wallet), not a wallet.`, {
     explain:

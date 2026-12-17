@@ -3,9 +3,9 @@
  * checked against these, as the tools a full connection serves.
  */
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { ActionError, Product } from "../../services/shared/errors.js";
+import { recordTools } from "../../services/toolRegistry.js";
 import { registerBridgeTools } from "../bridge.js";
 import { type FailureContext, type ToolInputs, errorDecision } from "../decisions/errors.js";
 import { registerLeverageTools } from "../leverage.js";
@@ -17,20 +17,18 @@ let recorded: Record<string, z.ZodObject<z.ZodRawShape>> | undefined;
 
 /** Each tool's input schema, strict: an argument the tool doesn't take is refused. */
 export function toolSchemas(): Record<string, z.ZodObject<z.ZodRawShape>> {
-  if (recorded) return recorded;
-  const schemas: Record<string, z.ZodObject<z.ZodRawShape>> = {};
-  const recorder = {
-    registerTool: (name: string, config: { inputSchema: z.ZodRawShape }) => {
-      schemas[name] = z.object(config.inputSchema).strict();
-    },
-  } as unknown as McpServer;
-  registerSwapTools(recorder);
-  registerBridgeTools(recorder);
-  registerLeverageTools(recorder);
-  registerMoneyMarketTools(recorder);
-  registerTokenTools(recorder, ["swap", "bridge", "moneyMarket"]);
-  recorded = schemas;
-  return schemas;
+  recorded ??= Object.fromEntries(
+    Object.entries(
+      recordTools([
+        registerSwapTools,
+        registerBridgeTools,
+        registerLeverageTools,
+        registerMoneyMarketTools,
+        server => registerTokenTools(server, ["swap", "bridge", "moneyMarket"]),
+      ]),
+    ).map(([name, shape]) => [name, z.object(shape).strict()]),
+  );
+  return recorded;
 }
 
 /** The tools of a connection that serves them all. */

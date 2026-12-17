@@ -27,11 +27,6 @@ vi.mock("./server.js", async importOriginal => {
   const actual = await importOriginal<typeof import("./server.js")>();
   return { ...actual, createServer: vi.fn(actual.createServer) };
 });
-// No docs MCP fetch per connection.
-vi.mock("./tools/docsProxy.js", async importOriginal => ({
-  ...(await importOriginal<typeof import("./tools/docsProxy.js")>()),
-  registerDocsProxyTools: vi.fn(async () => {}),
-}));
 
 let server: Server;
 let base: string;
@@ -388,7 +383,9 @@ describe("HTTP routes", () => {
 
   it("turns a throwing /mcp handler into a JSON 500 and keeps serving", async () => {
     const info = vi.spyOn(logger, "info");
-    vi.mocked(createServer).mockRejectedValueOnce(new Error("boom"));
+    vi.mocked(createServer).mockImplementationOnce(() => {
+      throw new Error("boom");
+    });
     const failed = await post("/mcp", JSON.stringify(initialize(1)), "198.51.100.5");
     expect(failed.status).toBe(500);
     expect((await failed.json()).error.code).toBe(-32603);
@@ -445,7 +442,9 @@ describe("HTTP routes", () => {
 
   it("turns a throwing /sse handler into a JSON 500 and keeps serving", async () => {
     const ip = "198.51.100.8";
-    vi.mocked(createServer).mockRejectedValueOnce(new Error("boom"));
+    vi.mocked(createServer).mockImplementationOnce(() => {
+      throw new Error("boom");
+    });
     const failed = await openSse(ip);
     expect(failed.status).toBe(500);
     expect((await failed.json()).error).toBe("Internal Server Error");

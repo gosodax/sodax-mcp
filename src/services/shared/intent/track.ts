@@ -40,6 +40,21 @@ export type TrackResult = IntentRef & FollowState;
 export type TrackInput = { txHash: string; quoteId: string };
 
 /**
+ * Hands a mined spoke transaction to the relay past its send, with the data a chain that commits only its hash can't
+ * give the relay itself (Solana). A failure that may pass throws, a key refusal too (`afterSend`); a refusal is false.
+ */
+export const relaySent = (
+  flow: IntentFlow,
+  { record, source, txHash }: Sent<IntentRecord>,
+  data: { address: string; payload: string },
+): Promise<boolean> =>
+  relaySpokeTx(flow.base, relayIdOf(record), txHash, source.adapter.commitsHash ? data : undefined).catch(error => {
+    const failure = afterSend(error, flow.product);
+    if (failure instanceof ActionError && failure.retryable) throw failure;
+    return false;
+  });
+
+/**
  * Past its deadline a transaction the swap service refused is relayed to the hub all the same: the intent that creates
  * there is expired, so the service refunds it. From the hub the intent exists already and is refunded without a relay.
  * Before the deadline a refusal is of the intent itself, and no relay would help. A vault withdraw's message is
@@ -55,15 +70,8 @@ async function refundExpired(
   if (now < deadlineMs(record)) return undefined;
   if (source.kind === "hub" || record.refundRelayedTx === txHash) return { status: "failed", funds: "returning" };
   if (record.refundRelayedTx !== undefined) return undefined;
-  const data = source.adapter.commitsHash ? record.relayData : undefined;
-  const relayed = await relaySpokeTx(flow.base, relayIdOf(record), txHash, data).catch(error => {
-    // Past the send, a key refusal is retried like an outage; a refusal of the relay is the operator's, with the
-    // alert submit-tx's refusal raises.
-    const failure = afterSend(error, flow.product);
-    if (failure instanceof ActionError && failure.retryable) throw failure;
-    return false;
-  });
-  if (!relayed) return undefined;
+  // A refusal of the relay is the operator's, with the alert submit-tx's refusal raises.
+  if (!(await relaySent(flow, { record, source, txHash }, record.relayData))) return undefined;
   logger.info(
     { ...logFields(record, source), "tx.hash": txHash },
     "Relayed an expired intent's transaction for refund",
@@ -97,6 +105,9 @@ export async function intentOnHub(record: IntentRecord, row: SubmitTxStatus): Pr
   return hubTx !== undefined && createdIntentIn(hubTx, intentHash(record.intent));
 }
 
+// Unfilled past its deadline, or uncancellable: refunded on its own, waited for as a step until the intent's wait ends.
+const REFUND_WAIT: FollowState = { status: "in_progress", stage: "refunding", retryAfterSec: RETRY_AFTER_SEC };
+
 const followed = (flow: IntentFlow): Followed<IntentRecord, SubmitTxStatus> => ({
   product: flow.product,
   records: flow.records,
@@ -116,11 +127,17 @@ const followed = (flow: IntentFlow): Followed<IntentRecord, SubmitTxStatus> => (
   mark: ({ record, source }) => intentMark(record, source),
   belongs: ({ record }, row) => rowIsOf(record, row),
   async toState(sent, row, now) {
-    const state = intentState(sent.record, row, now);
-    if (state.status === "failed" && state.funds === "cancel_to_recover" && !(await intentOnHub(sent.record, row))) {
-      return stuck(flow.product, sent, "held_on_hub");
+    const state = intentState(sent.record, row);
+    // A kept cancel that hasn't landed by the deadline leaves the intent to its refund.
+    if (state.status === "in_progress" && state.stage === "cancelling") {
+      return now < deadlineMs(sent.record) ? state : REFUND_WAIT;
     }
-    return arrival(flow, sent.record, state, now);
+    if (state.status !== "failed" || state.funds !== "cancel_to_recover") return arrival(flow, sent.record, state, now);
+    // Its funds come back through the intent only if this transaction created it.
+    if (!(await intentOnHub(sent.record, row))) return stuck(flow.product, sent, "held_on_hub");
+    // A cancel is offered only while it can serve; else the refund is followed, to its stall alert.
+    const cancellable = !flow.cancelRefusal?.(sent.source, sent.record);
+    return cancellable && now < deadlineMs(sent.record) ? state : REFUND_WAIT;
   },
   waitUntil: followedUntil,
 });

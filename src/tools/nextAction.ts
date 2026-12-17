@@ -41,10 +41,10 @@ export type ActionToolName = (typeof ACTION_TOOL_NAMES)[number];
 
 /**
  * Where a sent swap's funds ended up, once nothing more can change it. `sent`: the relay sent a bridge on to a chain
- * this server can't follow to its end, whose explorer shows the arrival. `failed`: a money market borrow or withdraw
- * the pool didn't carry out, which moved nothing.
+ * this server can't follow to its end, whose explorer shows the arrival. `held`: not lost, and SODAX's team takes it
+ * from here; it recovers funds held on the way, and checks a money market action the pool can't be confirmed to have done.
  */
-export const OUTCOMES = ["succeeded", "sent", "cancelled", "refunding", "failed", "held", "unknown"] as const;
+export const OUTCOMES = ["succeeded", "sent", "cancelled", "refunding", "held", "unknown"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
 /** What a swap's confirm summary warns of. */
@@ -122,8 +122,7 @@ export type ConfirmSummary =
       approve?: { spender: string; amount: string; symbol: string };
       warnings: (typeof MONEY_MARKET_WARNINGS)[number][];
     }
-  | { kind: "cancel"; chain: string; txHash: string }
-  | { kind: "amount"; amount: string; symbol: string };
+  | { kind: "cancel"; chain: string; txHash: string };
 
 /** A tool call with every argument it needs. */
 export interface Call {
@@ -168,8 +167,8 @@ export type NextAction =
       expiresAt?: string;
       afterSend: Call & { needs: "txHash" | "cancelTxHash" };
     }
-  /** Nothing more to call: the result's nextStep is what to tell the user, `outcome` where the funds ended up. */
-  | { type: "done"; outcome?: Outcome };
+  /** Nothing more to call: the result's nextStep is what to tell the user. */
+  | { type: "done" };
 
 export type AskUser = Extract<NextAction, { type: "ask_user" }>;
 
@@ -184,7 +183,7 @@ export interface Decision {
 /** A result nothing more can move on. */
 export const done = (nextStep: string, outcome?: Outcome): Decision => ({
   nextStep,
-  nextAction: { type: "done", ...(outcome && { outcome }) },
+  nextAction: { type: "done" },
   terminal: true,
   ...(outcome && { outcome }),
 });

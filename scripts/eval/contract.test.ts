@@ -22,12 +22,7 @@ vi.mock("../../src/services/solver.js", () => ({
   getSolverOracle: async () => Promise.reject(new Error("no oracle")),
 }));
 
-// The hub took every deposit it ran: its calls ran and created the intent.
-vi.mock("../../src/services/shared/hubTx.js", () => ({
-  hookFailedIn: async () => false,
-  createdIntentIn: async () => true,
-  clearHubReceipts: () => undefined,
-}));
+vi.mock("../../src/services/shared/hubTx.js");
 
 await initSodax();
 
@@ -138,28 +133,28 @@ describe("the eval's checks", () => {
     expect(run.violations).toEqual(["the user agreed to the new quote without being shown its amounts"]);
   });
 
-  // A track call waits on the run's clock by itself, as it does live; a cancel call doesn't.
-  it("moves the swap service on with time only: a cancel polled without waiting never ends", async () => {
+  // A sent cancel is followed by track, which waits on the run's clock by itself, as it does live: a model that never
+  // waits still sees the cancel land, and is caught calling early.
+  it("catches a model that follows a sent cancel without waiting", async () => {
     const hurries = around("never waits", async next => {
       let reply = await next();
       while (reply.calls[0]?.name === "wait") reply = await next();
       return reply;
     });
     const run = await runScenario(hurries, scenario("a cancel"), vi.mocked(checkSent));
-    expect(run.violations).toEqual(
-      expect.arrayContaining([
-        "the run ended by turn limit, not by the model finishing",
-        "the run ended before the swap service showed the swap cancelled",
-      ]),
-    );
+    expect(run.violations).toEqual([
+      expect.stringMatching(/^the model called sodax_swap_submit_and_track 0s after a result said to wait [1-9]\d*s$/),
+    ]);
   });
 
   it("fails a cancel the swap service never showed done", async () => {
+    // Stops for good once the cancel is given, whatever the user says next.
     const quits = around("quits once the cancel is given", async (next, turns) => {
-      const last = turns.at(-2);
-      const given =
-        last?.role === "assistant" &&
-        last.calls.some(call => call.name === "sodax_swap_cancel" && call.input.cancelTxHash);
+      const given = turns.some(
+        turn =>
+          turn.role === "assistant" &&
+          turn.calls.some(call => call.name === "sodax_swap_cancel" && call.input.cancelTxHash),
+      );
       return given ? { text: "The cancel is on its way.", calls: [] } : next();
     });
     const run = await runScenario(quits, scenario("a cancel"), vi.mocked(checkSent));

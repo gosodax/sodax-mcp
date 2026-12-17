@@ -13,7 +13,7 @@ import { chainRead } from "../shared/chain.js";
 import { ActionError } from "../shared/errors.js";
 import { ask, pickOr } from "../shared/recovery.js";
 import { toChain } from "../shared/resolver.js";
-import { formatUnits, parseUnits, rescale } from "../shared/units.js";
+import { formatUnits, rescale } from "../shared/units.js";
 import { walletBalance } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
 import { eModeBarring, healthFactorAfter, largestSafe, toBase } from "./position.js";
@@ -106,6 +106,17 @@ const closed = (reason: MmRefusal, message: string, action: MmAction) => {
   });
 };
 
+/** A refusal as too large that a smaller amount passes: `offered`, the most `details.maxAmount` names. */
+class AmountTooLarge extends ActionError {
+  constructor(
+    readonly offered: bigint,
+    message: string,
+    options: ConstructorParameters<typeof ActionError>[2],
+  ) {
+    super("AMOUNT_TOO_LARGE", message, options);
+  }
+}
+
 /** More than `most` can't pass: names it, and offers that amount when there is one. With none, `none` says so. */
 function tooLarge(
   reason: MmRefusal,
@@ -120,7 +131,7 @@ function tooLarge(
   const offered = left > 0n ? offer : 0n;
   const maxAmount = formatUnits(offered, side.token.decimals);
   const smaller = shown(offered, side);
-  return new ActionError("AMOUNT_TOO_LARGE", left > 0n ? words.some(shown(left, side)) : words.none, {
+  return new AmountTooLarge(offered, left > 0n ? words.some(shown(left, side)) : words.none, {
     ...(words.explain && { explain: words.explain }),
     details: { reason, field: "amount", maxAmount, ...more },
     ...(left > 0n && {
@@ -130,28 +141,25 @@ function tooLarge(
 }
 
 /**
- * Runs the amount's `checks` on `side` in order and gives what each returns. A refusal as too large that names an
- * amount lets the rest run, and the one naming the least is thrown: each names its own bound's most, so only the
- * least passes them all. Any other refusal, one naming none or zero included, is thrown at once: nothing passes.
+ * Runs the amount's `checks` in order and gives what each returns. A refusal as too large that offers an amount lets
+ * the rest run, and the one offering least is thrown, as built: each offers its own bound's most, so only the least
+ * passes them all. Any other refusal, one offering none or zero included, is thrown at once: nothing passes.
  */
 export async function withinAll<const T extends readonly (() => unknown)[]>(
-  side: ChainSide,
   checks: T,
 ): Promise<{ -readonly [K in keyof T]: Awaited<ReturnType<T[K]>> }> {
   const results: unknown[] = [];
-  let tightest: { error: ActionError; most: bigint } | undefined;
+  let tightest: AmountTooLarge | undefined;
   for (const check of checks) {
     try {
       results.push(await check());
     } catch (error) {
-      const named = error instanceof ActionError && error.code === "AMOUNT_TOO_LARGE" && error.details?.maxAmount;
-      if (typeof named !== "string" || !(Number(named) > 0)) throw error;
-      const most = parseUnits(named, side.token.decimals);
-      if (!tightest || most < tightest.most) tightest = { error: error as ActionError, most };
+      if (!(error instanceof AmountTooLarge) || error.offered <= 0n) throw error;
+      if (!tightest || error.offered < tightest.offered) tightest = error;
       results.push(undefined);
     }
   }
-  if (tightest) throw tightest.error;
+  if (tightest) throw tightest;
   return results as { -readonly [K in keyof T]: Awaited<ReturnType<T[K]>> };
 }
 

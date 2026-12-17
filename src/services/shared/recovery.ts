@@ -44,8 +44,8 @@ export type Recovery =
   | { kind: "ask"; fields: [AskedField, ...AskedField[]] }
   /** The user picks one of these for `field` (each the same call with its change), or is asked `question`. */
   | { kind: "pick"; field: string; choices: [Choice, ...Choice[]]; question?: string }
-  /** The user does something outside these tools, then the same call (`resume`), or that's all (`end`). */
-  | { kind: "user_acts"; question: string; after: "resume" | "end" }
+  /** The user does something outside these tools, then the same call. */
+  | { kind: "user_acts"; question: string }
   /** At once: the same call changed, or a read that says more. */
   | { kind: "call"; target: { tool: "same"; change: CallChange } | { tool: "balance"; args: BalanceRead } }
   /** Nothing more to try: the calls end. */
@@ -75,7 +75,7 @@ export const pickOr = (
 export const callAgain = (change: CallChange): Recovery => ({ kind: "call", target: { tool: "same", change } });
 
 /** The user acts, then the same call. */
-const userActs = (question: string): Recovery => ({ kind: "user_acts", question, after: "resume" });
+export const userActs = (question: string): Recovery => ({ kind: "user_acts", question });
 
 /**
  * Each code's recovery when its throw site sets none, from what the code alone guarantees. A code whose way on needs

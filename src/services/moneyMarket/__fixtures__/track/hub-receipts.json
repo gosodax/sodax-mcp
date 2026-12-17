@@ -3,6 +3,7 @@
     "txHash": "0x7f4c402508b4e3eddc477a7527f66524e9ae144f9bc4b33e9923f11998f63f7d",
     "hubWallet": "0x13d4e2d585e4c8cee816fc3a1dfec1a3154f7a76",
     "reserve": "0x6bc8c37cba91f76e68c9e6d689a9c21e4d32079b",
+    "amount": "229281918900000000000",
     "receipt": {
       "reverted": false,
       "logs": [
@@ -103,6 +104,7 @@
     "txHash": "0x233de2685a9490a408389976429a7959f406ac37d77659f2e384fbea57412ff7",
     "hubWallet": "0x37e410670e2fdf1ea6bdba5b9b78c2e44339ef49",
     "reserve": "0x94dc79ce9c515ba4ae4d195da8e6ab86c69bfc38",
+    "amount": "28306018495000000000",
     "receipt": {
       "reverted": false,
       "logs": [
@@ -242,6 +244,7 @@
     "txHash": "0xf8e01f3ab020dbdc87a2c70c52e3c735d62d7a86bafe26d142f980acfacc3c2a",
     "hubWallet": "0x9435bd8a3cd63d47f216a0c94058ebd272bf3783",
     "reserve": "0x6bc8c37cba91f76e68c9e6d689a9c21e4d32079b",
+    "amount": "194783768100000000000",
     "receipt": {
       "reverted": false,
       "logs": [
@@ -329,6 +332,7 @@
     "txHash": "0x37ec4f200c88e1e3c82bab1b49e0c8b8195f6631b4d2df141781a121235aed7e",
     "hubWallet": "0x13d4e2d585e4c8cee816fc3a1dfec1a3154f7a76",
     "reserve": "0x94dc79ce9c515ba4ae4d195da8e6ab86c69bfc38",
+    "amount": "10145668800000000000",
     "receipt": {
       "reverted": false,
       "logs": [

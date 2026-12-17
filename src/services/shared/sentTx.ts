@@ -63,9 +63,6 @@ function bytesOf(hex: string): string {
   return bytes;
 }
 
-/** Whether `checkSent` reads a transaction from this source on its chain: an EVM one, or a family with `readSent`. */
-export const readsSent = ({ adapter }: Source): boolean => adapter.family === "EVM" || adapter.readSent !== undefined;
-
 /**
  * `ok` for a non-EVM family whose adapter reads no sent transaction: only the backend checks those. Solana's is read:
  * the relay takes the payload beside its transaction, unchecked. `mark` is what the record's own transaction carries:

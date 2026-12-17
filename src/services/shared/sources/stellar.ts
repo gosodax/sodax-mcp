@@ -2,6 +2,7 @@
 
 import { HEX_64 } from "../../../constants.js";
 import { ActionError } from "../errors.js";
+import { userActs } from "../recovery.js";
 import { nonEvmAdapter } from "./nonEvm.js";
 
 /** What the user is asked once a trustline has too little room: only their wallet can raise it. */
@@ -16,6 +17,6 @@ export const STELLAR = nonEvmAdapter({
     new ActionError("SWAP_REJECTED", `The wallet's ${symbol} trustline has too little room for this amount.`, {
       explain: `Their Stellar wallet must raise its ${symbol} trustline limit by the amount sent.`,
       details: { reason: "trustline_room" },
-      recovery: { kind: "user_acts", question: TRUSTLINE_QUESTION, after: "resume" },
+      recovery: userActs(TRUSTLINE_QUESTION),
     }),
 });

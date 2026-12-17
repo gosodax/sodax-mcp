@@ -3,7 +3,7 @@
  * send of a ready quote, and a cancel's. Each product words its own quote and track around them.
  */
 
-import { SODAX_HELP_DESK, SWAP_USD_WARN } from "../../constants.js";
+import { SWAP_USD_WARN } from "../../constants.js";
 import type { CancelResult } from "../../services/shared/intent/cancel.js";
 import type { IntentSummary, ReadyIntent } from "../../services/shared/intent/prepare.js";
 import type { NotCancellable } from "../../services/shared/intent/state.js";
@@ -19,7 +19,7 @@ import {
 import { SIGN_NON_EVM_TX, approveField, approveOf, legOf, sendStepsText, walletSend } from "./common.js";
 import { DEFAULT_RETRY_AFTER_SEC } from "./errors.js";
 import { PRODUCT_TOOLS } from "./products.js";
-import { helpDesk, stateDecision } from "./track.js";
+import { stateDecision } from "./track.js";
 
 // ── Quotes ──────────────────────────────────────────────────────────────
 
@@ -95,24 +95,29 @@ export function sendDecision(
 
 // ── Cancelling ──────────────────────────────────────────────────────────
 
+/** Why there is nothing to cancel: an end, said once; or track follows the intent instead. Nothing names who refunds. */
 const NOT_CANCELLABLE: Record<
-  Exclude<NotCancellable, "not_submitted" | "not_on_hub_yet" | "not_served">,
-  [(what: string, returnsTo: string) => string, Outcome]
+  NotCancellable,
+  { says: (what: string, returnsTo: string) => string; outcome?: Outcome }
 > = {
-  solved: [what => `The ${what} is already filled, so there's nothing to cancel.`, "succeeded"],
-  cancelled: [
-    (what, returnsTo) => `The ${what} is already cancelled: its funds are returned to ${returnsTo}.`,
-    "cancelled",
-  ],
-  refunding: [
-    (what, returnsTo) => `The ${what} is already being refunded to ${returnsTo}, so no cancel is needed.`,
-    "refunding",
-  ],
-  too_late: [
-    what =>
-      `This server no longer follows this ${what}, so it can't take a cancel for it. Its funds aren't lost: tell the user to give the ${what}'s transaction hash and this result's requestId to ${SODAX_HELP_DESK}.`,
-    "held",
-  ],
+  solved: { says: what => `The ${what} is already filled, so there's nothing to cancel.`, outcome: "succeeded" },
+  cancelled: {
+    says: (what, returnsTo) => `The ${what} is already cancelled: its funds are returned to ${returnsTo}.`,
+    outcome: "cancelled",
+  },
+  refunding: {
+    says: (what, returnsTo) => `The ${what} is already being refunded to ${returnsTo}, so no cancel is needed.`,
+    outcome: "refunding",
+  },
+  not_submitted: {
+    says: what =>
+      `The swap service doesn't have this ${what} yet, so there's nothing to cancel there; tracking submits it`,
+  },
+  not_on_hub_yet: { says: what => `The ${what} hasn't reached the SODAX hub, where a cancel acts` },
+  too_late: {
+    says: (what, returnsTo) =>
+      `The ${what}'s deadline has passed, so a cancel can't get its funds back sooner: unfilled, it will be refunded to ${returnsTo}`,
+  },
 };
 
 /** What a cancel's decision names: the product, whose tools follow and cancel it, and what the user calls it. */
@@ -121,15 +126,12 @@ export interface CancelWords {
   what: string;
   /** Where its funds go back, when not the user's source address: a withdrawal's shares, say. */
   returnsTo?: string;
-  /** What reads whether they came back, when not the balance of that address. */
-  readBack?: string;
 }
 
 /** A cancel's decision, for a swap or a vault's deposit or withdrawal: the same states, the same calls. */
 export function cancelDecisionFor(words: CancelWords, result: CancelResult): Decision {
   const { what } = words;
   const returnsTo = words.returnsTo ?? "the user's source address";
-  const readBack = words.readBack ?? "sodax_get_balance on the user's source address";
   const { track, cancel } = PRODUCT_TOOLS[words.product];
   const { txHash, quoteId } = result;
   const args = { txHash, quoteId };
@@ -148,29 +150,21 @@ export function cancelDecisionFor(words: CancelWords, result: CancelResult): Dec
         },
         { ...result, status: "not_found" },
       );
-    case "not_cancellable":
-      if (result.reason === "not_submitted") {
-        return ongoing(
-          `The swap service doesn't have this ${what} yet, so there's nothing to cancel there: call ${track} with the same txHash and quoteId first, which submits it, and follow its answer. ${noResend}`,
-          callTool(track, args),
-        );
-      }
-      if (result.reason === "not_served") {
-        return ongoing(
-          `This server doesn't take a cancel for this ${what} yet. Left unfilled, it is refunded to ${returnsTo} after its deadline on its own: call ${track} with the same txHash and quoteId and follow its answer. ${noResend}`,
-          callTool(track, args),
-        );
-      }
+    case "not_cancellable": {
+      const { says, outcome } = NOT_CANCELLABLE[result.reason];
+      if (outcome) return done(`${says(what, returnsTo)} ${noResend}`, outcome);
+      // Asked again, not handed to track: track offers a cancel only once the intent has failed.
       if (result.reason === "not_on_hub_yet") {
         return ongoing(
-          `The ${what} hasn't reached the SODAX hub yet, where a cancel acts: call ${cancel} again in about ${DEFAULT_RETRY_AFTER_SEC} seconds with the same arguments. ${noResend}`,
+          `${says(what, returnsTo)}: call ${cancel} again in about ${DEFAULT_RETRY_AFTER_SEC} seconds with the same arguments. ${noResend}`,
           callTool(cancel, args, DEFAULT_RETRY_AFTER_SEC),
         );
       }
-      return done(
-        `${NOT_CANCELLABLE[result.reason][0](what, returnsTo)} ${noResend}`,
-        NOT_CANCELLABLE[result.reason][1],
+      return ongoing(
+        `${says(what, returnsTo)}. Call ${track} with the same txHash and quoteId and follow its answer. ${noResend}`,
+        callTool(track, args),
       );
+    }
     case "ready": {
       const [step] = result.steps;
       const send =
@@ -178,7 +172,7 @@ export function cancelDecisionFor(words: CancelWords, result: CancelResult): Dec
           ? `have their ${result.chain?.name ?? "source chain"} wallet send the cancel step: ${SIGN_NON_EVM_TX[step.chainType]}`
           : `have their wallet, on chain id ${step.chainId}, send the cancel step`;
       return ongoing(
-        `Once the user confirms they want to cancel, ${send}. Right after it is broadcast, call ${cancel} again with the same arguments plus its hash as cancelTxHash. Cancelling costs gas, and one cancel is taken per ${what}: don't build another.`,
+        `Once the user confirms they want to cancel, ${send}. Right after it is broadcast, call ${cancel} again with the same arguments plus its hash as cancelTxHash. Cancelling costs gas, and one cancel is taken per ${what}: if the user already sent one, don't send another; call ${cancel} with its hash as cancelTxHash instead.`,
         {
           type: "wallet_send",
           chain: result.chain?.key ?? "",
@@ -190,15 +184,10 @@ export function cancelDecisionFor(words: CancelWords, result: CancelResult): Dec
     }
     case "cancelling":
       return ongoing(
-        `The cancel is sent and on its way to the SODAX hub: call ${cancel} again in about ${result.retryAfterSec} seconds with the same arguments. The user must not send another cancel or the ${what} again.`,
-        callTool(cancel, { ...args, cancelTxHash: result.cancelTxHash }, result.retryAfterSec),
+        `The cancel (${result.cancelTxHash}) was handed over: once it lands the ${what}'s funds come back to ${returnsTo}, and otherwise the ${what} will be refunded there after its deadline. Call ${track} in about ${result.retryAfterSec} seconds with the same txHash and quoteId to follow it. The user must not send another cancel or the ${what} again.`,
+        callTool(track, args, result.retryAfterSec),
       );
     case "cancelled":
       return done(`The ${what} is cancelled: its funds are returned to ${returnsTo}. ${noResend}`, "cancelled");
-    case "cancel_unconfirmed":
-      return done(
-        `The cancel (${result.cancelTxHash}) was sent, but the swap service doesn't show the ${what} cancelled. ${readBack} shows whether the funds came back; if they haven't, tell the user to ${helpDesk(txHash)}. They must not send another cancel or the ${what} again.`,
-        "unknown",
-      );
   }
 }

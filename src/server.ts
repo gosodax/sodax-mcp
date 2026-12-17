@@ -10,6 +10,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { BRIDGE_HELP, LEVERAGE_HELP, MONEY_MARKET_HELP, SWAP_HELP } from "./constants.js";
 import { withAnalytics } from "./services/analytics.js";
 import { bridgeRecords } from "./services/bridge/records.js";
+import { LEVERAGE_SOURCES } from "./services/leverage/families.js";
 import { leverageRecords } from "./services/leverage/flow.js";
 import { HEALTH_FACTOR_WARN } from "./services/moneyMarket/guards.js";
 import { mmRecords } from "./services/moneyMarket/records.js";
@@ -17,6 +18,7 @@ import { MM_NON_EVM_CHAINS } from "./services/moneyMarket/sources.js";
 import type { ToolSelection, Toolsets } from "./services/profiles.js";
 import type { Records, StoredRecord } from "./services/shared/recordStore.js";
 import { swapRecords } from "./services/swap/flow.js";
+import { recordTools } from "./services/toolRegistry.js";
 import {
   KEYED_TOOLSETS,
   type KeyedToolset,
@@ -27,7 +29,7 @@ import {
   toolsetLabel,
 } from "./services/toolsets.js";
 import { registerBridgeTools } from "./tools/bridge.js";
-import { registerDocsProxyTools } from "./tools/docsProxy.js";
+import { registerDocsTools } from "./tools/docsProxy.js";
 import { registerLeverageTools } from "./tools/leverage.js";
 import { registerMoneyMarketTools } from "./tools/moneyMarket.js";
 import { NEXT_ACTION_JSON_SCHEMA, NEXT_ACTION_SCHEMA_URI, NEXT_ACTION_URI } from "./tools/nextActionSchema.js";
@@ -99,7 +101,8 @@ const SWAP_INSTRUCTIONS = [
   `the \`${NEXT_ACTION_URI}\` resource says how to run it.`,
   "Never send the same swap again, except as its result says once its own transaction failed on chain (that moved",
   "nothing). A `failed` status is not that: its `funds` say where they are, and with `cancel_to_recover` they wait in",
-  "the swap's open intent until `sodax_swap_cancel` returns them. To cancel a submitted swap, use `sodax_swap_cancel`.",
+  "the swap's open intent until its deadline, then come back on their own; `sodax_swap_cancel` gets them back sooner.",
+  "To cancel a submitted swap, use `sodax_swap_cancel`.",
   SWAP_HELP,
 ].join(" ");
 
@@ -122,7 +125,7 @@ const BRIDGE_INSTRUCTIONS = [
 
 const LEVERAGE_INSTRUCTIONS = [
   "SODAX leverage-yield vaults earn a looped yield on an asset. `sodax_leverage_vaults` lists them with each one's net",
-  "yield a year, which can be negative. A deposit swaps a token the swap tools take, from an EVM chain or Sonic, into a vault's shares; a withdraw",
+  `yield a year, which can be negative. A deposit swaps a token the swap tools take, from ${LEVERAGE_SOURCES}, into a vault's shares; a withdraw`,
   "swaps them back out to a token on any chain. `sodax_leverage_quote` prices either and builds nothing. Once the user is",
   "ready to sign, call `sodax_leverage_deposit_prepare` or `sodax_leverage_withdraw_prepare`: each returns the steps to",
   "sign and a quoteId. Shares never show in a wallet: they sit in the user's SODAX account on Sonic, kept per chain and",
@@ -210,7 +213,7 @@ export const STORES: Record<KeyedToolset, ToolsetStore> = {
  */
 const COMPOSITION: Record<ToolsetName, { registrars: Registrar[]; instructions: string; withBuilder?: string }> = {
   builder: {
-    registrars: [registerSodaxApiTools, registerSolverRelayTools],
+    registrars: [registerSodaxApiTools, registerSolverRelayTools, registerDocsTools],
     instructions: BUILDER_INSTRUCTIONS,
   },
   swap: {
@@ -289,12 +292,12 @@ function instructionsFor(toolsets: ToolSelection, takesPartnerFee: boolean): str
  * Used per-request in HTTP mode to avoid transport conflicts
  * when handling parallel requests.
  */
-export async function createServer(
+export function createServer(
   toolsets: ToolSelection,
   clientId?: string,
   /** Whether the connection set a partner fee: passed in, since the server is made before its calls' context. */
   takesPartnerFee = false,
-): Promise<McpServer> {
+): McpServer {
   const server = new McpServer(
     {
       name: "sodax-mcp",
@@ -311,8 +314,6 @@ export async function createServer(
 
   for (const register of registrarsFor(toolsets)) register(server);
   if (anyKeyed(toolsets)) registerNextActionContract(server, toolsets);
-  // The SDK docs proxy tools are dynamic (fetched from the docs MCP), so they're never seeded.
-  if (toolsets.builder) await registerDocsProxyTools(server);
 
   return server;
 }
@@ -343,20 +344,9 @@ function registerNextActionContract(server: McpServer, toolsets: Toolsets): void
 }
 
 /**
- * Seed the module-level tool registry that `/health`, `/api`, and the landing
- * page read their counts from, without touching the docs MCP. Only the static
- * tools feed those counts — `getStaticToolCounts()` and `getToolNamesByModule()`
- * skip the `sdkDocs` module, whose live total comes from `getDocsToolNames()`.
- *
- * `registerAppTool()` records `{name, module, description}` in the registry as a
- * side effect, so a no-op recording server (whose `tool()` does nothing) is
- * enough — no real `McpServer` is built and no MCP registration runs here; that
- * only happens on the per-request servers. This also skips
- * `registerDocsProxyTools()`, whose blocking SDK docs fetch (up to 30s) would otherwise delay HTTP boot when
- * the docs MCP is unavailable and `warmDocsCache()` left the cache empty.
+ * Seed the module-level tool registry that `/health`, `/api`, and the landing page read their counts from. No real
+ * `McpServer` is built here; that only happens on the per-request servers.
  */
 export function seedToolRegistry(toolsets: Toolsets): void {
-  // Both overloads registerAppTool uses: one with an output schema goes through registerTool.
-  const recordingServer = { tool: () => ({}), registerTool: () => ({}) } as unknown as McpServer;
-  for (const register of registrarsFor(toolsets)) register(recordingServer);
+  recordTools(registrarsFor(toolsets));
 }

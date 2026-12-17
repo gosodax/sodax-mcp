@@ -54,8 +54,9 @@ export const previewWithdraw = (vault: string, assets: bigint) =>
  * `fromToken`, since the token sent may be what has no path into the vault, at any amount.
  */
 function depositAsk(error: unknown): never {
-  if (!(error instanceof ActionError) || !JSON.stringify(error.recovery ?? {}).includes('"toToken"')) throw error;
-  const { code, message, explain, details, retryable } = error;
+  if (!(error instanceof ActionError)) throw error;
+  const { code, message, explain, details, retryable, recovery: asked } = error;
+  if (asked?.kind !== "ask" || !asked.fields.some(field => field.name === "toToken")) throw error;
   const recovery = ask("amount", { name: "fromToken", optional: true });
   throw new ActionError(code, message, { explain, details, retryable, recovery });
 }

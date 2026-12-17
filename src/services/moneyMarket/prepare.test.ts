@@ -218,6 +218,7 @@ describe("a supply", () => {
       srcAddress: ADDRESS,
       hubWallet: HUB_WALLET,
       token: ARB_USDC.address,
+      poolAmount: "1500000000000000000",
       expiresAt: NOW + MM_KEEP_MS,
     });
     expect(record.relayData.address).toBe(HUB_WALLET);
@@ -646,6 +647,7 @@ describe("a withdraw", () => {
       token: BASE_USDC.address,
       dstChainKey: BASE,
       poolReserve: USDC_VAULT,
+      poolAmount: "100000000000000000000",
       relayData: { payload },
     });
   });
@@ -821,6 +823,8 @@ describe("a borrow", () => {
       "borrow",
       expect.objectContaining({ amount: usdc(100), partnerFee: fee }),
     );
+    // The pool lends the whole amount; the fee comes out of the payout after.
+    expect((await kept(quote)).poolAmount).toBe("100000000000000000000");
     expect((await borrow()).partnerFee).toBeUndefined();
     expect((await withdraw()).debt).toBeUndefined();
   });
