@@ -27,11 +27,6 @@ vi.mock("./server.js", async importOriginal => {
   const actual = await importOriginal<typeof import("./server.js")>();
   return { ...actual, createServer: vi.fn(actual.createServer) };
 });
-// No docs MCP fetch per connection.
-vi.mock("./tools/docsProxy.js", async importOriginal => ({
-  ...(await importOriginal<typeof import("./tools/docsProxy.js")>()),
-  registerDocsProxyTools: vi.fn(async () => {}),
-}));
 
 let server: Server;
 let base: string;
@@ -48,7 +43,7 @@ const upstreamStub = (...args: Parameters<typeof fetch>) =>
     : Promise.resolve(new Response("[]", { status: 200 }));
 
 beforeAll(async () => {
-  server = createHttpApp(true).listen(0, "127.0.0.1");
+  server = createHttpApp({ swap: true, bridge: false, leverage: false, moneyMarket: false }).listen(0, "127.0.0.1");
   await once(server, "listening");
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   local.push(base);
@@ -188,12 +183,16 @@ describe("HTTP routes", () => {
     expect(fields["client.ip_hash"]).toBeUndefined();
     expect(contextIds.get("Tool call")).toBe(fields["request.id"]);
     expect(
-      info.mock.calls.filter(([f, msg]) => msg === "HTTP request" && f["mcp.method.name"] === "tools/call"),
+      info.mock.calls.filter(
+        ([f, msg]) => msg === "HTTP request" && (f as Record<string, unknown>)["mcp.method.name"] === "tools/call",
+      ),
     ).toHaveLength(1);
     // /health is not an MCP request.
-    expect(info.mock.calls.some(([fields, msg]) => msg === "HTTP request" && fields["http.route"] === "/health")).toBe(
-      false,
-    );
+    expect(
+      info.mock.calls.some(
+        ([fields, msg]) => msg === "HTTP request" && (fields as Record<string, unknown>)["http.route"] === "/health",
+      ),
+    ).toBe(false);
   });
 
   it("gives a swap tool's result the request id the response header carries", async () => {
@@ -295,6 +294,19 @@ describe("HTTP routes", () => {
     });
   });
 
+  it("tells a swap connection how to take a partner fee only when it set none", async () => {
+    const headers = { "x-api-key": "sodax_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH" };
+    const said = "This connection takes no partner fee.";
+    const instructions = async (path: string, ip: string) => {
+      const res = await post(path, JSON.stringify(initialize(1)), ip, headers);
+      expect(res.status).toBe(200);
+      return res.text();
+    };
+    expect(await instructions("/mcp?profile=swap", "198.51.100.61")).toContain(said);
+    const fee = `partnerAddress=0x${"1".repeat(40)}&partnerFeeBps=10`;
+    expect(await instructions(`/mcp?profile=swap&${fee}`, "198.51.100.62")).not.toContain(said);
+  });
+
   it("names the client from initialize, and the connection's profile and key status, never the key", async () => {
     const info = vi.spyOn(logger, "info");
     const key = "sodax_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
@@ -371,7 +383,9 @@ describe("HTTP routes", () => {
 
   it("turns a throwing /mcp handler into a JSON 500 and keeps serving", async () => {
     const info = vi.spyOn(logger, "info");
-    vi.mocked(createServer).mockRejectedValueOnce(new Error("boom"));
+    vi.mocked(createServer).mockImplementationOnce(() => {
+      throw new Error("boom");
+    });
     const failed = await post("/mcp", JSON.stringify(initialize(1)), "198.51.100.5");
     expect(failed.status).toBe(500);
     expect((await failed.json()).error.code).toBe(-32603);
@@ -428,7 +442,9 @@ describe("HTTP routes", () => {
 
   it("turns a throwing /sse handler into a JSON 500 and keeps serving", async () => {
     const ip = "198.51.100.8";
-    vi.mocked(createServer).mockRejectedValueOnce(new Error("boom"));
+    vi.mocked(createServer).mockImplementationOnce(() => {
+      throw new Error("boom");
+    });
     const failed = await openSse(ip);
     expect(failed.status).toBe(500);
     expect((await failed.json()).error).toBe("Internal Server Error");
@@ -559,7 +575,7 @@ describe("the records about the server itself", () => {
   it("names how it was started: overridden RPCs by chain only, never a URL", () => {
     const config = bootConfig(
       { solana: { rpcUrl: "https://rpc.example/KEY" }, "0xa4b1.arbitrum": { rpcUrl: "x" } },
-      true,
+      { swap: true, bridge: false, leverage: false, moneyMarket: false },
     );
     expect(config).toMatchObject({
       "app.version": expect.any(String),
@@ -571,7 +587,9 @@ describe("the records about the server itself", () => {
       "log.level": expect.any(String),
     });
     expect(JSON.stringify(config)).not.toContain("rpc.example");
-    expect(bootConfig({}, false)["rpc_overrides.chains"]).toBeUndefined();
+    expect(
+      bootConfig({}, { swap: false, bridge: false, leverage: false, moneyMarket: false })["rpc_overrides.chains"],
+    ).toBeUndefined();
   });
 });
 
@@ -603,7 +621,10 @@ describe("with a key check", () => {
   let keyBase: string;
 
   beforeAll(async () => {
-    keyServer = createHttpApp(true, false, keyChecker).listen(0, "127.0.0.1");
+    keyServer = createHttpApp({ swap: true, bridge: false, leverage: false, moneyMarket: false }, keyChecker).listen(
+      0,
+      "127.0.0.1",
+    );
     await once(keyServer, "listening");
     keyBase = `http://127.0.0.1:${(keyServer.address() as AddressInfo).port}`;
     local.push(keyBase);
@@ -734,7 +755,11 @@ describe("with a key check", () => {
   });
 
   it("names the mode on the boot record", () => {
-    expect(bootConfig({}, true, false, "enforce")["key_check.mode"]).toBe("enforce");
-    expect(bootConfig({}, true)["key_check.mode"]).toBeUndefined();
+    expect(
+      bootConfig({}, { swap: true, bridge: false, leverage: false, moneyMarket: false }, "enforce")["key_check.mode"],
+    ).toBe("enforce");
+    expect(
+      bootConfig({}, { swap: true, bridge: false, leverage: false, moneyMarket: false })["key_check.mode"],
+    ).toBeUndefined();
   });
 });

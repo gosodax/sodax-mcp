@@ -5,7 +5,7 @@
 
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
-import type { BalanceResult } from "../services/swap/balance.js";
+import type { BalanceResult } from "../services/shared/balance.js";
 import { callTool } from "./__fixtures__/swapClient.js";
 
 const DEAD = "0x000000000000000000000000000000000000dEaD";

@@ -1,5 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ToolModule } from "./toolRegistry.js";
 
 const capture = vi.fn();
 const constructed = vi.fn();
@@ -17,7 +18,7 @@ vi.mock("posthog-node", () => ({
 async function wrapTool(
   key: string | undefined,
   handler: () => Promise<unknown>,
-  module: "swap" | "bridge" | "api" = "swap",
+  module: "swap" | "bridge" | "moneyMarketActions" | "api" | "sdkDocs" = "swap",
   outputSchema?: unknown,
 ) {
   vi.resetModules();
@@ -33,7 +34,16 @@ async function wrapTool(
     server: { setRequestHandler: () => {} },
   };
   withAnalytics(server as never);
-  registerAppTool(server as never, module, "test_tool", "A tool.", {}, {}, handler as never, outputSchema as never);
+  registerAppTool(
+    server as never,
+    module as ToolModule,
+    "test_tool",
+    "A tool.",
+    {},
+    {},
+    handler as never,
+    outputSchema as never,
+  );
   const info = vi.spyOn(logger, "info");
   const warn = vi.spyOn(logger, "warn");
   const error = vi.spyOn(logger, "error");
@@ -41,7 +51,11 @@ async function wrapTool(
 }
 
 /** The wrapped tool called once: the PostHog event's properties. */
-async function wrappedTool(key: string | undefined, result: unknown, module: "swap" | "bridge" | "api" = "swap") {
+async function wrappedTool(
+  key: string | undefined,
+  result: unknown,
+  module: "swap" | "bridge" | "api" | "sdkDocs" = "swap",
+) {
   const { call } = await wrapTool(key, async () => result, module);
   await call();
   return capture.mock.calls.at(-1)?.[0]?.properties as Record<string, unknown> | undefined;
@@ -170,6 +184,10 @@ describe("analytics", () => {
     });
     expect(record).not.toHaveProperty("swap.status");
     expect(JSON.stringify(record)).not.toContain("dEaD");
+  });
+
+  it("groups a docs tool as sdk-docs, the dashboards' name", async () => {
+    expect(await wrappedTool("phc_test", { content: [] }, "sdkDocs")).toMatchObject({ tool_group: "sdk-docs" });
   });
 
   it("sends nothing without POSTHOG_API_KEY", async () => {
@@ -376,6 +394,61 @@ describe("tool call records", () => {
       "swap.usd_bucket": "100-1k",
     });
     expect(JSON.stringify(record)).not.toContain("amount");
+  });
+
+  it("logs a money market action's status, action id and chain under its toolset", async () => {
+    const actionId = "6f9619ff-8b86-4011-b42d-00c04fc964ff";
+    const { call, info } = await wrapTool(
+      undefined,
+      async () => ({
+        content: [],
+        structuredContent: { status: "delivered", actionId, txHash: "0xtx", chain: { key: "0xa4b1.arbitrum" } },
+      }),
+      "moneyMarketActions",
+    );
+    await call();
+    const [record] = info.mock.calls.at(-1) as [Record<string, unknown>];
+    expect(record).toMatchObject({
+      "moneyMarket.status": "delivered",
+      "action.id": actionId,
+      "tx.hash": "0xtx",
+      "chain.key": "0xa4b1.arbitrum",
+    });
+  });
+
+  it("logs a money market payout's chain as the destination", async () => {
+    const { call, info } = await wrapTool(
+      undefined,
+      async () => ({
+        content: [],
+        structuredContent: {
+          status: "ready",
+          chain: { key: "0xa4b1.arbitrum" },
+          receive: { chain: { key: "0x2105.base" }, amount: "5", symbol: "USDC" },
+        },
+      }),
+      "moneyMarketActions",
+    );
+    await call();
+    const [record] = info.mock.calls.at(-1) as [Record<string, unknown>];
+    expect(record).toMatchObject({ "chain.key": "0xa4b1.arbitrum", "dst_chain.key": "0x2105.base" });
+  });
+
+  it.each([
+    ["a tracked payout's chain", { toChain: { key: "0x2105.base" } }],
+    ["a supply's position chain", { position: { chain: { key: "0x2105.base" }, address: "0xabc" } }],
+  ])("logs %s as a money market action's destination", async (_, side) => {
+    const { call, info } = await wrapTool(
+      undefined,
+      async () => ({
+        content: [],
+        structuredContent: { status: "delivered", chain: { key: "0xa4b1.arbitrum" }, ...side },
+      }),
+      "moneyMarketActions",
+    );
+    await call();
+    const [record] = info.mock.calls.at(-1) as [Record<string, unknown>];
+    expect(record).toMatchObject({ "chain.key": "0xa4b1.arbitrum", "dst_chain.key": "0x2105.base" });
   });
 
   it.each([

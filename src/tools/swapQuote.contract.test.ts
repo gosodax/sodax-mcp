@@ -5,11 +5,11 @@
 
 import { solverConfig, spokeChainConfig } from "@sodax/types";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { callerKeyHash, parseApiKey, setFallbackRequestContext } from "../services/requestContext.js";
+import { parseApiKey, setFallbackRequestContext } from "../services/requestContext.js";
+import type { EvmStep } from "../services/shared/sources/types.js";
+import { formatUnits } from "../services/shared/units.js";
 import { getAllChainsConfigs } from "../services/sodaxApi.js";
-import { getCachedQuote } from "../services/swap/quoteCache.js";
-import type { EvmStep } from "../services/swap/sources/types.js";
-import { formatUnits } from "../services/swap/units.js";
+import { swapRecords } from "../services/swap/flow.js";
 import { type QuoteOut, callQuote } from "./__fixtures__/swapClient.js";
 
 const SOLANA_SENDER = "7pDfGNrY3Be2yYW496rYzLQHVJzMDUyTWK2eguhZkPAx";
@@ -46,7 +46,7 @@ describe("sodax_swap_price and sodax_swap_prepare against the live Swaps API", (
     ]);
     const configs = (await getAllChainsConfigs()) as Record<string, { addresses: { assetManager: string } }>;
     expect(evmSteps(out)[1].tx.to.toLowerCase()).toBe(configs["0xa4b1.arbitrum"].addresses.assetManager.toLowerCase());
-    const cached = await getCachedQuote(String(out.quoteId), callerKeyHash());
+    const cached = await swapRecords.get(String(out.quoteId));
     if (typeof cached !== "object") throw new Error(`quote not cached: ${cached}`);
     expect(out.to?.minimumAmount).toBe(formatUnits(BigInt(String(cached.intent.minOutputAmount)), 6));
     const minutes = (Date.parse(String(out.expiresAt)) - before) / 60_000;
@@ -89,15 +89,19 @@ describe("sodax_swap_price and sodax_swap_prepare against the live Swaps API", (
     });
   });
 
+  it("refuses a NEAR name nobody holds: whoever registers it would get the payout", async () => {
+    const { out } = await callQuote({
+      ...ARB_USDC,
+      toChain: "near",
+      toToken: "17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1",
+      toAddress: "sodax-mcp-contract-test-nobody.near",
+      amount: "5",
+      fromAddress: USER,
+    });
+    expect(out.error).toMatchObject({ code: "INVALID_ADDRESS", field: "toAddress" });
+  });
+
   it.each([
-    [
-      "NEAR",
-      {
-        toChain: "near",
-        toToken: "17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1",
-        toAddress: "sodax-mcp-contract-test-nobody.near",
-      },
-    ],
     [
       "Stellar",
       {

@@ -39,13 +39,14 @@ describe("check:drift", () => {
     expect(exit).toHaveBeenCalledWith(1);
   });
 
-  it("exits 1 when the spec can't be read", async () => {
+  it("names the spec it couldn't read and exits 1", async () => {
     vi.resetModules();
     vi.stubEnv("SODAX_ENV", "production");
-    checkApiDrift.mockResolvedValueOnce({ checked: false, hasDrift: false });
+    const details = "https://api.test/v1/bridge/docs-json couldn't be read, so its called routes were not checked.";
+    checkApiDrift.mockResolvedValueOnce({ checked: false, hasDrift: false, details });
     const exit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
     await import("./checkDrift.js");
-    expect(writeSync).toHaveBeenCalledWith(2, "The OpenAPI spec couldn't be read, so nothing was checked.\n");
+    expect(writeSync).toHaveBeenCalledWith(2, `${details}\n`);
     expect(exit).toHaveBeenCalledWith(1);
   });
 

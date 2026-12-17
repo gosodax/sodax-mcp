@@ -12,6 +12,7 @@ import {
   KEYED_TOOLSETS,
   type KeyRefusals,
   type KeyedToolset,
+  type Switches,
   TOOLSET_SCOPES,
   type ToolSelection,
   apiKeyStatus,
@@ -87,8 +88,7 @@ export function messageContext(
 export function resolveConnection(
   req: Request,
   res: Response,
-  swapToolsEnabled: boolean,
-  bridgeToolsEnabled = false,
+  switches: Switches,
   keyChecker?: KeyChecker,
 ): { context: RequestContext; toolsets: ToolSelection } | undefined {
   const rawKey = req.get("x-api-key");
@@ -96,15 +96,10 @@ export function resolveConnection(
   const apiKey = parseApiKey(rawKey);
   const requested = profileFromRequest(req);
   // Before any refusal, so a refused request's record keeps the verdict.
-  const recorded = recordedToolset(requested, { swapToolsEnabled, bridgeToolsEnabled });
+  const recorded = recordedToolset(requested, switches);
   const { check, refused } = checkKey(res, apiKey, keyChecker, recorded);
   try {
-    const toolsets = selectToolsets(requested, {
-      apiKey: keyStatus,
-      swapToolsEnabled,
-      bridgeToolsEnabled,
-      keyRefused: refused,
-    });
+    const toolsets = selectToolsets(requested, { apiKey: keyStatus, switches, keyRefused: refused });
     const partnerFee = partnerFeeFromRequest(req);
     // Debug: it repeats on every request and the client's instructions say it. Never the value: it may be a secret.
     if (keyStatus === "malformed") logger.debug("x-api-key is not a SODAX API key (sodax_…); calls go out keyless");

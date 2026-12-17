@@ -1,28 +1,20 @@
-/**
- * `sodax_bridge_prepare`: a bridge checked end to end before anything is built (pair, addresses, recipient, limit),
- * built by the Bridge API and checked against the SDK's own build, then kept for submit and track. A bridge moves one
- * asset 1:1 through its hub vault, so there's no price to quote: what's received is the amount sent, less any partner
- * fee, in the received token's decimals.
- */
-
-import { sameHex as same } from "../../constants.js";
 import type { PartnerFee } from "../partnerFee.js";
-import { bridgeAmounts, isHubChain } from "../sodax.js";
+import { type Holding, readBalances } from "../shared/balance.js";
+import { logRelayData, sourceChainFor } from "../shared/chain.js";
+import { checkRecipient } from "../shared/destination.js";
+import { ActionError } from "../shared/errors.js";
+import { ask } from "../shared/recovery.js";
+import { addressesNeeded, resolveAddresses, resolveSide } from "../shared/sides.js";
+import type { Batch, Step } from "../shared/sources/types.js";
+import { type CatalogToken, nativeToken } from "../shared/tokens.js";
+import { formatUnits, parseUnits } from "../shared/units.js";
+import { bridgeAmounts } from "../sodax.js";
 import type { ChainInfo } from "../sodaxApi.js";
-import { type Holding, readBalances } from "../swap/balance.js";
-import { checkRecipient } from "../swap/destination.js";
-import { ActionError } from "../swap/errors.js";
-import { type AddressField, EVM_BURN_ADDRESS, addressesNeeded, resolveSide } from "../swap/quote.js";
-import { checkAddress } from "../swap/resolver.js";
-import { sourceChainFor } from "../swap/source.js";
-import type { SwapBatch, SwapStep } from "../swap/sources/types.js";
-import { type SwapsApiToken, nativeToken } from "../swap/tokens.js";
-import { formatUnits, parseUnits } from "../swap/units.js";
 import type { BridgeRequest } from "./bridgeApi.js";
 import { buildEvmBridge, buildNonEvmBridge } from "./build.js";
 import { getBridgeCatalog } from "./catalog.js";
 import { chainToken, checkBridgeLimit, checkBridgePair } from "./pair.js";
-import { SIGN_WINDOW_MS, checkBridgeRoom, putBridge } from "./store.js";
+import { BRIDGE_KEEP_MS, bridgeRecords } from "./records.js";
 
 /** A bridge as a preview takes it: what is sent and received, no addresses. */
 export interface BridgePairInput {
@@ -89,9 +81,9 @@ export interface BridgeQuote {
   /** The sender's balances on the source chain, in token units, when they could be read. */
   balance?: { token: string; native: string };
   warnings: BridgeWarning[];
-  steps: (SwapStep & { bridges?: BridgeStepSummary })[];
+  steps: (Step & { bridges?: BridgeStepSummary })[];
   /** From an EVM spoke with an approve: the approve and the bridge as one EIP-5792 batch, for a wallet that batches. */
-  batch?: SwapBatch;
+  batch?: Batch;
 }
 
 /** What a bridge would do, building and holding nothing: for showing it before the user is ready to sign. */
@@ -113,15 +105,15 @@ function checkedPair(input: BridgePairInput, partnerFee?: PartnerFee) {
   const catalog = getBridgeCatalog();
   const from = resolveSide(catalog, input.fromChain, input.fromToken, "from");
   const to = resolveSide(catalog, input.toChain, input.toToken, "to");
-  // Only a chain track can prove the deposit on: nothing else would submit it.
+  // Only a chain track can follow the deposit from: nothing else would submit it.
   const source = { ...sourceChainFor(catalog, from.chain), chain: from.chain };
   checkBridgePair(catalog, from, to);
   const amount = parseUnits(input.amount, from.token.decimals);
   const { delivered, feeInSource } = bridgeAmounts(amount, chainToken(from), chainToken(to), partnerFee);
   if (delivered === 0n) {
     throw new ActionError("AMOUNT_TOO_LOW", "The amount is too small: the recipient would get nothing.", {
-      nextStep: "Ask the user whether to bridge a larger amount.",
       details: { field: "amount" },
+      recovery: ask("amount"),
     });
   }
   // The wallet pays the source chain's gas, in its native token; nothing here estimates it.
@@ -154,29 +146,17 @@ export async function previewBridge(input: BridgePairInput, partnerFee?: Partner
 }
 
 export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee): Promise<BridgeQuote> {
-  const { from, to, source, amount, delivered, defaultsToSender, fee, networkFee } = checkedPair(input, partnerFee);
-  const fromAddress = input.fromAddress
-    ? checkAddress(input.fromAddress, from.chain, "fromAddress", "bridge")
-    : undefined;
-  if (fromAddress) source.adapter.checkSender?.(fromAddress);
-  const toAddress = input.toAddress
-    ? checkAddress(input.toAddress, to.chain, "toAddress", "bridge")
-    : defaultsToSender
-      ? fromAddress
-      : undefined;
-  // The recipient the bridge ends with, the sender's own address included: a placeholder sender pays the burn address.
-  if (toAddress && to.config.type === "EVM" && same(toAddress, EVM_BURN_ADDRESS)) {
-    throw new ActionError("INVALID_ADDRESS", `That address burns whatever it receives on ${to.chain.name}.`, {
-      details: { field: input.toAddress ? "toAddress" : "fromAddress" },
-    });
-  }
+  const { from, to, source, amount, delivered, fee, networkFee } = checkedPair(input, partnerFee);
   // A recipient that defaults to the sender isn't asked for: it comes with fromAddress.
-  const missing: AddressField[] = [];
-  if (!fromAddress) missing.push("fromAddress");
-  if (!toAddress && !defaultsToSender) missing.push("toAddress");
+  const { fromAddress, toAddress, missing } = resolveAddresses(input, {
+    from: from.chain,
+    to,
+    source,
+    product: "bridge",
+  });
   if (!fromAddress || !toAddress) throw addressesNeeded(missing, from.chain, to.chain, "bridge");
-  // Before any upstream call, so a key at its cap of open bridges costs nothing.
-  await checkBridgeRoom();
+  // Before any upstream call, so a prepare refused for a full store costs nothing.
+  await bridgeRecords.checkRoom();
 
   // Read alongside the checks and the build: a balance that can't be read is a warning, never a refusal.
   const reading = readBalances(
@@ -210,26 +190,25 @@ export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee)
     source.adapter.family === "EVM"
       ? await buildEvmBridge(request, source, from.token)
       : await buildNonEvmBridge(request, source, from.token.symbol);
-  const kept = await putBridge({
-    request,
-    relayData: built.relayData,
-    delivered,
-    // From Sonic a hub tx logs no message to check the deposit by, so the tx itself is kept.
-    ...("deposit" in built &&
-      isHubChain(from.chain.key) && {
-        deposit: { to: built.deposit.to, data: built.deposit.data, value: built.deposit.value },
-      }),
-  });
-  // What the agent is told; the build itself is kept 30 minutes past it.
-  const sendBy = Date.now() + SIGN_WINDOW_MS;
+  // What the agent is told to send by; the build itself is kept for as long as a bridge sent late is followed.
+  const { id, ...expiry } = await bridgeRecords.putForSigning(
+    {
+      srcChainKey: from.chain.key,
+      dstChainKey: to.chain.key,
+      srcAddress: fromAddress,
+      relayData: built.relayData,
+      ...(source.kind === "hub" && "deposit" in built && { depositCalldata: built.deposit.data }),
+    },
+    BRIDGE_KEEP_MS,
+  );
+  logRelayData(source, { "chain.key": from.chain.key, "bridge.id": id }, built.relayData);
   const read = await reading;
   // The token sent, or the native coin when that's the one.
   const balance = read && { token: read.token ?? read.native, native: read.native };
   return {
     status: "ready",
-    bridgeId: kept.bridgeId,
-    expiresAt: new Date(sendBy).toISOString(),
-    expiresInSec: Math.round((sendBy - Date.now()) / 1000),
+    bridgeId: id,
+    ...expiry,
     from: describe(from, amount),
     to: describe(to, delivered),
     partnerFee: fee,
@@ -250,8 +229,8 @@ export async function prepareBridge(input: BridgeInput, partnerFee?: PartnerFee)
 /** What the user should hear before signing: a balance short of the amount or of gas, or a token that changes. */
 function bridgeWarnings(
   balance: { token: Holding; native: Holding } | undefined,
-  sent: SwapsApiToken,
-  received: SwapsApiToken,
+  sent: CatalogToken,
+  received: CatalogToken,
   amount: bigint,
 ): BridgeWarning[] {
   const warnings: BridgeWarning[] = [];
@@ -266,6 +245,6 @@ function bridgeWarnings(
   return warnings;
 }
 
-function describe({ chain, token }: { chain: ChainInfo; token: SwapsApiToken }, baseUnits: bigint): Side {
+function describe({ chain, token }: { chain: ChainInfo; token: CatalogToken }, baseUnits: bigint): Side {
   return { chain, symbol: token.symbol, address: token.address, amount: formatUnits(baseUnits, token.decimals) };
 }

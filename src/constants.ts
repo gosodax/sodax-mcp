@@ -66,6 +66,9 @@ export const SODAX_SWAPS_BASE_URL = `${SODAX_API_ORIGIN}/v1/swaps`;
 // SODAX Bridge API Base URL
 export const SODAX_BRIDGE_BASE_URL = `${SODAX_API_ORIGIN}/v1/bridge`;
 
+// SODAX leverage-yield API Base URL: vault reads, and vault deposits and withdraws, which the swap service runs
+export const SODAX_LEVERAGE_BASE_URL = `${SODAX_API_ORIGIN}/v1/leverage-yield`;
+
 // Cache duration in milliseconds (2 minutes for live data)
 export const CACHE_DURATION_MS = 2 * 60 * 1000;
 
@@ -156,12 +159,16 @@ const helpWith = (what: string) =>
 export const SWAP_HELP = helpWith("a swap");
 /** In the bridge instructions. */
 export const BRIDGE_HELP = helpWith("a swap or a bridge");
+/** In the leverage instructions. */
+export const LEVERAGE_HELP = helpWith("a vault deposit or withdrawal");
+/** In the money market instructions. */
+export const MONEY_MARKET_HELP = helpWith("a money market supply, borrow, repay or withdrawal");
 
 export const EVM_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
 export const ZERO_ADDRESS_PATTERN = /^0x0{40}$/i;
 export const EVM_TX_HASH_PATTERN = /^0x[0-9a-fA-F]{64}$/;
-// Any chain's tx hash as an upstream reports it (EVM hex, base58, a Bitcoin txid): one that doesn't match isn't passed on.
-export const ANY_TX_HASH_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
+// A transaction hash as any chain spells it: never free text.
+export const TX_HASH_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
 // 64 hex characters, 0x or not: a Stellar or Injective tx hash, or as well a private key.
 export const HEX_64 = /^(?:0x)?([0-9a-fA-F]{64})$/;
 // Base58's characters, for a character class: no 0, O, I or l.
@@ -169,26 +176,6 @@ export const BASE58 = "1-9A-HJ-NP-Za-km-z";
 // 64 bytes in base58: a Solana tx signature, or as well a Solana or NEAR secret key.
 export const BASE58_64_BYTES = new RegExp(`^[${BASE58}]{86,88}$`);
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-
-const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-
-/** The bytes of unpadded RFC 4648 base32, as Stellar's StrKey spells a key: version byte, key, checksum. */
-export function base32Bytes(text: string): Uint8Array {
-  const bytes: number[] = [];
-  let value = 0;
-  let bits = 0;
-  for (const char of text) {
-    const index = BASE32_ALPHABET.indexOf(char);
-    if (index === -1) throw new Error("not base32");
-    value = ((value << 5) | index) & 0xffff;
-    bits += 5;
-    if (bits >= 8) {
-      bits -= 8;
-      bytes.push((value >>> bits) & 0xff);
-    }
-  }
-  return Uint8Array.from(bytes);
-}
 
 /** The bytes of base58 text; each leading "1" is a zero byte. Any other character throws. */
 export function base58Bytes(text: string): Uint8Array {

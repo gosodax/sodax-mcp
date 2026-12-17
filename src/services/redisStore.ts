@@ -1,20 +1,19 @@
 /**
- * What the Redis stores share (`REDIS_URL`): a client that never waits for a Redis that's down or slow, and Lua scripts
- * run atomically under the store's own key prefix, weighing time by the caller's clock. The swap quotes and the bridge
- * builds each have a store of their own on it.
+ * What the Redis stores share (`REDIS_URL`): a client that never waits for a Redis that's down or slow, keys under the
+ * store's own prefix. The swap quotes and the bridge builds each have a store of their own on it.
  */
 
 import { setTimeout as sleep } from "node:timers/promises";
 import { ErrorReply, createClient } from "@redis/client";
 import { logger } from "./logger.js";
-import { ActionError } from "./swap/errors.js";
+import { ActionError } from "./shared/errors.js";
 
 // A store call that takes longer fails as unreachable: track and cancel are retried, a quote or a build is refused.
 const CALL_TIMEOUT_MS = 2_000;
 const RETRY_AFTER_SEC = 30;
 // Replies a Redis gives while it starts (replaying its append-only file), fails over or runs a slow script.
 const TRANSIENT_REPLY = /^(LOADING|READONLY|MASTERDOWN|BUSY|TRYAGAIN)\b/;
-// Any other error Redis answers with (a script bug, a full Redis, a key of another type, a wrong password) won't pass
+// Any other error Redis answers with (a full Redis, a key of another type, a wrong password) won't pass
 // by itself: a fault, not an outage.
 const isRefusal = (error: unknown): error is ErrorReply =>
   error instanceof ErrorReply && !TRANSIENT_REPLY.test(error.message);
@@ -37,12 +36,11 @@ export abstract class RedisStore {
   /** Why Redis refuses the connection (a wrong password, a db it doesn't have), until it connects. */
   private refusal?: ErrorReply;
 
-  /** `name` says which store in errors and logs; `common` are the script arguments after the prefix and the clock. */
+  /** `name` says which store in errors and logs. */
   constructor(
     protected readonly client: RedisClient,
     protected readonly prefix: string,
     private readonly name: string,
-    private readonly common: (string | number)[],
   ) {}
 
   /**
@@ -90,17 +88,6 @@ export abstract class RedisStore {
   connected(): void {
     this.refusal = undefined;
     logger.info(`Connected to the ${this.name}`);
-  }
-
-  /** ARGV[1] is the prefix, ARGV[2] the caller's clock, then `common`, then `args`. */
-  protected run(
-    script: string,
-    now: number,
-    args: (string | number)[],
-    late?: (reply: unknown) => void,
-  ): Promise<unknown> {
-    const argv = [this.prefix, now, ...this.common, ...args].map(String);
-    return this.call(() => this.client.eval(script, { arguments: argv }), late);
   }
 
   /** Once a minute at most: a Redis that's down fails every call, and the client retries every few seconds. */
@@ -158,4 +145,15 @@ export function connectRedisStore<T extends RedisStore>(url: string, make: (clie
   // Settles only once connected, or when closed: until then each failure comes through the listener above.
   client.connect().catch(() => {});
   return store;
+}
+/** `REDIS_URL`: a `redis://` or `rediss://` URL, or unset. Anything else stops the server; never echoed, as it may hold a password. */
+export function parseRedisUrl(value: string | undefined): string | undefined {
+  const text = value?.trim();
+  if (!text) return undefined;
+  let protocol: string | undefined;
+  try {
+    protocol = new URL(text).protocol;
+  } catch {}
+  if (protocol !== "redis:" && protocol !== "rediss:") throw new Error("REDIS_URL must be a redis:// or rediss:// URL");
+  return text;
 }

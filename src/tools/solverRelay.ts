@@ -14,9 +14,8 @@ import { z } from "zod";
 import { getRelayPacket, getRelayTransactionPackets, submitRelayTx } from "../services/relay.js";
 import { getSolverOracle, getSolverQuote } from "../services/solver.js";
 import { failedResult } from "../services/toolFailure.js";
-import { registerAppTool } from "../services/toolRegistry.js";
-import { ResponseFormat } from "../types.js";
-import { formatResponse } from "./formatters.js";
+import { READ_ONLY, registerAppTool } from "../services/toolRegistry.js";
+import { FORMAT, dataTool, formatResponse } from "./formatters.js";
 
 // "Sonic" or a chain key here would only fail upstream, as a lookup that found nothing. A packet's numeric
 // src_chain_id passes as is, "0146" becomes "146", the form the API and the oracle filter compare, and "" is no
@@ -35,12 +34,6 @@ const relayChainIdString = z
   );
 const relayChainId = z.preprocess(toRelayChainId, relayChainIdString);
 const optionalRelayChainId = z.preprocess(toRelayChainId, relayChainIdString.optional());
-
-const READ_ONLY: ToolAnnotations = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  openWorldHint: true,
-};
 
 // Relay submit isn't destructive in the typical sense — the tx is already
 // finalized on the source chain; submit just enqueues the relay packet.
@@ -98,34 +91,19 @@ export function registerSolverRelayTools(server: McpServer): void {
         .string()
         .optional()
         .describe("Filter by token symbol (case-insensitive exact match, e.g. 'SODA', 'bnUSD')"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ chainId, symbol, format }) => {
-      try {
-        const all = await getSolverOracle();
-        const filtered = all.filter(p => {
-          if (chainId && p.chainId !== chainId) return false;
-          if (symbol && p.symbol.toLowerCase() !== symbol.toLowerCase()) return false;
-          return true;
-        });
-        const header = `## Solver Oracle Prices\n\n${filtered.length} of ${all.length} prices${chainId ? ` on chain ${chainId}` : ""}${symbol ? ` for ${symbol}` : ""}\n\n`;
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(filtered, format, header),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ chainId, symbol, format }) => {
+      const all = await getSolverOracle();
+      const filtered = all.filter(p => {
+        if (chainId && p.chainId !== chainId) return false;
+        if (symbol && p.symbol.toLowerCase() !== symbol.toLowerCase()) return false;
+        return true;
+      });
+      const header = `## Solver Oracle Prices\n\n${filtered.length} of ${all.length} prices${chainId ? ` on chain ${chainId}` : ""}${symbol ? ` for ${symbol}` : ""}\n\n`;
+      return formatResponse(filtered, format, header);
+    }),
   );
 
   // ── Solver: quote ───────────────────────────────────────────────────
@@ -157,11 +135,7 @@ export function registerSolverRelayTools(server: McpServer): void {
         .describe(
           "'exact_input' (default): given input amount, quote output amount. 'exact_output': given output amount, quote input amount required.",
         ),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
     async ({ tokenSrc, tokenDst, amount, quoteType, format }) => {
@@ -207,32 +181,17 @@ export function registerSolverRelayTools(server: McpServer): void {
         })
         .optional()
         .describe("Required only for split-tx chains (Solana, Bitcoin). Omit for EVM chains."),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     RELAY_SUBMIT,
-    async ({ chainId, txHash, data, format }) => {
-      try {
-        const result = await submitRelayTx({
-          chain_id: chainId,
-          tx_hash: txHash,
-          ...(data ? { data } : {}),
-        });
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(result, format, "## Relay Submit\n\n"),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ chainId, txHash, data, format }) => {
+      const result = await submitRelayTx({
+        chain_id: chainId,
+        tx_hash: txHash,
+        ...(data ? { data } : {}),
+      });
+      return formatResponse(result, format, "## Relay Submit\n\n");
+    }),
   );
 
   // ── Relay: get transaction packets ──────────────────────────────────
@@ -246,43 +205,19 @@ export function registerSolverRelayTools(server: McpServer): void {
         "REQUIRED: Intent-relay chain ID of the source chain (decimal string, e.g. '146'). Call sodax_get_relay_chain_id_map to translate from a chain key.",
       ),
       txHash: z.string().describe("REQUIRED: The source-chain transaction hash whose packets you want to inspect"),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ chainId, txHash, format }) => {
-      try {
-        const result = await getRelayTransactionPackets({
-          chain_id: chainId,
-          tx_hash: txHash,
-        });
-        const header = `## Relay Packets for ${txHash.slice(0, 10)}...\n\n`;
-        if (!result.success) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: formatResponse(result, format, header),
-              },
-            ],
-          };
-        }
-        const summary = `${result.data.length} packet(s) found\n\n`;
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(result.data, format, header + summary),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ chainId, txHash, format }) => {
+      const result = await getRelayTransactionPackets({
+        chain_id: chainId,
+        tx_hash: txHash,
+      });
+      const header = `## Relay Packets for ${txHash.slice(0, 10)}...\n\n`;
+      if (!result.success) return formatResponse(result, format, header);
+      const summary = `${result.data.length} packet(s) found\n\n`;
+      return formatResponse(result.data, format, header + summary);
+    }),
   );
 
   // ── Relay: get packet ───────────────────────────────────────────────
@@ -304,31 +239,16 @@ export function registerSolverRelayTools(server: McpServer): void {
         .describe(
           "REQUIRED: Connection serial number identifying the packet within the tx, a non-negative integer as a decimal string (e.g. '7'; pass a fetched packet's `conn_sn` as a string).",
         ),
-      format: z
-        .nativeEnum(ResponseFormat)
-        .optional()
-        .default(ResponseFormat.MARKDOWN)
-        .describe("Response format: 'json' for raw data or 'markdown' for formatted text"),
+      format: FORMAT,
     },
     READ_ONLY,
-    async ({ chainId, txHash, connSn, format }) => {
-      try {
-        const result = await getRelayPacket({
-          chain_id: chainId,
-          tx_hash: txHash,
-          conn_sn: connSn,
-        });
-        return {
-          content: [
-            {
-              type: "text",
-              text: formatResponse(result, format, `## Relay Packet (conn_sn=${connSn})\n\n`),
-            },
-          ],
-        };
-      } catch (error) {
-        return failedResult(error);
-      }
-    },
+    dataTool(async ({ chainId, txHash, connSn, format }) => {
+      const result = await getRelayPacket({
+        chain_id: chainId,
+        tx_hash: txHash,
+        conn_sn: connSn,
+      });
+      return formatResponse(result, format, `## Relay Packet (conn_sn=${connSn})\n\n`);
+    }),
   );
 }

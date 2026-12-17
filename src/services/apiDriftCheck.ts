@@ -1,9 +1,9 @@
 /**
  * API Drift Check
  *
- * Fetches the live OpenAPI spec from the SODAX API at startup (and on demand
- * via `pnpm check:drift`) and compares it to what each MCP tool claims to
- * expose. Four sub-checks run:
+ * Fetches the live OpenAPI specs from the SODAX APIs at startup (and on demand
+ * via `pnpm check:drift`) and compares them to what each MCP tool claims to
+ * expose. Five sub-checks run:
  *
  *   1. Endpoint coverage   — every spec path has a registered tool
  *   2. Param drift         — spec's query + path params match the tool's
@@ -11,8 +11,13 @@
  *   4. Response-field drift — spec's 200 response fields match the tool's
  *                             frozen contract (only for endpoints whose
  *                             service returns a typed shape)
+ *   5. Called routes       — every bridge/leverage-yield route the MCP calls
+ *                             is in its API's spec and requires what it did
  *
- * The CLI entrypoint (`src/scripts/checkDrift.ts`) exits non-zero on drift or when the spec can't be read;
+ * The endpoints and routes live in `apiDriftContract.ts`; a tool's params and
+ * required flags are read from its input schema.
+ *
+ * The CLI entrypoint (`src/scripts/checkDrift.ts`) exits non-zero on drift or when a spec can't be read;
  * the startup call in `src/index.ts` is fire-and-forget and never throws.
  *
  * When called with `{ notify: true }` (prod server startup only) and drift is
@@ -23,303 +28,20 @@
  */
 
 import { SODAX_API_BASE_URL } from "../constants.js";
-import { type OpenApiSchema, diff, resolveResponseFields } from "./apiDriftCheckUtils.js";
+import { registerSodaxApiTools } from "../tools/sodaxApi.js";
+import { type OpenApiSchema, diff, requiredFields, resolveResponseFields } from "./apiDriftCheckUtils.js";
+import { CALLED_ROUTES, type ContractEntry, type EndpointKey, TOOL_CONTRACT } from "./apiDriftContract.js";
 import { DISCORD_CONTENT_LIMIT, postToDiscord } from "./discord.js";
 import { fetchJson } from "./http.js";
 import { logger } from "./logger.js";
+import { recordTools } from "./toolRegistry.js";
 
-type EndpointKey = string; // e.g. "GET /solver/orderbook"
-
-interface ToolContract {
-  tool: string;
+interface ToolContract extends ContractEntry {
   /** Query + path param names declared by the tool (excl. MCP-only `format`). */
   params: string[];
-  /** Subset of `params` the tool marks non-optional. */
+  /** The tool's non-optional params plus the path's, unless the entry sets them. */
   requiredParams: string[];
-  /**
-   * Params the tool accepts that are NOT query/path params on THIS endpoint —
-   * used when a single tool wraps multiple endpoint variants and the extra
-   * param is a routing switch between them. Suppresses the "tool declares
-   * param X not in spec" warning for the listed names on this endpoint only.
-   */
-  allowToolExtra?: string[];
-  /**
-   * Expected top-level property names in the 200 response schema.
-   * Omit when the endpoint returns a primitive, a dynamic map, or when the
-   * spec provides no object schema — those are reported as "uncovered".
-   */
-  responseFields?: string[];
 }
-
-/**
- * Known API paths that are intentionally NOT exposed as MCP tools.
- * Add paths here with a reason to suppress drift warnings.
- */
-const IGNORED_PATHS: Record<EndpointKey, string> = {
-  // No ignored paths yet — all API endpoints should be exposed.
-};
-
-/**
- * The drift-check contract: what each endpoint's corresponding MCP tool
- * currently exposes. Seeded from the tool's Zod schema (params + required)
- * and the spec as of first-write (responseFields). When upstream drifts,
- * the check flags the diff so a human updates either the tool or this map.
- */
-export const TOOL_CONTRACT: Record<EndpointKey, ToolContract> = {
-  "GET /config/all": {
-    tool: "sodax_get_all_config",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /config/relay/chain-id-map": {
-    tool: "sodax_get_relay_chain_id_map",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /config/spoke/chains": {
-    tool: "sodax_get_supported_chains",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /config/spoke/all-chains-configs": {
-    tool: "sodax_get_all_chains_configs",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /config/hub/assets": {
-    tool: "sodax_get_hub_assets",
-    params: ["chainId"],
-    requiredParams: [],
-    allowToolExtra: ["chainId"],
-  },
-  "GET /config/hub/:chainId/assets": {
-    tool: "sodax_get_hub_assets",
-    params: ["chainId"],
-    requiredParams: ["chainId"],
-  },
-  "GET /config/swap/tokens": {
-    tool: "sodax_get_swap_tokens",
-    params: ["chainId"],
-    requiredParams: [],
-    allowToolExtra: ["chainId"],
-  },
-  "GET /config/swap/:chainId/tokens": {
-    tool: "sodax_get_swap_tokens",
-    params: ["chainId"],
-    requiredParams: ["chainId"],
-    responseFields: ["symbol", "name", "address", "decimals"],
-  },
-  "GET /config/money-market/tokens": {
-    tool: "sodax_get_money_market_tokens",
-    params: ["chainId"],
-    requiredParams: [],
-    allowToolExtra: ["chainId"],
-  },
-  "GET /config/money-market/reserve-assets": {
-    tool: "sodax_get_money_market_reserve_assets",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /config/money-market/:chainId/tokens": {
-    tool: "sodax_get_money_market_tokens",
-    params: ["chainId"],
-    requiredParams: ["chainId"],
-    responseFields: ["symbol", "name", "address", "decimals"],
-  },
-  "GET /amm/nft-positions": {
-    tool: "sodax_get_amm_positions",
-    params: ["owner", "offset", "limit"],
-    requiredParams: [],
-    responseFields: ["items", "pagination"],
-  },
-  "GET /amm/pools/:chainId/:poolId/candles": {
-    tool: "sodax_get_amm_pool_candles",
-    params: ["chainId", "poolId", "interval", "from", "to"],
-    requiredParams: ["chainId", "poolId", "interval", "from", "to"],
-    responseFields: ["poolId", "chainId", "interval", "from", "to", "candles"],
-  },
-  "GET /intent/tx/:txHash": {
-    tool: "sodax_get_transaction",
-    params: ["txHash"],
-    requiredParams: ["txHash"],
-    responseFields: [
-      "intentHash",
-      "txHash",
-      "logIndex",
-      "chainId",
-      "blockNumber",
-      "open",
-      "intent",
-      "events",
-      "packetData",
-    ],
-  },
-  "GET /intent/user/:userAddress": {
-    tool: "sodax_get_user_transactions",
-    params: ["userAddress", "limit", "offset", "fromBlock", "toBlock"],
-    requiredParams: ["userAddress"],
-    responseFields: ["items", "total", "offset", "limit"],
-  },
-  "GET /intent/:intentHash": {
-    tool: "sodax_get_intent",
-    params: ["intentHash"],
-    requiredParams: ["intentHash"],
-    responseFields: [
-      "intentHash",
-      "txHash",
-      "logIndex",
-      "chainId",
-      "blockNumber",
-      "open",
-      "intent",
-      "events",
-      "packetData",
-    ],
-  },
-  "GET /solver/orderbook": {
-    tool: "sodax_get_orderbook",
-    params: [
-      "limit",
-      "offset",
-      "srcChain",
-      "dstChain",
-      "inputToken",
-      "outputToken",
-      "creator",
-      "deadlineBefore",
-      "deadlineAfter",
-      "excludeZeroDeadline",
-    ],
-    requiredParams: [],
-    responseFields: ["total", "data"],
-  },
-  "GET /solver/volume": {
-    tool: "sodax_get_volume",
-    params: [
-      "inputToken",
-      "outputToken",
-      "chainId",
-      "solver",
-      "fromBlock",
-      "toBlock",
-      "since",
-      "until",
-      "fromTs",
-      "toTs",
-      "sort",
-      "limit",
-      "includeData",
-      "cursor",
-    ],
-    requiredParams: [],
-    responseFields: ["items", "nextCursor", "hasMore"],
-  },
-  "GET /solver/volume/stats": {
-    tool: "sodax_get_volume_stats",
-    params: [],
-    requiredParams: [],
-    responseFields: ["filledCount"],
-  },
-  "GET /solver/intents/:intentHash": {
-    tool: "sodax_get_solver_intent",
-    params: ["intentHash", "includeAll"],
-    requiredParams: ["intentHash"],
-  },
-  "GET /moneymarket/position/:userAddress": {
-    tool: "sodax_get_user_position",
-    params: ["userAddress"],
-    requiredParams: ["userAddress"],
-    responseFields: ["userAddress", "positions"],
-  },
-  "GET /moneymarket/asset/all": {
-    tool: "sodax_get_money_market_assets",
-    params: [],
-    requiredParams: [],
-    responseFields: [
-      "reserveAddress",
-      "aTokenAddress",
-      "variableDebtTokenAddress",
-      "totalATokenBalance",
-      "totalVariableDebtTokenBalance",
-      "totalBorrowers",
-      "totalSuppliers",
-      "liquidityRate",
-      "variableBorrowRate",
-      "stableBorrowRate",
-      "liquidityIndex",
-      "variableBorrowIndex",
-      "blockNumber",
-      "symbol",
-    ],
-  },
-  "GET /moneymarket/asset/:reserveAddress": {
-    tool: "sodax_get_money_market_asset",
-    params: ["reserveAddress"],
-    requiredParams: ["reserveAddress"],
-    responseFields: [
-      "reserveAddress",
-      "aTokenAddress",
-      "variableDebtTokenAddress",
-      "totalATokenBalance",
-      "totalVariableDebtTokenBalance",
-      "totalBorrowers",
-      "totalSuppliers",
-      "liquidityRate",
-      "variableBorrowRate",
-      "stableBorrowRate",
-      "liquidityIndex",
-      "variableBorrowIndex",
-      "blockNumber",
-      "symbol",
-    ],
-  },
-  "GET /moneymarket/asset/:reserveAddress/borrowers": {
-    tool: "sodax_get_asset_borrowers",
-    params: ["reserveAddress", "offset", "limit"],
-    requiredParams: ["reserveAddress"],
-    responseFields: ["borrowers", "total", "offset", "limit"],
-  },
-  "GET /moneymarket/asset/:reserveAddress/suppliers": {
-    tool: "sodax_get_asset_suppliers",
-    params: ["reserveAddress", "offset", "limit"],
-    requiredParams: ["reserveAddress"],
-    responseFields: ["suppliers", "total", "offset", "limit"],
-  },
-  "GET /moneymarket/borrowers": {
-    tool: "sodax_get_all_borrowers",
-    params: ["offset", "limit"],
-    requiredParams: [],
-    responseFields: ["borrowers", "total", "offset", "limit"],
-  },
-  "GET /partners": {
-    tool: "sodax_get_partners",
-    params: ["chainId"],
-    requiredParams: [],
-    responseFields: ["partners"],
-  },
-  "GET /partners/:receiver/summary": {
-    tool: "sodax_get_partner_summary",
-    params: ["receiver", "chainId"],
-    requiredParams: ["receiver"],
-    responseFields: ["receiver", "chainId", "feeByInputToken", "volumeByOutputToken"],
-  },
-  "GET /sodax/total_supply": {
-    tool: "sodax_get_total_supply",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /sodax/circulating_supply": {
-    tool: "sodax_get_circulating_supply",
-    params: [],
-    requiredParams: [],
-  },
-  "GET /sodax/supply": {
-    tool: "sodax_get_token_supply",
-    params: [],
-    requiredParams: [],
-    responseFields: [],
-  },
-};
 
 interface OpenApiParameter {
   name: string;
@@ -329,6 +51,7 @@ interface OpenApiParameter {
 
 interface OpenApiOperation {
   parameters?: OpenApiParameter[];
+  requestBody?: { content?: { "application/json"?: { schema?: OpenApiSchema } } };
   responses?: {
     "200"?: {
       content?: {
@@ -354,18 +77,20 @@ interface DriftIssue {
 }
 
 export interface DriftReport {
-  /** False when the OpenAPI spec couldn't be fetched or parsed: nothing was compared. */
+  /** False when a spec couldn't be read: the data API's skips everything, a called API's only its routes. */
   checked: boolean;
   hasDrift: boolean;
   summary: {
     totalEndpoints: number;
     endpointGaps: number;
+    /** Called bridge/leverage-yield routes missing from their API's spec. */
+    routeGaps: number;
     paramGaps: number;
     requiredGaps: number;
     fieldGaps: number;
     uncovered: number;
   };
-  /** The issues, one per line; empty without drift. */
+  /** The specs that couldn't be read and the issues, one per line; empty when all is clean. */
   details: string;
 }
 
@@ -383,6 +108,22 @@ function normalizePath(path: string): string {
   return path.replace(/\{([^}]+)\}/g, ":$1");
 }
 
+/** TOOL_CONTRACT with each tool's params read from its input schema; a path param is always required. */
+function toolContracts(): Record<EndpointKey, ToolContract> {
+  const shapes = recordTools([registerSodaxApiTools]);
+  return Object.fromEntries(
+    Object.entries(TOOL_CONTRACT).map(([key, entry]) => {
+      const shape = shapes[entry.tool] ?? {};
+      const params = Object.keys(shape).filter(name => name !== "format");
+      const pathParams = [...key.matchAll(/:(\w+)/g)].map(([, name]) => name);
+      const requiredParams = entry.requiredParams ?? [
+        ...new Set([...params.filter(name => !shape[name].isOptional()), ...pathParams]),
+      ];
+      return [key, { ...entry, params, requiredParams }];
+    }),
+  );
+}
+
 /**
  * Run all drift sub-checks. Logs to stderr; returns a structured report
  * so callers (CLI vs. startup) can decide how to react.
@@ -391,25 +132,31 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
   const emptyReport: DriftReport = {
     checked: false,
     hasDrift: false,
-    summary: { totalEndpoints: 0, endpointGaps: 0, paramGaps: 0, requiredGaps: 0, fieldGaps: 0, uncovered: 0 },
-    details: "",
+    summary: {
+      totalEndpoints: 0,
+      endpointGaps: 0,
+      routeGaps: 0,
+      paramGaps: 0,
+      requiredGaps: 0,
+      fieldGaps: 0,
+      uncovered: 0,
+    },
+    details: `${SODAX_API_BASE_URL}/docs-json couldn't be read, so nothing was checked.`,
   };
 
+  // A called API's spec failing skips only its routes, not the data-API check.
+  const bases = Object.keys(CALLED_ROUTES);
+  const calledReads = Promise.allSettled(bases.map(readSpec));
   let spec: OpenApiSpec;
   try {
-    spec = await fetchJson<OpenApiSpec>(`${SODAX_API_BASE_URL}/docs-json`, { timeout: 10000 });
+    spec = await readSpec(SODAX_API_BASE_URL);
   } catch (error) {
-    logger.warn({ err: error }, "API drift check could not fetch the OpenAPI spec");
-    return emptyReport;
-  }
-
-  // A spec without paths has nothing to compare: a stub, not a clean bill.
-  if (!spec?.paths || Object.keys(spec.paths).length === 0) {
-    logger.warn("API drift check could not parse the OpenAPI spec");
+    logger.warn({ err: error, "drift.base": SODAX_API_BASE_URL }, "API drift check could not read an OpenAPI spec");
     return emptyReport;
   }
 
   const components = spec.components?.schemas;
+  const contracts = toolContracts();
 
   // ── 1. Endpoint coverage ──────────────────────────────────────────────
   const endpointGaps: EndpointKey[] = [];
@@ -418,8 +165,7 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
   for (const [path, methods] of Object.entries(spec.paths)) {
     for (const method of Object.keys(methods)) {
       const key: EndpointKey = `${method.toUpperCase()} ${normalizePath(path)}`;
-      if (IGNORED_PATHS[key]) continue;
-      if (TOOL_CONTRACT[key]) coveredKeys.push(key);
+      if (contracts[key]) coveredKeys.push(key);
       else endpointGaps.push(key);
     }
   }
@@ -435,7 +181,7 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
     const op = spec.paths[restoreOpenApiPath(path, spec.paths)]?.[method.toLowerCase()];
     if (!op) continue;
 
-    const contract = TOOL_CONTRACT[key];
+    const contract = contracts[key];
     const specParams = (op.parameters ?? []).filter(p => p.in === "query" || p.in === "path");
     const specParamNames = specParams.map(p => p.name);
     const specRequiredNames = specParams.filter(p => p.required === true).map(p => p.name);
@@ -522,29 +268,47 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
     }
   }
 
-  const hasDrift =
-    endpointGaps.length > 0 || paramIssues.length > 0 || requiredIssues.length > 0 || fieldIssues.length > 0;
+  // ── 5. Called routes ──────────────────────────────────────────────────
+  const routeGaps: EndpointKey[] = [];
+  const unread: string[] = [];
+  let calledTotal = 0;
+  for (const [i, read] of (await calledReads).entries()) {
+    const base = bases[i];
+    if (read.status === "rejected") {
+      logger.warn({ err: read.reason, "drift.base": base }, "API drift check could not read an OpenAPI spec");
+      unread.push(base);
+      continue;
+    }
+    const called = checkCalledRoutes(read.value, CALLED_ROUTES[base]);
+    routeGaps.push(...called.routeGaps);
+    requiredIssues.push(...called.requiredIssues);
+    calledTotal += Object.keys(CALLED_ROUTES[base]).length;
+  }
 
   // ── Output ────────────────────────────────────────────────────────────
-  const total = coveredKeys.length + endpointGaps.length;
+  const checked = unread.length === 0;
+  const total = coveredKeys.length + endpointGaps.length + calledTotal;
 
-  const issueCount = endpointGaps.length + paramIssues.length + requiredIssues.length + fieldIssues.length;
+  const issueCount =
+    endpointGaps.length + routeGaps.length + paramIssues.length + requiredIssues.length + fieldIssues.length;
+  const hasDrift = issueCount > 0;
 
   const summary: DriftReport["summary"] = {
     totalEndpoints: total,
     endpointGaps: endpointGaps.length,
+    routeGaps: routeGaps.length,
     paramGaps: paramIssues.length,
     requiredGaps: requiredIssues.length,
     fieldGaps: fieldIssues.length,
     uncovered: uncovered.length,
   };
 
-  const details = buildDriftReportText(endpointGaps, paramIssues, requiredIssues, fieldIssues);
-  if (!hasDrift) {
-    logger.info({ "drift.endpoints": total, "drift.uncovered": uncovered.length }, "API drift check passed");
-  } else {
+  const details = buildDriftReportText(unread, endpointGaps, routeGaps, paramIssues, requiredIssues, fieldIssues);
+  if (hasDrift) {
     // One record, the issues in it, so a boot with drift is one warning.
     logger.warn({ "drift.issues": issueCount, "drift.endpoints": total, details }, "API drift found");
+  } else if (checked) {
+    logger.info({ "drift.endpoints": total, "drift.uncovered": uncovered.length }, "API drift check passed");
   }
 
   if (uncovered.length > 0) {
@@ -564,7 +328,43 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
     if (delivered) logger.info("Posted the API drift summary to Discord");
   }
 
-  return { checked: true, hasDrift, summary, details };
+  return { checked, hasDrift, summary, details };
+}
+
+/** A spec with paths, or a throw: a stub is not a clean bill. */
+async function readSpec(base: string): Promise<OpenApiSpec> {
+  const spec = await fetchJson<OpenApiSpec>(`${base}/docs-json`, { timeout: 10000 });
+  if (!spec?.paths || Object.keys(spec.paths).length === 0) throw new Error(`${base}/docs-json lists no paths`);
+  return spec;
+}
+
+/** The called routes missing from `spec`, and those whose required inputs differ from the recorded ones. */
+function checkCalledRoutes(
+  spec: OpenApiSpec,
+  routes: Record<EndpointKey, string[]>,
+): { routeGaps: EndpointKey[]; requiredIssues: DriftIssue[] } {
+  const routeGaps: EndpointKey[] = [];
+  const requiredIssues: DriftIssue[] = [];
+  for (const [key, recorded] of Object.entries(routes)) {
+    const [method, path] = key.split(" ");
+    const op = spec.paths[restoreOpenApiPath(path, spec.paths)]?.[method.toLowerCase()];
+    if (!op) {
+      routeGaps.push(key);
+      continue;
+    }
+    const required = [
+      ...(op.parameters ?? []).filter(p => (p.in === "query" || p.in === "path") && p.required).map(p => p.name),
+      ...requiredFields(op.requestBody?.content?.["application/json"]?.schema, spec.components?.schemas),
+    ];
+    const { missing, extra } = diff(recorded, required);
+    for (const name of missing) {
+      requiredIssues.push({ endpoint: key, kind: "required-missing", detail: `spec now requires "${name}"` });
+    }
+    for (const name of extra) {
+      requiredIssues.push({ endpoint: key, kind: "required-extra", detail: `spec no longer requires "${name}"` });
+    }
+  }
+  return { routeGaps, requiredIssues };
 }
 
 /**
@@ -579,18 +379,27 @@ function restoreOpenApiPath(normalized: string, paths: OpenApiSpec["paths"]): st
   return normalized;
 }
 
-/** The detailed drift issues as plain text, for the log record, the CLI and the Discord fenced block. */
+/** The unread specs and drift issues as plain text, for the log record, the CLI and the Discord fenced block. */
 function buildDriftReportText(
+  unread: string[],
   endpointGaps: EndpointKey[],
+  routeGaps: EndpointKey[],
   paramIssues: DriftIssue[],
   requiredIssues: DriftIssue[],
   fieldIssues: DriftIssue[],
 ): string {
-  const lines: string[] = [];
+  const lines = unread.map(base => `${base}/docs-json couldn't be read, so its called routes were not checked.`);
   if (endpointGaps.length > 0) {
     lines.push(`Endpoint coverage — ${endpointGaps.length} endpoint(s) have no MCP tool:`);
     for (const key of endpointGaps) lines.push(`  - ${key}`);
-    lines.push("  → Add a tool in src/tools/sodaxApi.ts and a contract entry in src/services/apiDriftCheck.ts");
+    lines.push("  → Add a tool in src/tools/sodaxApi.ts and a contract entry in src/services/apiDriftContract.ts");
+  }
+  if (routeGaps.length > 0) {
+    lines.push(`Called routes — ${routeGaps.length} route(s) the MCP calls are not in their API's spec:`);
+    for (const key of routeGaps) lines.push(`  - ${key}`);
+    lines.push(
+      "  → Fix the client in src/services/{bridge,leverage,shared/intent} and CALLED_ROUTES in apiDriftContract.ts",
+    );
   }
   if (paramIssues.length > 0) {
     lines.push(`Param drift — ${paramIssues.length} issue(s):`);
@@ -613,12 +422,14 @@ function buildDriftReportText(
  * the whole payload stays within `DISCORD_CONTENT_LIMIT`.
  */
 function buildDiscordContent(summary: DriftReport["summary"], reportText: string): string {
-  const issueCount = summary.endpointGaps + summary.paramGaps + summary.requiredGaps + summary.fieldGaps;
+  const issueCount =
+    summary.endpointGaps + summary.routeGaps + summary.paramGaps + summary.requiredGaps + summary.fieldGaps;
   const header = [
     "**⚠️ API Drift Detected**",
     `${issueCount} issue(s) across ${summary.totalEndpoints} endpoint(s)`,
     "",
     `• Endpoint coverage: ${summary.endpointGaps}`,
+    `• Called routes: ${summary.routeGaps}`,
     `• Param drift: ${summary.paramGaps}`,
     `• Required-flag drift: ${summary.requiredGaps}`,
     `• Response-field drift: ${summary.fieldGaps}`,

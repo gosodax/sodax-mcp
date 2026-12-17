@@ -6,24 +6,24 @@ Incidents, one per lesson, each of the form *"X looks correct and is not, and he
 
 ## A retryable error read as final stranded a deposit
 
-**Files:** `src/services/swap/track.ts`, `src/services/swap/errors.ts`
-**Source:** PR#95
+**Files:** `src/tools/actionTool.ts`, `src/tools/nextAction.ts`, `src/services/shared/follow.ts`
+**Source:** PR#95, PR#161
 
-The agent's rule was "a result without `retryAfterSec` is final". A retryable error had no top-level `retryAfterSec`, so after a submit timeout the agent stopped calling and the deposit was never submitted. Every result now says when to stop calling, and a tx no node has, without a quote or past its deadline, ends as `source_not_found` instead of being polled forever.
+The agent's rule was "a result without `retryAfterSec` is final". A retryable error had no top-level `retryAfterSec`, so after a submit timeout the agent stopped calling and the deposit was never submitted. Every result now says whether a call can still move it on (`terminal`, `nextAction`). A hash no node shows is waited for two minutes, then asked for again, and anything still waiting past its wait goes to a person instead of being polled forever.
 
 ## Refusing a deposit over a config disagreement only stranded it
 
-**Files:** `src/services/swap/source.ts`, `src/services/swap/sources/index.ts`, `src/services/swap/track.ts`, `src/services/swap/cancel.ts`
+**Files:** `src/services/shared/chain.ts`, `src/services/shared/sources/index.ts`, `src/services/shared/intent/records.ts`
 **Source:** PR#95
 
-Track and cancel refused a source whose live config (chain id, connection, asset manager) disagreed with the pinned SDK's. The deposit was already on chain, so the refusal protected nothing and left the funds waiting. They read the receipt with the SDK-pinned values now; quote still refuses the disagreement, before anything is sent.
+Track and cancel refused a source whose live config (chain id, connection, asset manager) disagreed with the pinned SDK's. The deposit was already on chain, so the refusal protected nothing and left the funds waiting. They take the source from the SDK-pinned config now (`sourceChainFor`, `sourceOf`); quote still refuses the disagreement (`checkPinnedConfig`), before anything is sent.
 
 ## Any key could flood the alert channel
 
-**Files:** `src/services/swap/alerts.ts`
-**Source:** PR#95
+**Files:** `src/services/shared/alerts.ts`
+**Source:** PR#95, PR#161
 
-Any API key can name a public deposit and make it look stranded, and each one posted an alert. Alerts now have hourly budgets: one for deposits this server checked, one for deposits any key can name (unknown or other quotes, unchecked txs), one for tool errors, so none crowds out another. Past a budget they are logged and counted when the hour ends.
+Any API key can name a public deposit and make it look stranded, and each one posted an alert. Alerts now have hourly budgets, one for sent transactions and one for tool errors, so neither crowds out the other, and the same alert isn't raised again within a day. Past a budget they are held for one post when the hour ends, then only logged.
 
 ## A falsy check drops `offset: 0`
 
@@ -35,9 +35,9 @@ Any API key can name a public deposit and make it look stranded, and each one po
 ## The docs proxy swallowed a dead endpoint, and production served no docs tools
 
 **Files:** `src/services/docsProxy.ts`, `src/index.ts`, `src/scripts/checkDocs.ts`
-**Source:** PR#74
+**Source:** PR#74, PR#175
 
-The docs moved platforms and the old MCP endpoint answered 405. The proxy caught the failure, so zero documentation tools registered in production, and "is chain X supported?" fell back to model priors that called Hedera, Robinhood and Stacks unsupported. `pnpm check:docs` now runs in the Drift Check, startup alerts when no docs tool registers, and an empty result isn't cached.
+The docs moved platforms and the old MCP endpoint answered 405. The proxy caught the failure, so zero documentation tools registered in production, and "is chain X supported?" fell back to model priors that called Hedera, Robinhood and Stacks unsupported. `pnpm check:docs` now runs in the Drift Check, and the docs tools are a fixed list (`DOCS_TOOLS`), served whether docs.sodax.com answers or not: startup alerts when it doesn't list them, and `/health` reports the last probe.
 
 ## A chain whose key doesn't spell its name resolved as unsupported
 
@@ -55,10 +55,10 @@ A failed spec fetch, or a spec with no paths, produced an empty report, and `pnp
 
 ## Live tests pinned to fixed transactions aged out
 
-**Files:** `src/tools/swapTrack.contract.test.ts`
+**Files:** `src/services/shared/sentTx.contract.test.ts`, `src/services/shared/hubTx.contract.test.ts`
 **Source:** PR#140
 
-Four contract tests read txs from a month earlier. The Swaps API stopped serving the hub tx (404), and a public RPC failed to decode the deposit receipt on most reads. They pick recent txs from chain logs now. A live test that pins data rots.
+Four contract tests read txs from a month earlier. The Swaps API stopped serving the hub tx (404), and a public RPC failed to decode the deposit receipt on most reads. The contract tests that read sent txs find recent ones in chain logs now; the hub one still pins a single `HookFailed` tx. A live test that pins data rots.
 
 ## A test passed without the guard it tested
 
