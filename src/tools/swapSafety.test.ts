@@ -44,7 +44,8 @@ describe("swap tool safety", () => {
     const { out } = await callTool(tool, args);
     expect(out.error).toMatchObject({ code: "SECRET_REJECTED", field });
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(JSON.stringify(out)).not.toMatch(/abandon|Ab3-|abab/);
+    // The request id is random, and can hold "abab" by chance.
+    expect(JSON.stringify({ ...out, requestId: undefined })).not.toMatch(/abandon|Ab3-|abab/);
   });
 
   it("tells the agent to rotate a pasted SODAX API key", async () => {
