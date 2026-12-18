@@ -10,9 +10,9 @@ What this server must never do: the keyed tools move real funds. Incidents are i
 
 ## Signing
 
-**Never offer an unchecked transaction for signing.** An EVM swap from the Swaps API must match the SDK's rebuild byte for byte, and each approve must approve exactly the swap contract for the amount. A non-EVM step is built here from the checked intent, as blockhash, sequence and fees make any rebuild differ. A mismatch is refused, never a warning.
+**Never offer an unchecked transaction for signing.** An EVM swap or bridge built by a SODAX API must match the SDK's own build byte for byte, each approve for exactly its spender and amount, and an intent, for a swap or leverage, field by field. A non-EVM step is the SDK's build, as blockhash, sequence and fees make any rebuild differ. A money market action is the SDK's call list, simulated on the hub first. A mismatch, or a simulation that doesn't pass, is refused, never a warning.
 
-`src/services/shared/sources/evm.ts`, `src/services/shared/sources/nonEvm.ts` · `src/tools/swapQuote.test.ts` ("refuses a built swap with %s, naming the check", "refuses a build whose Sui package isn't the one the Swaps API's own build calls") · PR#94, PR#124
+`src/services/shared/sources/evm.ts`, `src/services/shared/sources/nonEvm.ts`, `src/services/shared/intent/prepare.ts`, `src/services/bridge/build.ts`, `src/services/moneyMarket/prepare.ts` · `src/tools/swapQuote.test.ts` ("refuses a built swap with %s, naming the check", "refuses a build whose Sui package isn't the one the Swaps API's own build calls"), `src/services/bridge/build.test.ts` ("refuses a deposit whose %s differs"), `src/tools/leverage.test.ts` ("refuses an intent that pays someone else"), `src/services/moneyMarket/prepare.test.ts` ("as the hub refusing it, with no guessed reason") · PR#94, PR#124, PR#150, PR#163, PR#167
 
 ## Upstream text
 
