@@ -13,6 +13,7 @@ Guide for coding agents changing this repo. Read `README.md` by section (`rg -n 
 
 | Command | When |
 |---|---|
+| `pnpm test <file>` | While you work on one test file |
 | `pnpm checkTs`, `pnpm lint`, `pnpm test` | Every change |
 | `pnpm build` | Before a PR |
 | `pnpm test:contract` | A Swaps or Bridge API, chain or SDK call changed (live) |
@@ -37,7 +38,8 @@ README, "CI & Local Checks", says what each does. Never move funds to check a ch
 
 ## Definition of done
 
-- The commands above pass. New behaviour has a test that fails without it.
+- The commands above pass. New behaviour has a test that fails without it: undo the change and show the test failing.
+- An existing test is never deleted, skipped or loosened to pass. If one looks wrong, say so, and the report names each assertion changed and why.
 - The README and docs say what users now see. A lesson the code can't show ships in `docs/kb/` (`docs/kb/README.md`).
 - Nothing private: this repo is public. No internal hosts, keys, private repos' code or unannounced addresses, in code, docs, commits or PR text.
 - The report says what changed, which checks ran and what is still unverified.
