@@ -90,7 +90,7 @@ A disconnect during `express.static`'s `fs.stat` fired the response's one-shot `
 
 ## Hard-coded version strings fell behind each release
 
-**Files:** `src/server.ts`, `src/index.ts`, `server.json`, `release-please-config.json`
+**Files:** `src/server.ts`, `src/index.ts`, `server.json`, `release-please-config.json`, `package.json`, `CHANGELOG.md`
 **Source:** PR#48
 
 release-please bumps only `package.json` and `CHANGELOG.md`, so the versions in `src/index.ts` and `server.json` stayed at 1.1.0 after 1.2.0 shipped. The server reads its version from `package.json`, and `server.json` is in release-please's `extra-files`.
@@ -104,7 +104,7 @@ release-please bumps only `package.json` and `CHANGELOG.md`, so the versions in 
 
 ## release-please's `package.json` rewrite failed lint on every release PR
 
-**Files:** `biome.json`
+**Files:** `biome.json`, `package.json`
 **Source:** PR#44
 
 Its JSON writer emits multi-line arrays that Biome's formatter rejects, so `package.json` is excluded from Biome.

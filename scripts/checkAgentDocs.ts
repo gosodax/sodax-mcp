@@ -1,6 +1,6 @@
 /**
- * Keeps the agent guidance true (the list is in `docs/kb/README.md`). `pnpm test` runs it on the repo, so a renamed
- * or deleted file, or a renamed test an invariant names, fails the PR that changed it.
+ * Keeps the agent guidance true; `checkAgentDocs.test.ts` lists what it rejects. `pnpm test` runs it on the repo, so a
+ * renamed or deleted file, or a renamed test an invariant names, fails the PR that changed it.
  */
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -42,11 +42,20 @@ function linkTargets(markdown: string): string[] {
     .filter(target => target !== "" && !/^[a-z]+:/i.test(target));
 }
 
-/** Test names an entry quotes, as in `("name", "other name")`. */
-function quotedTestNames(entry: string): string[] {
-  return [...entry.matchAll(/\(("[^"]*"(?:,\s*"[^"]*")*)\)/g)].flatMap(([, list]) =>
-    [...list.matchAll(/"([^"]*)"/g)].map(([, name]) => name),
-  );
+// Every heading below the title starts an entry, so a `###` can't borrow its parent's citations.
+const entries = (markdown: string) => markdown.split(/^#{2,} /m).slice(1);
+
+/** Each test file an entry cites, with the test names quoted right after it: `a.test.ts` ("name", "other name"). */
+function citedTests(entry: string): Map<string, string[]> {
+  const tests = new Map<string, string[]>();
+  for (const path of citedPaths(entry)) if (path.endsWith(".test.ts")) tests.set(path, []);
+  for (const [, path, list] of entry.matchAll(/`([^`\s]+\.test\.ts)`\s*\(("[^"]*"(?:,\s*"[^"]*")*)\)/g)) {
+    tests.set(
+      path,
+      [...list.matchAll(/"([^"]*)"/g)].map(([, name]) => name),
+    );
+  }
+  return tests;
 }
 
 /** What's wrong with the agent guidance under `root`; empty when nothing is. */
@@ -72,6 +81,9 @@ export function checkAgentDocs(root: string): string[] {
     if (lines.length > SHIM_MAX_LINES) failures.push(`CLAUDE.md is ${lines.length} lines; keep it a thin shim`);
   }
 
+  const invariants = read(INVARIANTS);
+  if (invariants === undefined || entries(invariants).length === 0) failures.push(`${INVARIANTS} holds no rule`);
+
   const kbDir = join(root, "docs/kb");
   const kbFiles = existsSync(kbDir)
     ? readdirSync(kbDir, { recursive: true, encoding: "utf8" })
@@ -91,26 +103,35 @@ export function checkAgentDocs(root: string): string[] {
       if (!existsSync(resolved)) failures.push(`${file} links to ${target}, which doesn't exist`);
     }
     if (!ENTRY_FILES.has(file)) continue;
-    // Every heading below the title starts an entry, so a `###` can't borrow its parent's citations.
-    for (const entry of markdown.split(/^#{2,} /m).slice(1)) {
+    for (const entry of entries(markdown)) {
       const title = entry.split("\n")[0];
       const paths = citedPaths(entry);
       if (paths.length === 0 || !PR_OR_COMMIT.test(entry)) {
         failures.push(`${file}: "${title}" must cite a file and a PR or commit`);
         continue;
       }
-      if (file !== INVARIANTS) continue;
-      const testPaths = paths.filter(path => path.endsWith(".test.ts"));
-      if (testPaths.length === 0) {
-        failures.push(`${file}: "${title}" must name the test file that holds it`);
+      if (file !== INVARIANTS) {
+        // The lookup in AGENTS.md reads only this line, so a path cited elsewhere in a trap would never be found.
+        const listed = citedPaths(entry.match(/^\*\*Files:\*\*.*$/m)?.[0] ?? "");
+        for (const path of paths.filter(path => !listed.includes(path))) {
+          failures.push(`${file}: "${title}" cites ${path} off its **Files:** line`);
+        }
         continue;
       }
-      // A missing test file is already reported above.
-      const tests = testPaths.map(read).filter(test => test !== undefined);
-      if (tests.length === 0) continue;
-      for (const name of quotedTestNames(entry)) {
-        if (!tests.some(test => test.includes(name))) {
-          failures.push(`${file}: "${title}" names a test its test files don't have: "${name}"`);
+      const tests = citedTests(entry);
+      // The code is a source file: `README.md` exists too, and holds no rule.
+      if (tests.size === 0 || !paths.some(path => path.endsWith(".ts") && !path.endsWith(".test.ts"))) {
+        failures.push(`${file}: "${title}" must cite the code and the test file that hold it`);
+        continue;
+      }
+      for (const [path, names] of tests) {
+        const test = read(path);
+        if (names.length === 0) failures.push(`${file}: "${title}" names no test in ${path}`);
+        // A missing test file is already reported above.
+        else if (test !== undefined) {
+          for (const name of names.filter(name => !test.includes(name))) {
+            failures.push(`${file}: "${title}" names a test ${path} doesn't have: "${name}"`);
+          }
         }
       }
     }

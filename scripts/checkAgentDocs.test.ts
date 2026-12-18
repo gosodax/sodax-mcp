@@ -13,6 +13,7 @@ const VALID: Record<string, string> = {
   "README.md": "# Readme\n",
   "src/index.ts": "",
   "src/index.test.ts": 'it("serves", () => {});\n',
+  "src/other.test.ts": 'it("other", () => {});\n',
   "docs/kb/invariants.md":
     '# Invariants\n\n## Area\n\n**Never X.** Why.\n`src/index.ts` · `src/index.test.ts` ("serves") · PR#1\n',
   "docs/kb/traps.md":
@@ -123,16 +124,41 @@ describe("checkAgentDocs", () => {
     ]);
   });
 
-  it("fails on an invariant that names no test file, or a test its test files don't have", () => {
-    const invariants = [
-      "# Invariants",
-      "## Untested\n\n**Never X.**\n`src/index.ts` · PR#1",
-      '## Renamed\n\n**Never Y.**\n`src/index.ts` · `src/index.test.ts` ("serves", "served once") · PR#1',
-    ].join("\n\n");
-    expect(checkAgentDocs(repo({ "docs/kb/invariants.md": invariants }))).toEqual([
-      `docs/kb/invariants.md: "Untested" must name the test file that holds it`,
-      `docs/kb/invariants.md: "Renamed" names a test its test files don't have: "served once"`,
+  const MUST_CITE = 'docs/kb/invariants.md: "Area" must cite the code and the test file that hold it';
+  it.each([
+    ["no code", '`src/index.test.ts` ("serves") · PR#1', [MUST_CITE]],
+    ["a doc for its code", '`README.md` · `src/index.test.ts` ("serves") · PR#1', [MUST_CITE]],
+    ["no test file", "`src/index.ts` · PR#1", [MUST_CITE]],
+    [
+      "a test file without a test name",
+      '`src/index.ts` · `src/index.test.ts` ("serves"), `src/other.test.ts` · PR#1',
+      ['docs/kb/invariants.md: "Area" names no test in src/other.test.ts'],
+    ],
+    [
+      "a test its own test file doesn't have",
+      '`src/index.ts` · `src/index.test.ts` ("other"), `src/other.test.ts` ("serves") · PR#1',
+      [
+        'docs/kb/invariants.md: "Area" names a test src/index.test.ts doesn\'t have: "other"',
+        'docs/kb/invariants.md: "Area" names a test src/other.test.ts doesn\'t have: "serves"',
+      ],
+    ],
+  ])("fails on an invariant that cites %s", (_, citation, failures) => {
+    const invariants = `# Invariants\n\n## Area\n\n**Never X.**\n${citation}\n`;
+    expect(checkAgentDocs(repo({ "docs/kb/invariants.md": invariants }))).toEqual(failures);
+  });
+
+  it("fails on a trap that cites a path off its Files line, where the lookup can't find it", () => {
+    const traps = "# Traps\n\n## X looked right\n\n**Files:** `src/index.ts`\n**Source:** PR#1\n\n`README.md` cost.\n";
+    expect(checkAgentDocs(repo({ "docs/kb/traps.md": traps }))).toEqual([
+      `docs/kb/traps.md: "X looked right" cites README.md off its **Files:** line`,
     ]);
+  });
+
+  it.each([
+    ["empty", "# Invariants\n\nNothing yet.\n"],
+    ["missing", null],
+  ])("fails on an invariants file that is %s", (_, content) => {
+    expect(checkAgentDocs(repo({ "docs/kb/invariants.md": content }))).toContain("docs/kb/invariants.md holds no rule");
   });
 });
 

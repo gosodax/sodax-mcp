@@ -1,45 +1,65 @@
 # Invariants
 
-**Every agent reads this before changing code.** The swap tools move real funds, and each rule here guards a way to lose them or mislead the user. Each is a prohibition with its reason, the file that holds it and the test that fails if it breaks. The incidents behind several are in [traps.md](traps.md).
+What this server must never do: the keyed tools move real funds. Incidents are in [traps.md](traps.md).
 
----
+## Custody
 
-## Deposit proof
+**Never sign or broadcast.** The user's wallet signs. No private key, RPC URL or partner fee is a tool input.
 
-**Never take a backend row as a record's before its transaction is shown to be that record's.** The swap and bridge services key a row on the tx hash alone and follow the first transfer they see there, so a row for a hash can be another swap's. A row naming the record's own intent or packet is taken at its word; any other is shown by reading the tx on its chain (EVM and Solana; elsewhere the backend's word stands). Every row read goes through `ownRow` or `follow`.
-`src/services/shared/follow.ts`, `src/services/shared/sentTx.ts` · `src/services/shared/follow.test.ts` ("says nothing of the row until the chain shows the transaction is this record's"), `src/services/importBoundary.test.ts` ("reads a sent transaction's row only through follow.ts") · PR#95, PR#161
+`src/tools/swap.ts` · `src/tools/swapSafety.test.ts` ("has no code that signs or broadcasts a transaction", "takes no RPC URL and no partner fee as a tool input") · PR#97
 
-## Signing: only checked transactions
+## Signing
 
-**Never return a transaction for signing that this server did not check.** An EVM swap tx from the Swaps API must match the SDK's rebuild byte for byte, and each approve must be the approve to the swap contract for the amount. A non-EVM step is built here by the SDK from the checked intent, since blockhash, sequence and fees make any rebuild differ. A mismatch is `SWAP_MISMATCH`, never a warning.
-`src/services/shared/sources/evm.ts`, `src/services/shared/sources/nonEvm.ts` · `src/services/sodax.test.ts`, `src/tools/swapQuote.test.ts` ("refuses a swap the SDK can't rebuild"), `src/services/shared/sources/nonEvm.test.ts` · PR#94, PR#124
+**Never offer an unchecked transaction for signing.** An EVM swap from the Swaps API must match the SDK's rebuild byte for byte, and each approve must approve exactly the swap contract for the amount. A non-EVM step is built here from the checked intent, as blockhash, sequence and fees make any rebuild differ. A mismatch is refused, never a warning.
 
-## Signing: never here
-
-**Never sign or broadcast.** The user's wallet signs. The server holds no key, and takes no RPC URL or partner fee as a tool input.
-`src/tools/swap.ts` · `src/tools/swapSafety.test.ts` ("has no code that signs or broadcasts a transaction") · PR#97
+`src/services/shared/sources/evm.ts`, `src/services/shared/sources/nonEvm.ts` · `src/tools/swapQuote.test.ts` ("refuses a built swap with %s, naming the check", "refuses a build whose Sui package isn't the one the Swaps API's own build calls") · PR#94, PR#124
 
 ## Upstream text
 
-**Never pass upstream text to the agent.** Error text from the Swaps API, the solver, the SDK or an RPC can quote URLs (paid ones embed keys), request bodies, or instructions aimed at the agent. It goes to the log, redacted, and the agent gets a fixed message. Fields the tools act on pass a schema first, and a hash that doesn't look like one is dropped.
-`src/services/shared/intent/api.ts`, `src/services/sodax.ts` · `src/tools/swapQuote.test.ts` ("never passes upstream text on to the agent", "logs upstream text without the URLs or keys it quotes") · PR#94, PR#97
+**Never pass upstream text to the agent.** Error text from an API, the solver, the SDK or an RPC can quote keyed URLs or instructions aimed at the agent. Log it redacted, return a fixed message, and parse fields before acting on them.
 
-## Submitting: one transfer per transaction
+`src/services/shared/intent/api.ts` · `src/tools/swapQuote.test.ts` ("never passes upstream text on to the agent", "logs upstream text without the URLs or keys it quotes") · PR#94, PR#97
 
-**Never submit a transaction that sends more than one deposit.** The services follow one transfer per tx, maybe another's. One that an EVM chain shows sending several goes to a person, with the operator alerted (`multiple_messages`).
-`src/services/shared/follow.ts`, `src/services/shared/sentTx.ts` · `src/services/shared/follow.test.ts` ("submits nothing of a transaction that sends more than one deposit, and hands it to a person") · PR#95, PR#161
+## Deposit proof
 
-## Submitting: a sent transaction is not a key problem
+**Never take a backend row as a record's on its transaction hash alone.** The services key a row on the hash and may follow another transfer in it. A row naming the record's own intent, or a money market packet carrying its calls, is taken at its word. Any other is shown by reading the transaction on its chain, on EVM chains and Solana; elsewhere the row's word stands.
 
-**Once a transaction is sent, never tell the agent to get a new API key.** The funds are already on chain, and only the key that prepared the record can track it. A key refusal of a status read or a submit after the send is a retry (`afterSend`); the backend dedupes a repeated submit.
-`src/services/shared/follow.ts` · `src/services/shared/follow.test.ts` ("turns a key refusal of the status read into a retry too") · PR#95, PR#161
+`src/services/shared/follow.ts`, `src/services/shared/sentTx.ts` · `src/services/shared/follow.test.ts` ("a row saying %s, a chain showing %s"), `src/services/importBoundary.test.ts` ("reads a sent transaction's row only through follow.ts") · PR#95, PR#161
+
+## Submitting
+
+**Never submit a transaction known to send more than one deposit.** The services would follow one transfer, maybe another's. It goes to a person.
+
+`src/services/shared/follow.ts` · `src/services/shared/follow.test.ts` ("submits nothing of a transaction that sends more than one deposit, and hands it to a person") · PR#95, PR#161
+
+## Recovery
+
+**Never turn an error after a send into a new send or a new API key.** Only the key that prepared the record can track it, so a key refusal is a retry. Correcting an input keeps the sent transaction.
+
+`src/services/shared/follow.ts`, `src/tools/decisions/errors.ts`, `src/tools/decisions/intent.ts` · `src/services/shared/follow.test.ts` ("turns a key refusal of the status read into a retry too"), `src/tools/decisions/swap.test.ts` ("never ends in a new swap after a send: %s"), `src/tools/decisions/track.test.ts` ("keeps a sent cancel's hash in the call that asks for the right quoteId") · PR#95, PR#161, PR#175
+
+## Bridge rows
+
+**Never take a failed or abandoned bridge row as the verdict.** It may be stale: ask the relay whether the packet the row waited for ran after all, the deposit's to the hub from a spoke or the hub's to the destination from Sonic. A bridge from a spoke whose hub calls failed is held on the hub for a person.
+
+`src/services/bridge/status.ts`, `src/services/bridge/track.ts` · `src/services/bridge/track.test.ts` ("goes on as executed once the relay shows the deposit ran on the hub after all (%s)", "asks the relay for a bridge from Sonic's packet to its destination", "is held on the hub for a person, never on its way to %s") · PR#161
 
 ## Delivery
 
-**Never say the tokens arrived without proof.** A backend row says a step ran, not that the recipient has the tokens. A solved swap was filled on the hub: to a hub recipient that is the arrival; to another chain the tokens are on their way (`final_hop`) until the relay's packet there is delivered, and never confirmed on Bitcoin or Injective, where the relay calls a packet executed once sent. A bridge whose hub wallet calls failed (`HookFailed`) is held on the hub, and a money market action counts only with the lending pool's own event in the hub receipt. Only a `confirmed` arrival is said as received.
-`src/services/shared/intent/track.ts`, `src/services/shared/states.ts`, `src/services/bridge/track.ts`, `src/services/moneyMarket/track.ts` · `src/services/shared/intent/track.test.ts` ("is confirmed by the relay packet to its destination"), `src/tools/decisions/track.test.ts` ("says arrived only when the arrival is confirmed"), `src/services/bridge/track.test.ts` ("is held on the hub for a person, never on its way to %s"), `src/services/moneyMarket/track.test.ts` ("the pool's event for another wallet is not this record's") · PR#95, PR#161, PR#167
+**Never say the tokens arrived without proof.** A row says a step ran, not that the recipient has the tokens. A hub payout to another chain is on its way until the relay delivers its packet there, and is never confirmed where the relay calls a packet executed once sent (`executedOnSend`). A money market action counts only with the pool's own event for this wallet.
+
+`src/services/shared/intent/track.ts`, `src/services/shared/lastHop.ts`, `src/services/shared/states.ts`, `src/services/moneyMarket/track.ts` · `src/tools/decisions/track.test.ts` ("says arrived only when the arrival is confirmed"), `src/services/moneyMarket/track.test.ts` ("the pool's event for another wallet is not this record's") · PR#95, PR#161, PR#167
 
 ## Chains and tokens
 
-**Never hard-code a chain or token list in feature code.** Chains come from the live registry and the pinned SDK config, swap tokens from the Swaps API catalog. `src/constants.ts` adds tickers and display names, which can't make a chain look supported or unsupported; its one list that does is `NETWORK_COUNT_EXCLUDED_CHAIN_KEYS`, the chains being wound down. A chain the SDK adds needs only the version bump; a non-EVM money market chain also needs its name in `MM_NON_EVM_CHAINS`, the tool texts' list, which a test holds to the catalog.
-`src/constants.ts`, `src/services/shared/tokens.ts`, `src/services/moneyMarket/sources.ts` · `src/services/sodaxApi.test.ts` ("resolves every SDK chain by its display name, and every ticker to its chain"), `src/tools/swapQuote.test.ts` ("refuses a source chain the SDK config doesn't know"), `src/services/moneyMarket/sources.test.ts` ("are named in the tool texts, every non-EVM one and no other") · PR#74, PR#128, PR#167
+**Never hard-code a chain or token list in feature code.** Chains come from the live registry and the pinned SDK config, swap tokens from the Swaps API catalog. `src/constants.ts` adds names and tickers; its only list that changes support is `NETWORK_COUNT_EXCLUDED_CHAIN_KEYS`, chains being wound down. A test holds the tool text's `MM_NON_EVM_CHAINS` to the catalog.
+
+`src/constants.ts`, `src/services/shared/tokens.ts`, `src/services/moneyMarket/sources.ts` · `src/tools/swapQuote.test.ts` ("refuses a source chain the SDK config doesn't know"), `src/services/moneyMarket/sources.test.ts` ("are named in the tool texts, every non-EVM one and no other") · PR#74, PR#128, PR#167
+
+## Partner fee
+
+Ask the builder about a partner fee before writing code that moves funds. **Never set one without their consent, receiver address and rate.**
+
+On a keyed connection without a fee, explain setup once at the first relevant request. Never interrupt signing or tracking.
+
+`src/server.ts`, `src/tools/decisions/common.ts` · `src/server.test.ts` ("tell a builder connection to ask about a partner fee and never to set one unasked", "tell a swap or bridge connection without a partner fee, once, how to take one"), `src/tools/swapQuote.test.ts` ("says how to take a partner fee with a price, on a connection that takes none, and never with a prepare") · PR#150, PR#161

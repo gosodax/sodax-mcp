@@ -29,6 +29,18 @@ All commits must follow [Conventional Commits](https://www.conventionalcommits.o
 
 Scopes (e.g. `feat(drift-check): …`) are optional but encouraged.
 
+## Change review
+
+For a bug, shared code, a record's state or a tool's result shape. Use the parts the change touches.
+
+- **Find the decision.** Reproduce the failure at a caller, or for new behaviour write the acceptance case first. Name the rule that broke, the branch that breaks it and a neighbouring case that must keep working. For a refactor, pin the current behaviour before moving it.
+- **Keep one owner.** Fix it where the facts are known: parse upstream data at the boundary, decide the outcome once, and derive the `nextStep` and `nextAction` from that decision. Prefer explicit states to flags that allow impossible combinations. Share a rule across products only when it means the same to each, and check each through its own callers.
+- **Prove a bug fixed.** The regression test fails without the fix, for the reason the fix addresses. Where a final status can hide a wrong path, assert the calls and their arguments.
+- **State or funds.** For each new state, flag or branch: what sets it, what clears it, and what start, confirm, resume, retry, refusal and expiry do while it is set. What already happened (a broadcast, a claimed deposit) survives correcting the inputs that came with it: a retry makes progress and never sends twice.
+- **Shared or stored state.** Check concurrent calls, late replies, a restart and both record stores. Say who owns a write and when another caller may go on.
+- **Changed shape.** Find the tests and filters that select on the old shape: they stop covering it without failing.
+- **After each review fix,** reread the whole diff against the original goal, ask which valid input now fails, and rerun the original regression and its neighbours. Keep unrelated cleanup out.
+
 ## A lesson ships with its fix
 
 A fix that teaches something the code can't show (a silent failure, a cost someone paid) adds its entry to `docs/kb/` in the same PR, and a PR that makes an entry wrong fixes it. The format and what's checked are in `docs/kb/README.md`. Coding agents start at `AGENTS.md`.
