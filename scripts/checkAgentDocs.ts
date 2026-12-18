@@ -58,83 +58,91 @@ function citedTests(entry: string): Map<string, string[]> {
   return tests;
 }
 
+type Read = (path: string) => string | undefined;
+
 /** What's wrong with the agent guidance under `root`; empty when nothing is. */
 export function checkAgentDocs(root: string): string[] {
-  const failures: string[] = [];
-  const read = (path: string) => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : undefined);
-
+  const read: Read = path => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : undefined);
   const agents = read("AGENTS.md");
-  if (agents === undefined) failures.push("AGENTS.md is missing");
-  else {
-    const bytes = Buffer.byteLength(agents);
-    if (bytes > AGENTS_MAX_BYTES) failures.push(`AGENTS.md is ${bytes} bytes; keep it under ${AGENTS_MAX_BYTES}`);
-    for (const pattern of VOLATILE) {
-      if (pattern.test(agents)) failures.push(`AGENTS.md has text that goes stale, matching ${pattern}`);
-    }
-  }
-
-  const claude = read("CLAUDE.md");
-  if (claude === undefined) failures.push("CLAUDE.md is missing");
-  else {
-    const lines = claude.trimEnd().split(/\r?\n/);
-    if (lines[0] !== "@AGENTS.md") failures.push("CLAUDE.md must import AGENTS.md (`@AGENTS.md`) on its first line");
-    if (lines.length > SHIM_MAX_LINES) failures.push(`CLAUDE.md is ${lines.length} lines; keep it a thin shim`);
-  }
-
+  const failures = [...checkAgents(agents), ...checkShim(read("CLAUDE.md"))];
   const invariants = read(INVARIANTS);
   if (invariants === undefined || entries(invariants).length === 0) failures.push(`${INVARIANTS} holds no rule`);
 
-  const kbDir = join(root, "docs/kb");
-  const kbFiles = existsSync(kbDir)
-    ? readdirSync(kbDir, { recursive: true, encoding: "utf8" })
-        .filter(name => name.endsWith(".md"))
-        .map(name => `docs/kb/${name}`)
-        .sort()
-    : [];
-  for (const file of ["AGENTS.md", ...kbFiles]) {
+  for (const file of ["AGENTS.md", ...kbFiles(root)]) {
     const markdown = file === "AGENTS.md" ? agents : read(file);
     if (markdown === undefined) continue;
-    for (const path of citedPaths(markdown)) {
-      if (!existsSync(join(root, path))) failures.push(`${file} cites ${path}, which doesn't exist`);
-    }
-    for (const target of linkTargets(markdown)) {
-      // GitHub resolves a leading `/` from the repo root.
-      const resolved = target.startsWith("/") ? join(root, target) : join(root, dirname(file), target);
-      if (!existsSync(resolved)) failures.push(`${file} links to ${target}, which doesn't exist`);
-    }
-    if (!ENTRY_FILES.has(file)) continue;
-    for (const entry of entries(markdown)) {
-      const title = entry.split("\n")[0];
-      const paths = citedPaths(entry);
-      if (paths.length === 0 || !PR_OR_COMMIT.test(entry)) {
-        failures.push(`${file}: "${title}" must cite a file and a PR or commit`);
-        continue;
-      }
-      if (file !== INVARIANTS) {
-        // The lookup in AGENTS.md reads only this line, so a path cited elsewhere in a trap would never be found.
-        const listed = citedPaths(entry.match(/^\*\*Files:\*\*.*$/m)?.[0] ?? "");
-        for (const path of paths.filter(path => !listed.includes(path))) {
-          failures.push(`${file}: "${title}" cites ${path} off its **Files:** line`);
-        }
-        continue;
-      }
-      const tests = citedTests(entry);
-      // The code is a source file: `README.md` exists too, and holds no rule.
-      if (tests.size === 0 || !paths.some(path => path.endsWith(".ts") && !path.endsWith(".test.ts"))) {
-        failures.push(`${file}: "${title}" must cite the code and the test file that hold it`);
-        continue;
-      }
-      for (const [path, names] of tests) {
-        const test = read(path);
-        if (names.length === 0) failures.push(`${file}: "${title}" names no test in ${path}`);
-        // A missing test file is already reported above.
-        else if (test !== undefined) {
-          for (const name of names.filter(name => !test.includes(name))) {
-            failures.push(`${file}: "${title}" names a test ${path} doesn't have: "${name}"`);
-          }
-        }
-      }
-    }
+    failures.push(...checkCitations(root, file, markdown));
+    if (ENTRY_FILES.has(file)) failures.push(...entries(markdown).flatMap(entry => checkEntry(file, entry, read)));
   }
   return failures;
+}
+
+function checkAgents(agents: string | undefined): string[] {
+  if (agents === undefined) return ["AGENTS.md is missing"];
+  const bytes = Buffer.byteLength(agents);
+  const failures = bytes > AGENTS_MAX_BYTES ? [`AGENTS.md is ${bytes} bytes; keep it under ${AGENTS_MAX_BYTES}`] : [];
+  for (const pattern of VOLATILE) {
+    if (pattern.test(agents)) failures.push(`AGENTS.md has text that goes stale, matching ${pattern}`);
+  }
+  return failures;
+}
+
+function checkShim(claude: string | undefined): string[] {
+  if (claude === undefined) return ["CLAUDE.md is missing"];
+  const lines = claude.trimEnd().split(/\r?\n/);
+  const failures: string[] = [];
+  if (lines[0] !== "@AGENTS.md") failures.push("CLAUDE.md must import AGENTS.md (`@AGENTS.md`) on its first line");
+  if (lines.length > SHIM_MAX_LINES) failures.push(`CLAUDE.md is ${lines.length} lines; keep it a thin shim`);
+  return failures;
+}
+
+function kbFiles(root: string): string[] {
+  const dir = join(root, "docs/kb");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .filter(name => name.endsWith(".md"))
+    .map(name => `docs/kb/${name}`)
+    .sort();
+}
+
+function checkCitations(root: string, file: string, markdown: string): string[] {
+  const failures = citedPaths(markdown)
+    .filter(path => !existsSync(join(root, path)))
+    .map(path => `${file} cites ${path}, which doesn't exist`);
+  for (const target of linkTargets(markdown)) {
+    // GitHub resolves a leading `/` from the repo root.
+    const resolved = target.startsWith("/") ? join(root, target) : join(root, dirname(file), target);
+    if (!existsSync(resolved)) failures.push(`${file} links to ${target}, which doesn't exist`);
+  }
+  return failures;
+}
+
+function checkEntry(file: string, entry: string, read: Read): string[] {
+  const title = entry.split("\n")[0];
+  const paths = citedPaths(entry);
+  if (paths.length === 0 || !PR_OR_COMMIT.test(entry)) {
+    return [`${file}: "${title}" must cite a file and a PR or commit`];
+  }
+  if (file !== INVARIANTS) {
+    // The lookup in AGENTS.md reads only this line, so a path cited elsewhere in a trap would never be found.
+    const listed = citedPaths(entry.match(/^\*\*Files:\*\*.*$/m)?.[0] ?? "");
+    return paths
+      .filter(path => !listed.includes(path))
+      .map(path => `${file}: "${title}" cites ${path} off its **Files:** line`);
+  }
+  const tests = citedTests(entry);
+  // The code is a source file: `README.md` exists too, and holds no rule.
+  if (tests.size === 0 || !paths.some(path => path.endsWith(".ts") && !path.endsWith(".test.ts"))) {
+    return [`${file}: "${title}" must cite the code and the test file that hold it`];
+  }
+  return [...tests].flatMap(([path, names]) => missingTests(`${file}: "${title}"`, path, names, read(path)));
+}
+
+function missingTests(entry: string, path: string, names: string[], test: string | undefined): string[] {
+  if (names.length === 0) return [`${entry} names no test in ${path}`];
+  // A missing test file is already reported with the citations.
+  if (test === undefined) return [];
+  return names
+    .filter(name => !test.includes(name))
+    .map(name => `${entry} names a test ${path} doesn't have: "${name}"`);
 }
