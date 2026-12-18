@@ -7,7 +7,7 @@ Guide for coding agents changing this repo. Read `README.md` by section (`rg -n 
 - Read `docs/kb/invariants.md`. For each file you change, list the lessons that name it, `rg -n -B 2 '^\*\*Files:\*\*.*<path>' docs/kb/traps.md`, adding the old path of a moved file and, for shared code, the files of its consumers (`rg -l '<module>' src`). If many match, narrow the headings by the operation or symbol you change, then read those that bear on it.
 - For a bug, shared code, a record's state or a result's shape, follow "Change review" in `CONTRIBUTING.md`.
 - On work that spans sessions, a context reset or review rounds, keep the goal, the behaviour to preserve, the failing case and the next check in notes outside the repo. On resume, reread them, diff against the base and rerun the affected tests.
-- Docs and comments only point to the code and tests that decide. Read the SDK at the installed version (`node_modules/@sodax/sdk/package.json`): in a sodax-sdks clone at its tag (`git show @sdks@<version>:<path>`), else in `node_modules/@sodax/sdk`, never at a branch. A mock is this server's assumption about an API, and no checkout shows what is deployed. Missing evidence never relaxes an invariant.
+- Docs and comments only point to the code and tests that decide. Read the SDK at the installed version (`node_modules/@sodax/sdk/package.json`): in a sodax-sdks clone at its tag (`git show @sdks@<version>:<path>`), else in `node_modules/@sodax/sdk`, never at a branch. Check a claim about another SODAX service (the backend, the relay) in its source when you can read it, fetched first, and name the commit in the report: a mock is only this server's assumption. Missing evidence never relaxes an invariant.
 
 ## Commands
 
@@ -38,7 +38,7 @@ README, "CI & Local Checks", says what each does. Never move funds to check a ch
 
 ## Definition of done
 
-- The commands above pass. New behaviour has a test that fails without it: undo the change and show the test failing.
+- The commands above pass. Write each new test before the change (or undo the change), run it and see it fail for the reason the change addresses, and show that run in the report.
 - An existing test is never deleted, skipped or loosened to pass. If one looks wrong, say so, and the report names each assertion changed and why.
 - The README and docs say what users now see. A lesson the code can't show ships in `docs/kb/` (`docs/kb/README.md`).
 - Nothing private: this repo is public. No internal hosts, keys, private repos' code or unannounced addresses, in code, docs, commits or PR text.
