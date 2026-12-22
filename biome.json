@@ -63,6 +63,7 @@
       },
       "suspicious": {
         "noExplicitAny": "error",
+        "noSkippedTests": "error",
         "noArrayIndexKey": "off",
         "noImplicitAnyLet": "error",
         "noAssignInExpressions": "off"
