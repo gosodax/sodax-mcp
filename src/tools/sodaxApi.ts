@@ -325,9 +325,9 @@ export function registerSodaxApiTools(server: McpServer): void {
     server,
     "moneyMarket",
     "sodax_get_user_position",
-    "Get a user's lending and borrowing position in the money market",
+    "Get a user's lending and borrowing position in the money market, by hub wallet address",
     {
-      userAddress: z.string().describe("The wallet address to look up"),
+      userAddress: z.string().describe("The user's hub (Sonic) wallet address, not their address on another chain"),
       format: FORMAT,
     },
     READ_ONLY,
