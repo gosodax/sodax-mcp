@@ -35,7 +35,9 @@ export const FORMAT = z
   .nativeEnum(ResponseFormat)
   .optional()
   .default(ResponseFormat.MARKDOWN)
-  .describe("'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field and row.");
+  .describe(
+    "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched.",
+  );
 
 /** A data tool's handler: `answer`'s text as the result, a throw as a failed result. */
 export function dataTool<Args>(answer: (args: Args) => Promise<string>): (args: Args) => Promise<CallToolResult> {
