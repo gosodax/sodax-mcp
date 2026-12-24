@@ -12,7 +12,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -71,7 +71,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -103,7 +103,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -159,7 +159,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -255,7 +255,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -287,7 +287,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -358,7 +358,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -386,7 +386,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -403,13 +403,13 @@
   },
   {
     "name": "sodax_get_user_position",
-    "description": "Get a user's lending and borrowing position in the money market",
+    "description": "Get the lending and borrowing position of a SODAX hub wallet in the money market",
     "inputSchema": {
       "type": "object",
       "properties": {
         "userAddress": {
           "type": "string",
-          "description": "The wallet address to look up"
+          "description": "The user's SODAX hub wallet address. SODAX derives a separate hub wallet for each chain and address a user connects, so it is not the user's own address, even on Sonic. An empty result for their own address does not mean they have no position."
         },
         "format": {
           "type": "string",
@@ -418,7 +418,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -453,7 +453,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -481,7 +481,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -509,7 +509,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -537,7 +537,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -565,7 +565,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -597,7 +597,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -629,7 +629,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -657,7 +657,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -700,7 +700,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -757,7 +757,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -796,7 +796,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -836,7 +836,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -871,7 +871,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -919,7 +919,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -967,7 +967,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -1011,7 +1011,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -1047,7 +1047,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -1078,7 +1078,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -1106,7 +1106,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -1160,7 +1160,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "additionalProperties": false,
@@ -1209,7 +1209,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -1270,7 +1270,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -1312,7 +1312,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
@@ -1358,7 +1358,7 @@
             "markdown"
           ],
           "default": "markdown",
-          "description": "Response format: 'json' for raw data or 'markdown' for formatted text"
+          "description": "'markdown' (default): tables show at most 6 fields and 20 rows. 'json': every field of every row this call fetched."
         }
       },
       "required": [
