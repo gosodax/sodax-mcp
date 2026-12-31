@@ -142,6 +142,12 @@ export interface MoneyMarketAsset {
   collateralFactor: number;
   liquidationThreshold: number;
   priceUsd: number;
+  isActive: boolean;
+  /** No new supply or borrow; repay and withdraw still work. */
+  isFrozen: boolean;
+  isBorrowingEnabled: boolean;
+  /** Nothing works, repay and withdraw included. */
+  isPaused: boolean;
 }
 
 /**

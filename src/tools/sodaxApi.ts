@@ -516,11 +516,20 @@ export function registerSodaxApiTools(server: McpServer): void {
     "Look up a specific intent by its intent hash (different from transaction hash)",
     {
       intentHash: z.string().describe("The intent hash to look up (66 character hex string starting with 0x)"),
+      open: z
+        .boolean()
+        .optional()
+        .describe("true: only the instance open now. By default, any instance of this hash, which may be an old one"),
       format: FORMAT,
     },
     READ_ONLY,
-    dataTool(async ({ intentHash, format }) =>
-      formatLookup(await getIntent(intentHash), format, "## Intent Details\n\n", `Intent not found: ${intentHash}`),
+    dataTool(async ({ intentHash, open, format }) =>
+      formatLookup(
+        await getIntent(intentHash, open),
+        format,
+        "## Intent Details\n\n",
+        open ? `No open intent with this hash: ${intentHash}` : `Intent not found: ${intentHash}`,
+      ),
     ),
   );
 

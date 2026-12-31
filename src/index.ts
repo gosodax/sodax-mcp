@@ -438,7 +438,7 @@ function listen(app: Express, boot: ReturnType<typeof bootConfig>): void {
     });
     // Non-blocking: compare live OpenAPI spec against registered MCP tools.
     // Log-only at startup; use `pnpm check:drift` for a CI/CLI-gated run.
-    // notify: true → POST a summary to DISCORD_WEBHOOK_URL when drift is found
+    // notify: true → POST a summary to DISCORD_WEBHOOK_URL when breaking drift is found
     // and the webhook is set (prod). Empty/unset webhook (staging) = silent.
     void checkApiDrift({ notify: true }).catch(err => {
       logger.warn({ err }, "API drift check threw unexpectedly");

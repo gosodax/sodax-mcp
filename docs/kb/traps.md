@@ -48,10 +48,14 @@ The docs moved platforms and the old MCP endpoint answered 405. The proxy caught
 
 ## The drift check passed when it compared nothing
 
-**Files:** `src/services/apiDriftCheck.ts`, `src/scripts/checkDrift.ts`
+**Files:** `src/services/apiDriftCheck.ts`, `src/services/apiDriftContract.ts`, `src/scripts/checkDrift.ts`
 **Source:** PR#140
 
 A failed spec fetch, or a spec with no paths, produced an empty report, and `pnpm check:drift` exited 0. The report says whether it checked now, and the CLI exits 1 when it didn't.
+
+A route gone from the spec passed too: the check walked the spec's routes, so one we wrap that wasn't there was never compared. It walks ours now.
+
+It also failed on every difference, so each new endpoint upstream kept it red and nobody read it. Only a breaking difference fails now. An endpoint left without a tool goes in `NOT_WRAPPED`; never list a break to silence it.
 
 ## Live tests pinned to fixed transactions aged out
 

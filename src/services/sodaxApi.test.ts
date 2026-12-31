@@ -330,6 +330,15 @@ describe("path parameters", () => {
     ["getPartnerSummary", (m, v) => m.getPartnerSummary(v)],
   ];
 
+  it("getIntent asks for the open instance only when told to", async () => {
+    const { mod, requestedUrls } = await load();
+
+    await mod.getIntent("0xh", true);
+    await mod.getIntent("0xh");
+
+    expect(requestedUrls().map(url => url.split("/intent/")[1])).toEqual(["0xh?open=true", "0xh"]);
+  });
+
   it.each(callers)("%s rejects input that would change the request path", async (_name, call) => {
     const { mod, requestedUrls } = await load();
 
