@@ -1,5 +1,5 @@
 /**
- * The swap catalog: the Swaps API's token list, with each chain's native token
+ * The swap catalog: the SODAX config's token list, with each chain's native token
  * marked and its family and id taken from the live chain config. Fetched together and cached.
  *
  * Every string here ends up in what the agent reads, so a chain or token that

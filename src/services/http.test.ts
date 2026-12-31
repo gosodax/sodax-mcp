@@ -4,6 +4,7 @@ import {
   SODAX_API_BASE_URL,
   SODAX_API_ORIGIN,
   SODAX_BRIDGE_BASE_URL,
+  SODAX_CONFIG_BASE_URL,
   SODAX_RELAY_BASE_URL,
   SODAX_SOLVER_BASE_URL,
   SODAX_SWAPS_BASE_URL,
@@ -234,6 +235,7 @@ describe("API key forwarding", () => {
 
   it.each([
     `${SODAX_RELAY_BASE_URL}/`,
+    `${SODAX_CONFIG_BASE_URL}/swap/tokens`,
     `${SODAX_API_ORIGIN}/v1/sponsorships/x`,
     `${SODAX_API_BASE_URL}/intent/tx/../../../sponsorships/x`,
     "https://docs.sodax.com/mcp",

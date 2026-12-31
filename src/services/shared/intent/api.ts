@@ -112,7 +112,7 @@ export function wirePartnerFee(partnerFee?: PartnerFee): { partnerFee?: { addres
   return partnerFee ? { partnerFee: { address: partnerFee.address, percentage: partnerFee.bps } } : {};
 }
 
-/** The backend's record of a submitted transaction, or `null` if it has none. Keyless. */
+/** The backend's record of a submitted transaction, or `null` if it has none. */
 export async function getSubmitTxStatus(
   base: string,
   txHash: string,

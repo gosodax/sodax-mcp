@@ -76,7 +76,7 @@ export function stubBackend(backend: Backend = {}) {
   const serveCatalog = catalogFetch(undefined, backend.configs);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
-    if (!url.startsWith(`${SODAX_SWAPS_BASE_URL}/`) || url.endsWith("/tokens")) return serveCatalog(input, init);
+    if (!url.startsWith(`${SODAX_SWAPS_BASE_URL}/`)) return serveCatalog(input, init);
     const path = url.slice(SODAX_SWAPS_BASE_URL.length);
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ path, body });

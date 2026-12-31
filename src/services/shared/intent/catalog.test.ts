@@ -2,8 +2,10 @@ import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } fr
 import { logger } from "../../logger.js";
 import { getRequestContext, runWithRequestContext } from "../../requestContext.js";
 import { clearCache } from "../../sodaxApi.js";
-import { catalogFetch, fixtureText } from "../__fixtures__/catalog.js";
+import { catalogFetch, catalogFetchKeyRequired, fixtureText } from "../__fixtures__/catalog.js";
 import { clearSwapCatalogCache, expireSwapCatalog, getSwapCatalog, swapCatalogAgeSec } from "./catalog.js";
+
+const LEFT_OUT = "Left out swap tokens this server's SDK doesn't list";
 
 let fetchSpy: MockInstance<typeof fetch>;
 
@@ -94,6 +96,54 @@ describe("getSwapCatalog", () => {
   ])("never caches a catalog without native marks: %s", async (_case, config) => {
     const serve = catalogFetch();
     fetchSpy.mockImplementation(async (input, init) => (isConfigCall(input) ? config() : serve(input, init)));
+    await expect(getSwapCatalog()).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
+  });
+
+  it("loads while every Swaps API route asks for a key", async () => {
+    fetchSpy.mockImplementation(catalogFetchKeyRequired());
+    const { tokens } = await getSwapCatalog();
+    expect(tokens["0xa4b1.arbitrum"].map(token => token.symbol)).toContain("USDC");
+  });
+
+  it("leaves out the tokens this server's SDK doesn't list, and a chain it doesn't list, and names them", async () => {
+    const live = JSON.parse(fixtureText("swap-tokens.json"));
+    const configs = JSON.parse(fixtureText("chain-configs.json"));
+    const unknown = { ...live["0xa4b1.arbitrum"][0], symbol: "NEW", address: `0x${"9".repeat(40)}` };
+    live["0xa4b1.arbitrum"].push(unknown);
+    live.newchain = [{ ...unknown, chainKey: "newchain" }];
+    configs.newchain = { ...configs["0xa4b1.arbitrum"], chain: { type: "EVM", chainId: 999999 } };
+    fetchSpy.mockImplementation(catalogFetch(JSON.stringify(live), JSON.stringify(configs)));
+    const warn = vi.spyOn(logger, "warn");
+    const catalog = await getSwapCatalog();
+    const symbols = catalog.tokens["0xa4b1.arbitrum"].map(token => token.symbol);
+    expect(symbols).not.toContain("NEW");
+    expect(symbols).toContain("USDC");
+    expect(catalog.tokens).not.toHaveProperty("newchain");
+    expect(catalog.chains).not.toHaveProperty("newchain");
+    const leftOut = warn.mock.calls.filter(([, message]) => message === LEFT_OUT);
+    expect(leftOut).toEqual([[{ tokens: expect.arrayContaining(["0xa4b1.arbitrum NEW", "newchain NEW"]) }, LEFT_OUT]]);
+  });
+
+  it("keeps a chain the SDK lists whose live tokens are all unusable, so a lookup says its list is unavailable", async () => {
+    const live = JSON.parse(fixtureText("swap-tokens.json"));
+    live.hyper = [{ symbol: "HYPE" }];
+    fetchSpy.mockImplementation(catalogFetch(JSON.stringify(live)));
+    expect((await getSwapCatalog()).tokens.hyper).toEqual([]);
+  });
+
+  it("is unavailable when the SDK lists none of the live tokens, and keeps serving the last list", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(0);
+    const first = await getSwapCatalog();
+    clearCache();
+    const live = JSON.parse(fixtureText("swap-tokens.json"));
+    const configs = JSON.parse(fixtureText("chain-configs.json"));
+    const address = `0x${"9".repeat(40)}`;
+    const none = { "0xa4b1.arbitrum": [{ ...live["0xa4b1.arbitrum"][0], address }] };
+    configs["0xa4b1.arbitrum"].nativeToken = address;
+    fetchSpy.mockImplementation(catalogFetch(JSON.stringify(none), JSON.stringify(configs)));
+    now.mockReturnValue(5 * 60_000);
+    expect(await getSwapCatalog()).toBe(first);
+    now.mockReturnValue(31 * 60_000);
     await expect(getSwapCatalog()).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
   });
 

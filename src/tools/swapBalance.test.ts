@@ -337,7 +337,7 @@ describe("sodax_get_balance", () => {
       chainKey: "bitcoin",
       hubAsset: ARB_USDC,
     };
-    tokens.bitcoin = [btc, { ...btc, symbol: "RUNE", name: "A rune", address: "840000:1" }];
+    tokens.bitcoin = [btc, { ...btc, symbol: "BUSD", name: "A rune", address: "897442:43" }];
     configs.bitcoin = {
       chain: { id: "bitcoin", chainId: "bitcoin", name: "Bitcoin", type: "BITCOIN" },
       nativeToken: "0:0",
@@ -346,7 +346,7 @@ describe("sodax_get_balance", () => {
     const { out } = await balance({
       chain: "bitcoin",
       address: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-      token: "RUNE",
+      token: "BUSD",
     });
     expect(out.error).toMatchObject({ code: "UNKNOWN_TOKEN", message: "Only the BTC balance can be read on Bitcoin." });
     expect(walletBalance).not.toHaveBeenCalled();

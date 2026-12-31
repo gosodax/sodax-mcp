@@ -115,3 +115,10 @@ Its JSON writer emits multi-line arrays that Biome's formatter rejects, so `pack
 **Source:** PR#27
 
 Checkout writes an `http.extraheader` with `GITHUB_TOKEN`, which wins over credentials in the push URL. Once that token was made read-only, the sync push failed with 403. The App token is passed to checkout instead.
+
+## A list shared by every caller was read from a route that needs a key
+
+**Files:** `src/services/shared/intent/catalog.ts`, `src/services/shared/intent/catalog.contract.test.ts`
+**Source:** PR#95, PR#111
+
+The swap token list is one cache for every caller, so it is loaded without any caller's key. It was read from a Swaps API route, which looked right for as long as that route also answered without one. Once the route required a key, nobody could price a swap, whatever key they held. The list now comes from the public SODAX config, and the live contract test loads it without a key. Data every caller shares comes from a public route.

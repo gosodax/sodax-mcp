@@ -218,7 +218,8 @@ every transaction; the server never signs.
 `sodax_resolve_token` looks a token up when another swap tool returns `UNKNOWN_TOKEN`. Swaps start on Sonic (the hub),
 an EVM spoke, or a non-EVM chain of a family listed in `NON_EVM_SOURCE_TYPES` (`src/services/shared/sources/types.ts`),
 and a price or prepare from another chain returns `UNSUPPORTED_SOURCE` naming the ones that can; `sodax_check_chain_support` says
-for any chain. The destination can be any SODAX swap chain. Bitcoin, Stacks and ICON aren't planned as sources for now.
+for any chain. The destination can be any swap chain the packaged SDK lists. Bitcoin, Stacks and ICON aren't planned as
+sources for now.
 ICON is being retired. SODAX's Bitcoin swaps run through a Bound trading wallet (a 2-of-2 that Bound co-signs and
 broadcasts, behind a login token that expires in minutes), which an agent's wallet can't drive. A Stacks swap needs the
 sender's public key and post-conditions the wallet must add itself, and the SDK can't build a Stacks cancel yet (it
@@ -395,8 +396,8 @@ don't swap.
 ### Leverage yield (need an API key; off if `SODAX_LEVERAGE_TOOLS_ENABLED=false`)
 
 A deposit swaps a token into a vault's shares, which the user's hub wallet (their SODAX account on Sonic) holds, not
-their wallet; a withdraw swaps them back out to a token on any chain. Both are intents on the leverage-yield API
-(`/v1/leverage-yield`), tracked as a swap is; a deposit is cancelled as a swap is. Deposits and withdraws start from
+their wallet; a withdraw swaps them back out to a token on any chain the swap tools list. Both are intents on the
+leverage-yield API (`/v1/leverage-yield`), tracked as a swap is; a deposit is cancelled as a swap is. Deposits and withdraws start from
 EVM chains and Sonic.
 
 | Tool | Description |
@@ -521,7 +522,8 @@ Once connected, try asking your AI coding assistant:
 | SODAX Backend API (api.sodax.com/v1/be) | Live cross-network data | 2 min |
 | SODAX Solver API (api.sodax.com/v1/intent) | Oracle prices + swap quotes | 2 min (oracle); none (quote) |
 | SODAX Intent Relay (api.sodax.com/v1/relay) | Cross-chain packet tracking | none |
-| SODAX Swaps API (api.sodax.com/v1/swaps) | Swap token list, quotes and transactions (swap tools) | 2 min for the token list (up to 30 min while the API is down) |
+| SODAX config (api.sodax.com/v2/be/config) | Swap token list (swap and leverage tools), less the tokens the packaged SDK doesn't list; read without a key | 2 min (up to 30 min while the API is down) |
+| SODAX Swaps API (api.sodax.com/v1/swaps) | Swap quotes and transactions (swap tools) | none |
 | SODAX SDK (`@sodax/sdk`, `@sodax/types`) | Swap tools: wallet balances, source-tx receipts, NEAR / Stellar recipient checks, address encoding, the pinned swap contracts | Packaged with the release; balance reads kept 5 s; other chain reads uncached |
 | Aggregator | Cross-chain swap token data | 2 min |
 | SODAX Docs MCP (docs.sodax.com) | SDK documentation | none |

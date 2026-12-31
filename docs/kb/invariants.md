@@ -52,9 +52,9 @@ What this server must never do: the keyed tools move real funds. Incidents are i
 
 ## Chains and tokens
 
-**Never hard-code a chain or token list in feature code.** Chains come from the live registry and the pinned SDK config, swap tokens from the Swaps API catalog. `src/constants.ts` adds names and tickers; its only list that changes support is `NETWORK_COUNT_EXCLUDED_CHAIN_KEYS`, chains being wound down. A test holds the tool text's `MM_NON_EVM_CHAINS` to the catalog.
+**Never hard-code a chain or token list in feature code.** Chains come from the live registry and the pinned SDK config, swap tokens from the live SODAX config, less those the pinned SDK doesn't list. `src/constants.ts` adds names and tickers; its only list that changes support is `NETWORK_COUNT_EXCLUDED_CHAIN_KEYS`, chains being wound down. A test holds the tool text's `MM_NON_EVM_CHAINS` to the catalog.
 
-`src/constants.ts`, `src/services/shared/tokens.ts`, `src/services/moneyMarket/sources.ts` · `src/tools/swapQuote.test.ts` ("refuses a source chain the SDK config doesn't know"), `src/services/moneyMarket/sources.test.ts` ("are named in the tool texts, every non-EVM one and no other") · PR#74, PR#128, PR#167
+`src/constants.ts`, `src/services/shared/tokens.ts`, `src/services/shared/intent/catalog.ts`, `src/services/moneyMarket/sources.ts` · `src/services/shared/intent/catalog.test.ts` ("leaves out the tokens this server's SDK doesn't list, and a chain it doesn't list, and names them"), `src/tools/swapQuote.test.ts` ("refuses a source chain the SDK config doesn't know"), `src/services/moneyMarket/sources.test.ts` ("are named in the tool texts, every non-EVM one and no other") · PR#74, PR#128, PR#167
 
 ## Partner fee
 
