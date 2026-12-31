@@ -49,6 +49,7 @@ import { READ_ONLY, registerAppTool } from "../services/toolRegistry.js";
 import { readSwitch } from "../services/toolsets.js";
 import { ResponseFormat } from "../types.js";
 import { FORMAT, dataTool, formatLookup, formatResponse } from "./formatters.js";
+import { evmAddress, hexId, optionalEvmAddress } from "./inputs.js";
 
 /** Whether this server's swap tools can start a swap from the chain: the quote's own check, live catalog included. */
 export async function swapSourceSupport(chainKey: string): Promise<string> {
@@ -165,7 +166,7 @@ export function registerSodaxApiTools(server: McpServer): void {
     "sodax_get_user_transactions",
     "Get intent/transaction history for a specific wallet address",
     {
-      userAddress: z.string().describe("The wallet address to look up (e.g., '0x...')"),
+      userAddress: evmAddress().describe("The wallet address to look up (e.g., '0x...')"),
       limit: z
         .number()
         .min(1)
@@ -194,10 +195,10 @@ export function registerSodaxApiTools(server: McpServer): void {
     "sodax_get_volume",
     "Get solver volume data showing filled intents with filtering and pagination. Requires inputToken and outputToken. Optional filters: chain, solver, block range OR time range (don't mix both).",
     {
-      inputToken: z.string().describe("REQUIRED: Input token address"),
-      outputToken: z.string().describe("REQUIRED: Output token address"),
+      inputToken: evmAddress().describe("REQUIRED: Input token address"),
+      outputToken: evmAddress().describe("REQUIRED: Output token address"),
       chainId: z.number().optional().describe("Filter by chain ID (e.g., 146 for Sonic)"),
-      solver: z.string().optional().describe("Filter by solver address (0x0...0 for default solver)"),
+      solver: optionalEvmAddress().describe("Filter by solver address (0x0...0 for default solver)"),
       fromBlock: z.number().optional().describe("Start block number (don't mix with since/until)"),
       toBlock: z.number().optional().describe("End block number (don't mix with since/until)"),
       since: z.string().optional().describe("Start time ISO format (don't mix with fromBlock/toBlock or fromTs/toTs)"),
@@ -291,9 +292,9 @@ export function registerSodaxApiTools(server: McpServer): void {
       offset: z.number().min(0).optional().describe("Offset for simple pagination"),
       srcChain: z.number().optional().describe("Filter by source chain id"),
       dstChain: z.number().optional().describe("Filter by destination chain id"),
-      inputToken: z.string().optional().describe("Filter by input token address"),
-      outputToken: z.string().optional().describe("Filter by output token address"),
-      creator: z.string().optional().describe("Filter by creator address"),
+      inputToken: optionalEvmAddress().describe("Filter by input token address"),
+      outputToken: optionalEvmAddress().describe("Filter by output token address"),
+      creator: optionalEvmAddress().describe("Filter by creator address"),
       deadlineBefore: z.number().optional().describe("Only return intents with deadline < value (Unix seconds)"),
       deadlineAfter: z.number().optional().describe("Only return intents with deadline > value (Unix seconds)"),
       excludeZeroDeadline: z.boolean().optional().describe("Exclude intents where deadline = 0"),
@@ -327,7 +328,7 @@ export function registerSodaxApiTools(server: McpServer): void {
     "sodax_get_user_position",
     "Get a user's lending and borrowing position in the money market",
     {
-      userAddress: z.string().describe("The wallet address to look up"),
+      userAddress: evmAddress().describe("The wallet address to look up"),
       format: FORMAT,
     },
     READ_ONLY,
@@ -468,7 +469,7 @@ export function registerSodaxApiTools(server: McpServer): void {
     "sodax_get_amm_positions",
     "Get AMM liquidity provider NFT positions, optionally filtered by owner address",
     {
-      owner: z.string().optional().describe("Filter by owner wallet address"),
+      owner: optionalEvmAddress().describe("Filter by owner wallet address"),
       offset: z.number().min(0).optional().describe("Number of positions to skip for pagination"),
       limit: z.number().min(1).max(100).optional().describe("Maximum number of positions to return"),
       format: FORMAT,
@@ -495,7 +496,7 @@ export function registerSodaxApiTools(server: McpServer): void {
         .string()
         .regex(/^\d+$/, "chainId is the pool chain's numeric id, such as '146' for Sonic")
         .describe("Numeric chain id where the pool is deployed (e.g. '146' for Sonic)"),
-      poolId: z.string().describe("The pool contract address or ID"),
+      poolId: hexId().describe("The pool's id (0x and 64 hex digits), not a contract address"),
       interval: z.enum(["1m", "5m", "15m", "1h", "4h", "1d"]).describe("REQUIRED: Candle interval"),
       from: z.number().describe("REQUIRED: Start timestamp (unix seconds)"),
       to: z.number().describe("REQUIRED: End timestamp (unix seconds)"),
@@ -531,7 +532,7 @@ export function registerSodaxApiTools(server: McpServer): void {
     "sodax_get_solver_intent",
     "Get solver-side details for an intent including fill history. Use includeAll to see all solver documents.",
     {
-      intentHash: z.string().describe("The intent hash to look up"),
+      intentHash: hexId().describe("The intent hash to look up"),
       includeAll: z
         .boolean()
         .optional()
@@ -557,7 +558,7 @@ export function registerSodaxApiTools(server: McpServer): void {
     "sodax_get_money_market_asset",
     "Get detailed information for a specific money market asset by its reserve address",
     {
-      reserveAddress: z.string().describe("The reserve contract address of the asset"),
+      reserveAddress: evmAddress().describe("The reserve contract address of the asset"),
       format: FORMAT,
     },
     READ_ONLY,
@@ -578,7 +579,7 @@ export function registerSodaxApiTools(server: McpServer): void {
     "sodax_get_asset_borrowers",
     "Get borrowers for a specific money market asset by its reserve address",
     {
-      reserveAddress: z.string().describe("The reserve contract address of the asset"),
+      reserveAddress: evmAddress().describe("The reserve contract address of the asset"),
       offset: z.number().min(0).optional().default(0).describe("Number of borrowers to skip for pagination"),
       limit: z
         .number()
@@ -603,7 +604,7 @@ export function registerSodaxApiTools(server: McpServer): void {
     "sodax_get_asset_suppliers",
     "Get suppliers (lenders) for a specific money market asset by its reserve address",
     {
-      reserveAddress: z.string().describe("The reserve contract address of the asset"),
+      reserveAddress: evmAddress().describe("The reserve contract address of the asset"),
       offset: z.number().min(0).optional().default(0).describe("Number of suppliers to skip for pagination"),
       limit: z
         .number()
@@ -651,7 +652,7 @@ export function registerSodaxApiTools(server: McpServer): void {
     "sodax_get_partner_summary",
     "Get volume and activity summary for a specific integration partner by their receiver address",
     {
-      receiver: z.string().describe("The partner receiver address"),
+      receiver: evmAddress().describe("The partner receiver address"),
       chainId: z.string().optional().describe("Filter by chain ID"),
       format: FORMAT,
     },

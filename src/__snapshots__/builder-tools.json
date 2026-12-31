@@ -728,7 +728,7 @@
         },
         "poolId": {
           "type": "string",
-          "description": "The pool contract address or ID"
+          "description": "The pool's id (0x and 64 hex digits), not a contract address"
         },
         "interval": {
           "type": "string",

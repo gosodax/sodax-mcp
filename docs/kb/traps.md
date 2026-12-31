@@ -25,6 +25,13 @@ Track and cancel refused a source whose live config (chain id, connection, asset
 
 Any API key can name a public deposit and make it look stranded, and each one posted an alert. Alerts now have hourly budgets, one for sent transactions and one for tool errors, so neither crowds out the other, and the same alert isn't raised again within a day. Past a budget they are held for one post when the hour ends, then only logged.
 
+## An address in another letter case found nothing
+
+**Files:** `src/tools/inputs.ts`, `src/tools/sodaxApi.ts`, `src/tools/solverRelay.ts`
+**Source:** PR#183
+
+The API's volume and partner routes match an address checksummed, letter for letter; its solver intent and candles routes, and the relay, match an id in lower case. Any other spelling answered "nothing found", as did a mistyped address, so an agent reported no data where there was some. An address or id input takes its schema from `src/tools/inputs.ts`, which sends the one spelling that works everywhere and refuses a failed checksum.
+
 ## A falsy check drops `offset: 0`
 
 **Files:** `src/services/sodaxApi.ts`
