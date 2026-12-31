@@ -17,7 +17,7 @@ Guide for coding agents changing this repo. Read `README.md` by section (`rg -n 
 | `pnpm checkTs`, `pnpm lint`, `pnpm test` | Every change |
 | `pnpm build` | Before a PR |
 | `pnpm test:contract` | A Swaps or Bridge API, chain or SDK call changed (live) |
-| `pnpm check:drift`, `pnpm check:docs` | A data tool, a Bridge or leverage-yield API call, or the docs proxy changed (live) |
+| `pnpm check:drift`, `pnpm check:docs` | A data tool, a Swaps, Bridge or leverage-yield API call, or the docs proxy changed (live) |
 
 README, "CI & Local Checks", says what each does. Never move funds to check a change.
 
@@ -32,7 +32,7 @@ README, "CI & Local Checks", says what each does. Never move funds to check a ch
 ## Adding or changing a tool
 
 1. Start from the nearest tool in `src/tools/`. Its toolset decides which profiles serve it.
-2. A builder tool keeps its `TOOL_CONTRACT` entry, and a new Bridge or leverage-yield route its `CALLED_ROUTES` entry, in `src/services/apiDriftContract.ts`. Review the `src/__snapshots__/builder-tools.json` diff, then `pnpm test -u`.
+2. A builder tool keeps its `TOOL_CONTRACT` entry, and a new Swaps, Bridge or leverage-yield route its `CALLED_ROUTES` entry, in `src/services/apiDriftContract.ts`. Review the `src/__snapshots__/builder-tools.json` diff, then `pnpm test -u`.
 3. A keyed tool keeps `src/tools/swapSafety.test.ts` and `src/tools/nextActionContract.test.ts` passing.
 4. Update the README's Tools section, and for a change builders notice the [SODAX MCP docs page](https://github.com/gosodax/sodax-sdks/blob/main/docs/sodax-mcp.mdx).
 

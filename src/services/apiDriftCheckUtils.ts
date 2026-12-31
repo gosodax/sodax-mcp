@@ -75,8 +75,19 @@ export function requiredFields(
   schema: OpenApiSchema | undefined,
   components: Record<string, OpenApiSchema> | undefined,
 ): string[] {
-  const target = schema?.$ref ? components?.[schema.$ref.replace("#/components/schemas/", "")] : schema;
-  return target?.required ?? [];
+  return bodySchema(schema, components)?.required ?? [];
+}
+
+/** The top-level fields a request body schema takes, required or not, through one `$ref`. */
+export function bodyFields(
+  schema: OpenApiSchema | undefined,
+  components: Record<string, OpenApiSchema> | undefined,
+): string[] {
+  return Object.keys(bodySchema(schema, components)?.properties ?? {});
+}
+
+function bodySchema(schema: OpenApiSchema | undefined, components: Record<string, OpenApiSchema> | undefined) {
+  return schema?.$ref ? components?.[schema.$ref.replace("#/components/schemas/", "")] : schema;
 }
 
 /**

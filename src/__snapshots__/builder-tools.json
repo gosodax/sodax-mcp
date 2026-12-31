@@ -789,6 +789,10 @@
           "type": "string",
           "description": "The intent hash to look up (66 character hex string starting with 0x)"
         },
+        "open": {
+          "type": "boolean",
+          "description": "true: only the instance open now. By default, any instance of this hash, which may be an old one"
+        },
         "format": {
           "type": "string",
           "enum": [

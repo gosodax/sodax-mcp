@@ -3,25 +3,32 @@
  *
  * Fetches the live OpenAPI specs from the SODAX APIs at startup (and on demand
  * via `pnpm check:drift`) and compares them to what each MCP tool claims to
- * expose. Five sub-checks run:
+ * expose. Six sub-checks run:
  *
- *   1. Endpoint coverage   — every spec path has a registered tool
- *   2. Param drift         — spec's query + path params match the tool's
- *   3. Required-flag drift — spec's required params match the tool's
- *   4. Response-field drift — spec's 200 response fields match the tool's
+ *   1. Endpoint coverage   — every spec path has a registered tool, or is
+ *                             listed as left without one
+ *   2. Data-API routes     — every route the tools and the server read is in
+ *                             the spec and needs no API key
+ *   3. Param drift         — spec's query + path params match the tool's
+ *   4. Required-flag drift — spec's required params match the tool's
+ *   5. Response-field drift — spec's 200 response fields match the tool's
  *                             frozen contract (only for endpoints whose
  *                             service returns a typed shape)
- *   5. Called routes       — every bridge/leverage-yield route the MCP calls
- *                             is in its API's spec and requires what it did
+ *   6. Called routes       — every swap/bridge/leverage-yield route the MCP
+ *                             calls is in its API's spec and takes what it did
+ *
+ * Each difference is breaking (a call we make fails, or a field we list is
+ * gone) or news (something new, or an input that became optional). Only a
+ * breaking one fails the CLI and is posted.
  *
  * The endpoints and routes live in `apiDriftContract.ts`; a tool's params and
  * required flags are read from its input schema.
  *
- * The CLI entrypoint (`src/scripts/checkDrift.ts`) exits non-zero on drift or when a spec can't be read;
+ * The CLI entrypoint (`src/scripts/checkDrift.ts`) exits non-zero on breaking drift or when a spec can't be read;
  * the startup call in `src/index.ts` is fire-and-forget and never throws.
  *
- * When called with `{ notify: true }` (prod server startup only) and drift is
- * detected, a summary is POSTed to `DISCORD_WEBHOOK_URL` if that env var is
+ * When called with `{ notify: true }` (prod server startup only) and breaking
+ * drift is detected, a summary is POSTed to `DISCORD_WEBHOOK_URL` if that env var is
  * non-empty. The CLI path passes `notify: false` so `pnpm check:drift` stays
  * side-effect-free; an empty/unset webhook (staging) means no network call.
  * The notifier catches and logs its own errors — it never crashes the server.
@@ -29,8 +36,15 @@
 
 import { SODAX_API_BASE_URL } from "../constants.js";
 import { registerSodaxApiTools } from "../tools/sodaxApi.js";
-import { type OpenApiSchema, diff, requiredFields, resolveResponseFields } from "./apiDriftCheckUtils.js";
-import { CALLED_ROUTES, type ContractEntry, type EndpointKey, TOOL_CONTRACT } from "./apiDriftContract.js";
+import { type OpenApiSchema, bodyFields, diff, requiredFields, resolveResponseFields } from "./apiDriftCheckUtils.js";
+import {
+  CALLED_DATA_ROUTES,
+  CALLED_ROUTES,
+  type ContractEntry,
+  type EndpointKey,
+  NOT_WRAPPED,
+  TOOL_CONTRACT,
+} from "./apiDriftContract.js";
 import { DISCORD_CONTENT_LIMIT, postToDiscord } from "./discord.js";
 import { fetchJson } from "./http.js";
 import { logger } from "./logger.js";
@@ -49,8 +63,13 @@ interface OpenApiParameter {
   required?: boolean;
 }
 
+/** The keys a call needs, any one entry of them enough: an empty entry means none is needed. */
+type OpenApiSecurity = Record<string, string[]>[];
+
 interface OpenApiOperation {
   parameters?: OpenApiParameter[];
+  /** Overrides the spec's. */
+  security?: OpenApiSecurity;
   requestBody?: { content?: { "application/json"?: { schema?: OpenApiSchema } } };
   responses?: {
     "200"?: {
@@ -65,6 +84,7 @@ interface OpenApiOperation {
 
 interface OpenApiSpec {
   paths: Record<string, Record<string, OpenApiOperation>>;
+  security?: OpenApiSecurity;
   components?: {
     schemas?: Record<string, OpenApiSchema>;
   };
@@ -72,31 +92,37 @@ interface OpenApiSpec {
 
 interface DriftIssue {
   endpoint: EndpointKey;
-  kind: "param-missing" | "param-extra" | "required-missing" | "required-extra" | "field-missing" | "field-extra";
+  kind: "endpoint" | "route" | "key" | "param" | "required" | "field";
+  /** A call we make fails, or a field we list is gone. Otherwise it is news. */
+  breaking: boolean;
   detail: string;
 }
 
 export interface DriftReport {
   /** False when a spec couldn't be read: the data API's skips everything, a called API's only its routes. */
   checked: boolean;
+  /** Any difference, news included. */
   hasDrift: boolean;
+  hasBreaking: boolean;
   summary: {
     totalEndpoints: number;
     endpointGaps: number;
-    /** Called bridge/leverage-yield routes missing from their API's spec. */
+    /** Routes the MCP reads or calls that are missing from their API's spec. */
     routeGaps: number;
+    /** Data-API routes that now ask for a key: the tools read them without one. */
+    keyGaps: number;
     paramGaps: number;
     requiredGaps: number;
     fieldGaps: number;
     uncovered: number;
   };
-  /** The specs that couldn't be read and the issues, one per line; empty when all is clean. */
+  /** The specs that couldn't be read, then what breaks, then the news, one per line; empty when all is clean. */
   details: string;
 }
 
 export interface DriftCheckOptions {
   /**
-   * When true and drift is detected, POST a summary to the Discord webhook in
+   * When true and breaking drift is detected, POST a summary to the Discord webhook in
    * `DISCORD_WEBHOOK_URL` (when non-empty). Default false — the CLI and tests
    * stay side-effect-free; only the prod server startup opts in.
    */
@@ -109,7 +135,7 @@ function normalizePath(path: string): string {
 }
 
 /** TOOL_CONTRACT with each tool's params read from its input schema; a path param is always required. */
-function toolContracts(): Record<EndpointKey, ToolContract> {
+export function toolContracts(): Record<EndpointKey, ToolContract> {
   const shapes = recordTools([registerSodaxApiTools]);
   return Object.fromEntries(
     Object.entries(TOOL_CONTRACT).map(([key, entry]) => {
@@ -132,10 +158,12 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
   const emptyReport: DriftReport = {
     checked: false,
     hasDrift: false,
+    hasBreaking: false,
     summary: {
       totalEndpoints: 0,
       endpointGaps: 0,
       routeGaps: 0,
+      keyGaps: 0,
       paramGaps: 0,
       requiredGaps: 0,
       fieldGaps: 0,
@@ -158,30 +186,43 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
   const components = spec.components?.schemas;
   const contracts = toolContracts();
 
-  // ── 1. Endpoint coverage ──────────────────────────────────────────────
-  const endpointGaps: EndpointKey[] = [];
-  const coveredKeys: EndpointKey[] = [];
+  const issues: DriftIssue[] = [];
 
-  for (const [path, methods] of Object.entries(spec.paths)) {
-    for (const method of Object.keys(methods)) {
-      const key: EndpointKey = `${method.toUpperCase()} ${normalizePath(path)}`;
-      if (contracts[key]) coveredKeys.push(key);
-      else endpointGaps.push(key);
-    }
+  // ── 1. Endpoint coverage ──────────────────────────────────────────────
+  const specKeys = Object.entries(spec.paths).flatMap(([path, methods]) =>
+    Object.keys(methods).map((method): EndpointKey => `${method.toUpperCase()} ${normalizePath(path)}`),
+  );
+  const known = new Set([...Object.keys(contracts), ...CALLED_DATA_ROUTES, ...NOT_WRAPPED]);
+  for (const key of specKeys) {
+    if (known.has(key)) continue;
+    issues.push({
+      endpoint: key,
+      kind: "endpoint",
+      breaking: false,
+      detail: "no MCP tool. Add one in src/tools/sodaxApi.ts, or list it in NOT_WRAPPED in apiDriftContract.ts",
+    });
   }
 
-  // ── 2 & 3. Param + required drift ─────────────────────────────────────
-  const paramIssues: DriftIssue[] = [];
-  const requiredIssues: DriftIssue[] = [];
-  const fieldIssues: DriftIssue[] = [];
+  // ── 2. Data-API routes ────────────────────────────────────────────────
   const uncovered: EndpointKey[] = [];
-
-  for (const key of coveredKeys) {
-    const [method, path] = key.split(" ");
-    const op = spec.paths[restoreOpenApiPath(path, spec.paths)]?.[method.toLowerCase()];
-    if (!op) continue;
-
+  for (const key of [...Object.keys(contracts), ...CALLED_DATA_ROUTES]) {
+    const op = operation(spec, key);
+    if (!op) {
+      issues.push(missingRoute(key));
+      continue;
+    }
+    if (needsKey(op.security ?? spec.security)) {
+      issues.push({
+        endpoint: key,
+        kind: "key",
+        breaking: true,
+        detail: "spec now asks for an API key, and this server reads it without one",
+      });
+    }
     const contract = contracts[key];
+    if (!contract) continue;
+
+    // ── 3 & 4. Param + required drift ───────────────────────────────────
     const specParams = (op.parameters ?? []).filter(p => p.in === "query" || p.in === "path");
     const specParamNames = specParams.map(p => p.name);
     const specRequiredNames = specParams.filter(p => p.required === true).map(p => p.name);
@@ -190,18 +231,20 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
     //              fields in contract but not in spec = tool has stale params
     const paramDiff = diff(contract.params, specParamNames);
     for (const name of paramDiff.missing) {
-      paramIssues.push({
+      issues.push({
         endpoint: key,
-        kind: "param-missing",
+        kind: "param",
+        breaking: specRequiredNames.includes(name),
         detail: `spec has param "${name}" not in tool "${contract.tool}"`,
       });
     }
     const allowExtra = new Set(contract.allowToolExtra ?? []);
     for (const name of paramDiff.extra) {
       if (allowExtra.has(name)) continue;
-      paramIssues.push({
+      issues.push({
         endpoint: key,
-        kind: "param-extra",
+        kind: "param",
+        breaking: true,
         detail: `tool "${contract.tool}" declares param "${name}" not in spec`,
       });
     }
@@ -214,24 +257,26 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
       // Only log as required-drift if the param itself exists on the tool —
       // otherwise the param-missing issue above already covers it.
       if (contract.params.includes(name)) {
-        requiredIssues.push({
+        issues.push({
           endpoint: key,
-          kind: "required-missing",
+          kind: "required",
+          breaking: true,
           detail: `spec requires "${name}" but tool "${contract.tool}" declares it optional`,
         });
       }
     }
     for (const name of requiredDiff.extra) {
       if (specParamNames.includes(name)) {
-        requiredIssues.push({
+        issues.push({
           endpoint: key,
-          kind: "required-extra",
+          kind: "required",
+          breaking: false,
           detail: `tool "${contract.tool}" requires "${name}" but spec marks it optional`,
         });
       }
     }
 
-    // ── 4. Response field drift ─────────────────────────────────────────
+    // ── 5. Response field drift ─────────────────────────────────────────
     if (contract.responseFields === undefined) {
       uncovered.push(key);
       continue;
@@ -243,9 +288,10 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
     if (resolved.kind !== "object") {
       // Contract expects fields but spec doesn't declare an object schema —
       // count that itself as drift.
-      fieldIssues.push({
+      issues.push({
         endpoint: key,
-        kind: "field-extra",
+        kind: "field",
+        breaking: true,
         detail: `contract expects fields [${contract.responseFields.join(", ")}] but spec response is ${resolved.kind}`,
       });
       continue;
@@ -253,23 +299,24 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
 
     const fieldDiff = diff(contract.responseFields, resolved.fields);
     for (const name of fieldDiff.missing) {
-      fieldIssues.push({
+      issues.push({
         endpoint: key,
-        kind: "field-missing",
+        kind: "field",
+        breaking: false,
         detail: `spec response has field "${name}" not in contract for "${contract.tool}"`,
       });
     }
     for (const name of fieldDiff.extra) {
-      fieldIssues.push({
+      issues.push({
         endpoint: key,
-        kind: "field-extra",
+        kind: "field",
+        breaking: true,
         detail: `contract expects field "${name}" not in spec response for "${contract.tool}"`,
       });
     }
   }
 
-  // ── 5. Called routes ──────────────────────────────────────────────────
-  const routeGaps: EndpointKey[] = [];
+  // ── 6. Called routes ──────────────────────────────────────────────────
   const unread: string[] = [];
   let calledTotal = 0;
   for (const [i, read] of (await calledReads).entries()) {
@@ -279,34 +326,36 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
       unread.push(base);
       continue;
     }
-    const called = checkCalledRoutes(read.value, CALLED_ROUTES[base]);
-    routeGaps.push(...called.routeGaps);
-    requiredIssues.push(...called.requiredIssues);
+    issues.push(...checkCalledRoutes(read.value, CALLED_ROUTES[base]));
     calledTotal += Object.keys(CALLED_ROUTES[base]).length;
   }
 
   // ── Output ────────────────────────────────────────────────────────────
   const checked = unread.length === 0;
-  const total = coveredKeys.length + endpointGaps.length + calledTotal;
+  const total = specKeys.length + calledTotal;
 
-  const issueCount =
-    endpointGaps.length + routeGaps.length + paramIssues.length + requiredIssues.length + fieldIssues.length;
-  const hasDrift = issueCount > 0;
+  const hasDrift = issues.length > 0;
+  const hasBreaking = issues.some(issue => issue.breaking);
+  const count = (kind: DriftIssue["kind"]) => issues.filter(issue => issue.kind === kind).length;
 
   const summary: DriftReport["summary"] = {
     totalEndpoints: total,
-    endpointGaps: endpointGaps.length,
-    routeGaps: routeGaps.length,
-    paramGaps: paramIssues.length,
-    requiredGaps: requiredIssues.length,
-    fieldGaps: fieldIssues.length,
+    endpointGaps: count("endpoint"),
+    routeGaps: count("route"),
+    keyGaps: count("key"),
+    paramGaps: count("param"),
+    requiredGaps: count("required"),
+    fieldGaps: count("field"),
     uncovered: uncovered.length,
   };
 
-  const details = buildDriftReportText(unread, endpointGaps, routeGaps, paramIssues, requiredIssues, fieldIssues);
+  const details = buildDriftReportText(unread, issues);
   if (hasDrift) {
     // One record, the issues in it, so a boot with drift is one warning.
-    logger.warn({ "drift.issues": issueCount, "drift.endpoints": total, details }, "API drift found");
+    logger.warn(
+      { "drift.issues": issues.length, "drift.breaking": hasBreaking, "drift.endpoints": total, details },
+      "API drift found",
+    );
   } else if (checked) {
     logger.info({ "drift.endpoints": total, "drift.uncovered": uncovered.length }, "API drift check passed");
   }
@@ -320,7 +369,7 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
   }
 
   // ── Runtime notification (prod server startup only) ─────────────────────
-  if (options.notify && hasDrift) {
+  if (options.notify && hasBreaking) {
     const delivered = await postToDiscord({
       username: "Drift Watcher",
       content: buildDiscordContent(summary, details),
@@ -328,7 +377,7 @@ export async function checkApiDrift(options: DriftCheckOptions = {}): Promise<Dr
     if (delivered) logger.info("Posted the API drift summary to Discord");
   }
 
-  return { checked, hasDrift, summary, details };
+  return { checked, hasDrift, hasBreaking, summary, details };
 }
 
 /** A spec with paths, or a throw: a stub is not a clean bill. */
@@ -338,33 +387,56 @@ async function readSpec(base: string): Promise<OpenApiSpec> {
   return spec;
 }
 
-/** The called routes missing from `spec`, and those whose required inputs differ from the recorded ones. */
-function checkCalledRoutes(
-  spec: OpenApiSpec,
-  routes: Record<EndpointKey, string[]>,
-): { routeGaps: EndpointKey[]; requiredIssues: DriftIssue[] } {
-  const routeGaps: EndpointKey[] = [];
-  const requiredIssues: DriftIssue[] = [];
+/** The called routes missing from `spec`, and the inputs it requires or takes differently from the recorded ones. */
+function checkCalledRoutes(spec: OpenApiSpec, routes: Record<EndpointKey, string[]>): DriftIssue[] {
+  const issues: DriftIssue[] = [];
   for (const [key, recorded] of Object.entries(routes)) {
-    const [method, path] = key.split(" ");
-    const op = spec.paths[restoreOpenApiPath(path, spec.paths)]?.[method.toLowerCase()];
+    const op = operation(spec, key);
     if (!op) {
-      routeGaps.push(key);
+      issues.push(missingRoute(key));
       continue;
     }
+    const params = (op.parameters ?? []).filter(p => p.in === "query" || p.in === "path");
+    const body = op.requestBody?.content?.["application/json"]?.schema;
     const required = [
-      ...(op.parameters ?? []).filter(p => (p.in === "query" || p.in === "path") && p.required).map(p => p.name),
-      ...requiredFields(op.requestBody?.content?.["application/json"]?.schema, spec.components?.schemas),
+      ...params.filter(p => p.required).map(p => p.name),
+      ...requiredFields(body, spec.components?.schemas),
     ];
-    const { missing, extra } = diff(recorded, required);
+    const taken = new Set([...params.map(p => p.name), ...bodyFields(body, spec.components?.schemas)]);
+    const optional = recorded.filter(name => name.endsWith("?")).map(name => name.slice(0, -1));
+    const { missing, extra } = diff(
+      recorded.filter(name => !name.endsWith("?")),
+      required,
+    );
     for (const name of missing) {
-      requiredIssues.push({ endpoint: key, kind: "required-missing", detail: `spec now requires "${name}"` });
+      issues.push({ endpoint: key, kind: "required", breaking: true, detail: `spec now requires "${name}"` });
     }
-    for (const name of extra) {
-      requiredIssues.push({ endpoint: key, kind: "required-extra", detail: `spec no longer requires "${name}"` });
+    const gone = optional.filter(name => !taken.has(name));
+    for (const name of [...extra, ...gone]) {
+      const stillTaken = taken.has(name);
+      const detail = `spec no longer ${stillTaken ? "requires" : "takes"} "${name}"`;
+      issues.push({ endpoint: key, kind: "required", breaking: !stillTaken, detail });
     }
   }
-  return { routeGaps, requiredIssues };
+  return issues;
+}
+
+function missingRoute(key: EndpointKey): DriftIssue {
+  return {
+    endpoint: key,
+    kind: "route",
+    breaking: true,
+    detail: "this server calls it, and its API's spec no longer lists it",
+  };
+}
+
+function needsKey(security: OpenApiSecurity = []): boolean {
+  return security.length > 0 && security.every(entry => Object.keys(entry).length > 0);
+}
+
+function operation(spec: OpenApiSpec, key: EndpointKey): OpenApiOperation | undefined {
+  const [method, path] = key.split(" ");
+  return spec.paths[restoreOpenApiPath(path, spec.paths)]?.[method.toLowerCase()];
 }
 
 /**
@@ -380,39 +452,16 @@ function restoreOpenApiPath(normalized: string, paths: OpenApiSpec["paths"]): st
 }
 
 /** The unread specs and drift issues as plain text, for the log record, the CLI and the Discord fenced block. */
-function buildDriftReportText(
-  unread: string[],
-  endpointGaps: EndpointKey[],
-  routeGaps: EndpointKey[],
-  paramIssues: DriftIssue[],
-  requiredIssues: DriftIssue[],
-  fieldIssues: DriftIssue[],
-): string {
+function buildDriftReportText(unread: string[], issues: DriftIssue[]): string {
   const lines = unread.map(base => `${base}/docs-json couldn't be read, so its called routes were not checked.`);
-  if (endpointGaps.length > 0) {
-    lines.push(`Endpoint coverage — ${endpointGaps.length} endpoint(s) have no MCP tool:`);
-    for (const key of endpointGaps) lines.push(`  - ${key}`);
-    lines.push("  → Add a tool in src/tools/sodaxApi.ts and a contract entry in src/services/apiDriftContract.ts");
-  }
-  if (routeGaps.length > 0) {
-    lines.push(`Called routes — ${routeGaps.length} route(s) the MCP calls are not in their API's spec:`);
-    for (const key of routeGaps) lines.push(`  - ${key}`);
-    lines.push(
-      "  → Fix the client in src/services/{bridge,leverage,shared/intent} and CALLED_ROUTES in apiDriftContract.ts",
-    );
-  }
-  if (paramIssues.length > 0) {
-    lines.push(`Param drift — ${paramIssues.length} issue(s):`);
-    for (const issue of paramIssues) lines.push(`  - ${issue.endpoint}: ${issue.detail}`);
-  }
-  if (requiredIssues.length > 0) {
-    lines.push(`Required-flag drift — ${requiredIssues.length} issue(s):`);
-    for (const issue of requiredIssues) lines.push(`  - ${issue.endpoint}: ${issue.detail}`);
-  }
-  if (fieldIssues.length > 0) {
-    lines.push(`Response-field drift — ${fieldIssues.length} issue(s):`);
-    for (const issue of fieldIssues) lines.push(`  - ${issue.endpoint}: ${issue.detail}`);
-  }
+  const list = (title: string, breaking: boolean) => {
+    const found = issues.filter(issue => issue.breaking === breaking);
+    if (found.length === 0) return;
+    lines.push(`${title} — ${found.length} issue(s):`);
+    for (const issue of found) lines.push(`  - ${issue.endpoint}: ${issue.detail}`);
+  };
+  list("Breaking", true);
+  list("News, nothing to fix now", false);
   return lines.join("\n");
 }
 
@@ -422,14 +471,15 @@ function buildDriftReportText(
  * the whole payload stays within `DISCORD_CONTENT_LIMIT`.
  */
 function buildDiscordContent(summary: DriftReport["summary"], reportText: string): string {
-  const issueCount =
-    summary.endpointGaps + summary.routeGaps + summary.paramGaps + summary.requiredGaps + summary.fieldGaps;
+  const { endpointGaps, routeGaps, keyGaps, paramGaps, requiredGaps, fieldGaps } = summary;
+  const issueCount = endpointGaps + routeGaps + keyGaps + paramGaps + requiredGaps + fieldGaps;
   const header = [
     "**⚠️ API Drift Detected**",
     `${issueCount} issue(s) across ${summary.totalEndpoints} endpoint(s)`,
     "",
     `• Endpoint coverage: ${summary.endpointGaps}`,
     `• Called routes: ${summary.routeGaps}`,
+    `• Routes that now need a key: ${summary.keyGaps}`,
     `• Param drift: ${summary.paramGaps}`,
     `• Required-flag drift: ${summary.requiredGaps}`,
     `• Response-field drift: ${summary.fieldGaps}`,

@@ -1,10 +1,10 @@
 /**
- * The drift check's data: the data-API endpoints each MCP tool wraps, and the
- * bridge and leverage-yield routes the MCP calls. A leaf, so the API client can
- * read its route templates without loading the check.
+ * The drift check's data: the data-API endpoints each MCP tool wraps, those left
+ * without a tool, and the swap, bridge and leverage-yield routes the MCP calls.
+ * A leaf, so the API client can read its route templates without loading the check.
  */
 
-import { SODAX_BRIDGE_BASE_URL, SODAX_LEVERAGE_BASE_URL } from "../constants.js";
+import { SODAX_BRIDGE_BASE_URL, SODAX_LEVERAGE_BASE_URL, SODAX_SWAPS_BASE_URL } from "../constants.js";
 
 export type EndpointKey = string; // e.g. "GET /solver/orderbook"
 
@@ -136,6 +136,10 @@ export const TOOL_CONTRACT: Record<EndpointKey, ContractEntry> = {
       "variableBorrowIndex",
       "blockNumber",
       "symbol",
+      "isActive",
+      "isFrozen",
+      "isBorrowingEnabled",
+      "isPaused",
     ],
   },
   "GET /moneymarket/asset/:reserveAddress": {
@@ -155,6 +159,10 @@ export const TOOL_CONTRACT: Record<EndpointKey, ContractEntry> = {
       "variableBorrowIndex",
       "blockNumber",
       "symbol",
+      "isActive",
+      "isFrozen",
+      "isBorrowingEnabled",
+      "isPaused",
     ],
   },
   "GET /moneymarket/asset/:reserveAddress/borrowers": {
@@ -185,6 +193,46 @@ export const TOOL_CONTRACT: Record<EndpointKey, ContractEntry> = {
   },
 };
 
+/** Data-API routes the server calls itself, with no tool of their own: every swap needs the token list. */
+export const CALLED_DATA_ROUTES: EndpointKey[] = ["GET /v2/config/swap/tokens"];
+
+/**
+ * Data-API endpoints looked at and left without a tool, so the check names only new ones.
+ * The `/v2/config` ones are the newer shape of the `/config` routes the tools wrap.
+ */
+export const NOT_WRAPPED: EndpointKey[] = [
+  "GET /v2/config/all",
+  "GET /v2/config/spoke/chains",
+  "GET /v2/config/spoke/all-chains-configs",
+  "GET /v2/config/swap/:chainKey/tokens",
+  "GET /v2/config/money-market/tokens",
+  "GET /v2/config/money-market/reserve-assets",
+  "GET /v2/config/money-market/:chainKey/tokens",
+  "GET /v2/config/relay/chain-id-map",
+  "GET /amm/volume",
+  "GET /oracle/candles",
+  "GET /oracle/latest",
+  "GET /oracle/latest/meta",
+  "GET /oracle/markets",
+  "GET /partners/volume",
+  "GET /partners/volume/total",
+  "GET /partners/volume/tokens",
+  "GET /partners/volume/series",
+];
+
+const SWAP_INTENT = [
+  "srcChainKey",
+  "dstChainKey",
+  "inputToken",
+  "outputToken",
+  "inputAmount",
+  "minOutputAmount",
+  "deadline",
+  "allowPartialFill",
+  "srcAddress",
+  "dstAddress",
+  "partnerFee?",
+];
 const BRIDGE_INTENT = [
   "srcChainKey",
   "dstChainKey",
@@ -193,11 +241,44 @@ const BRIDGE_INTENT = [
   "inputAmount",
   "srcAddress",
   "dstAddress",
+  "partnerFee?",
 ];
-const LEVERAGE_DEPOSIT = ["vault", "srcChainKey", "srcAddress", "inputToken", "inputAmount", "minOutputAmount"];
+const LEVERAGE_DEPOSIT = [
+  "vault",
+  "srcChainKey",
+  "srcAddress",
+  "inputToken",
+  "inputAmount",
+  "minOutputAmount",
+  "deadline?",
+  "partnerFee?",
+];
 
-/** The bridge and leverage-yield routes the MCP calls, as each API's spec spells them, and the inputs each requires. */
+/**
+ * The swap, bridge and leverage-yield routes the MCP calls, as each API's spec spells them, and the inputs it sends.
+ * One the spec doesn't require ends in `?`.
+ */
 export const CALLED_ROUTES: Record<string, Record<EndpointKey, string[]>> = {
+  [SODAX_SWAPS_BASE_URL]: {
+    "POST /swaps/quote": [
+      "tokenSrc",
+      "tokenSrcChainKey",
+      "tokenDst",
+      "tokenDstChainKey",
+      "amount",
+      "quoteType",
+      "partnerFee?",
+    ],
+    "POST /swaps/allowance/check": SWAP_INTENT,
+    "POST /swaps/approve": SWAP_INTENT,
+    "POST /swaps/intents": SWAP_INTENT,
+    "POST /swaps/intents/cancel": ["srcChainKey", "intent"],
+    "GET /swaps/deadline": ["offsetSeconds?"],
+    "POST /swaps/submit-tx": ["txHash", "srcChainKey", "walletAddress", "intent", "relayData"],
+    "GET /swaps/submit-tx/status": ["txHash", "srcChainKey"],
+    "POST /swaps/intents/packet": ["chainId", "fillTxHash", "timeout?"],
+    "POST /swaps/intents/submit": ["chainId", "txHash", "data?"],
+  },
   [SODAX_BRIDGE_BASE_URL]: {
     "POST /bridge/allowance/check": BRIDGE_INTENT,
     "POST /bridge/approve": BRIDGE_INTENT,
@@ -210,7 +291,14 @@ export const CALLED_ROUTES: Record<string, Record<EndpointKey, string[]>> = {
     "GET /leverage-yield/total-assets": ["vault"],
     "GET /leverage-yield/preview/redeem": ["vault", "shares"],
     "GET /leverage-yield/preview/withdraw": ["vault", "assets"],
-    "POST /leverage-yield/quote/deposit": ["vault", "tokenSrc", "tokenSrcChainKey", "amount", "quoteType"],
+    "POST /leverage-yield/quote/deposit": [
+      "vault",
+      "tokenSrc",
+      "tokenSrcChainKey",
+      "amount",
+      "quoteType",
+      "partnerFee?",
+    ],
     "POST /leverage-yield/quote/withdraw": [
       "vault",
       "srcChainKey",
@@ -230,11 +318,13 @@ export const CALLED_ROUTES: Record<string, Record<EndpointKey, string[]>> = {
       "outputToken",
       "inputAmount",
       "minOutputAmount",
+      "recipient?",
+      "deadline?",
     ],
-    "GET /leverage-yield/deadline": [],
+    "GET /leverage-yield/deadline": ["offsetSeconds?"],
     "POST /leverage-yield/submit-tx": ["txHash", "srcChainKey", "walletAddress", "intent", "relayData", "operation"],
     "GET /leverage-yield/submit-tx/status": ["txHash", "srcChainKey"],
-    "POST /leverage-yield/intents/packet": ["chainId", "fillTxHash"],
-    "POST /leverage-yield/intents/submit": ["chainId", "txHash"],
+    "POST /leverage-yield/intents/packet": ["chainId", "fillTxHash", "timeout?"],
+    "POST /leverage-yield/intents/submit": ["chainId", "txHash", "data?"],
   },
 };

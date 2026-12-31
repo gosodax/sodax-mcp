@@ -573,11 +573,15 @@ export async function getAmmPoolCandles(
 }
 
 /**
- * Look up an intent by its intent hash (not tx hash)
+ * Look up an intent by its intent hash (not tx hash). A hash can recur: `open` asks for the instance open now.
  */
-export async function getIntent(intentHash: string): Promise<unknown> {
+export async function getIntent(intentHash: string, open?: boolean): Promise<unknown> {
   const hash = pathParam("intentHash", intentHash);
-  const data = await get<{ data?: unknown } | null>(`/intent/${hash}`, { label: "intent", orNull: true });
+  const data = await get<{ data?: unknown } | null>(`/intent/${hash}`, {
+    query: { open: open || undefined },
+    label: "intent",
+    orNull: true,
+  });
   if (data === null) return null;
   return data?.data ?? data ?? null;
 }

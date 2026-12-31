@@ -321,7 +321,7 @@ The swap tools never sign or move funds. They also:
 | Tool | Description |
 |------|-------------|
 | `sodax_get_transaction` | Look up an intent transaction by hash — status, amounts, and details |
-| `sodax_get_intent` | Look up a specific intent by its intent hash |
+| `sodax_get_intent` | Look up a specific intent by its intent hash; `open` for only the instance open now |
 | `sodax_get_user_transactions` | Get intent/transaction history for a specific wallet address |
 | `sodax_get_volume` | Get solver volume data (filled intents) with filtering and pagination |
 | `sodax_get_volume_stats` | Get aggregated solver volume statistics |
@@ -559,6 +559,7 @@ Every pull request, into any branch, runs `.github/workflows/ci.yml`, which exec
 | `pnpm build` | Compiles TypeScript and copies `src/public` into `dist/`. |
 | `pnpm test` | Runs the Vitest unit suite (`src/**` and `scripts/**`); the live contract tests are `pnpm test:contract`. It runs offline: a fetch to anything but loopback fails with `unmocked fetch: <url>` unless the test mocks it (`src/__fixtures__/offline.ts`). With `REDIS_TEST_URL` set (CI starts a Redis for it), the swap quote store's tests also run against that Redis, on keys under `test:<random id>:` that they delete. Point it at a throwaway Redis, such as `redis-server --port 6391` and `REDIS_TEST_URL=redis://127.0.0.1:6391`. |
 | `pnpm test:contract` | Runs the swap contract tests against the live Swaps API (production; `SODAX_ENV=canary` for canary). Quotes only: nothing is signed or sent. The Drift Check runs them against production; its scheduled and push runs go red when they fail. |
+| `pnpm check:drift` | Compares the live API specs with what the tools read and call. Exits 1 only on a breaking difference (a route, response field or input we use is gone, a new required input, a data route that now asks for a key) or a spec it can't read; a new endpoint, field or optional input is only printed. |
 | `pnpm e2e:canary` | Makes one real 5 USDC swap between Arbitrum and Base through a running server's swap tools, signed by a funded test wallet (see below). |
 | `pnpm e2e:bridge` | A bridge dry run through a running server's bridge tools: tokens, preview, and prepare from Arbitrum and from Solana. Signs nothing, needs no wallet. |
 

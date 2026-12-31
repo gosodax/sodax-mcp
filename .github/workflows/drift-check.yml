@@ -42,7 +42,8 @@ jobs:
 
       # Advisory on PRs: upstream API drift shouldn't red-X (or block) an
       # otherwise-unrelated PR. The push (development/master), scheduled, and
-      # manual runs stay authoritative and fail on drift, or when the spec can't be read.
+      # manual runs stay authoritative and fail on breaking drift, or when a spec can't be read.
+      # News (a new endpoint, field or optional input) only goes to the run's summary.
       - name: Check API drift
         continue-on-error: ${{ github.event_name == 'pull_request' }}
         run: pnpm check:drift

@@ -7,34 +7,87 @@ vi.mock("./http.js", async importOriginal => ({
   fetchJson: vi.fn(),
 }));
 
-import { SODAX_API_BASE_URL, SODAX_BRIDGE_BASE_URL, SODAX_LEVERAGE_BASE_URL } from "../constants.js";
-import { checkApiDrift } from "./apiDriftCheck.js";
+import {
+  SODAX_API_BASE_URL,
+  SODAX_BRIDGE_BASE_URL,
+  SODAX_LEVERAGE_BASE_URL,
+  SODAX_SWAPS_BASE_URL,
+} from "../constants.js";
+import { checkApiDrift, toolContracts } from "./apiDriftCheck.js";
 import { diff, requiredFields, resolveResponseFields } from "./apiDriftCheckUtils.js";
-import { CALLED_ROUTES } from "./apiDriftContract.js";
+import { CALLED_DATA_ROUTES, CALLED_ROUTES, NOT_WRAPPED } from "./apiDriftContract.js";
 import { HttpError, fetchJson } from "./http.js";
 import { logger } from "./logger.js";
 
 const mockFetchJson = vi.mocked(fetchJson);
 
-/** A spec listing `routes` with the inputs CALLED_ROUTES records: GET ones as required query params, others a body. */
+/** The names in a CALLED_ROUTES entry: those its spec requires, and those it only takes (`?`). */
+const requiredOf = (inputs: string[]) => inputs.filter(name => !name.endsWith("?"));
+const optionalOf = (inputs: string[]) => inputs.filter(name => name.endsWith("?")).map(name => name.slice(0, -1));
+
+/** A spec listing `routes` with the inputs CALLED_ROUTES records: GET ones as query params, others a body. */
 function specOf(routes: Record<string, string[]>) {
   const paths: Record<string, Record<string, unknown>> = {};
-  for (const [key, required] of Object.entries(routes)) {
+  for (const [key, inputs] of Object.entries(routes)) {
     const [method, path] = key.split(" ");
+    const required = requiredOf(inputs);
+    const names = [...required, ...optionalOf(inputs)];
+    const properties = Object.fromEntries(names.map(name => [name, {}]));
     paths[path] = {
       ...paths[path],
       [method.toLowerCase()]:
         method === "GET"
-          ? { parameters: required.map(name => ({ name, in: "query", required: true })) }
-          : { requestBody: { content: { "application/json": { schema: { type: "object", required } } } } },
+          ? { parameters: names.map(name => ({ name, in: "query", required: required.includes(name) })) }
+          : { requestBody: { content: { "application/json": { schema: { type: "object", required, properties } } } } },
     };
   }
   return { paths };
 }
 
-/** Serves `be` for the data API and a matching spec per called API unless `called[base]` replaces it; "fail" or an Error throws. */
+/** A data-API spec that matches the tools: every route they wrap, with its params and response fields. */
+function cleanDataPaths(): Record<string, Record<string, unknown>> {
+  const paths: Record<string, Record<string, unknown>> = {};
+  for (const [key, contract] of Object.entries(toolContracts())) {
+    const path = key.split(" ")[1];
+    const params = contract.params.filter(name => !contract.allowToolExtra?.includes(name));
+    paths[path.replace(/:(\w+)/g, "{$1}")] = {
+      get: {
+        parameters: params.map(name => ({
+          name,
+          in: path.includes(`:${name}`) ? "path" : "query",
+          required: contract.requiredParams.includes(name),
+        })),
+        ...(contract.responseFields && responds(contract.responseFields)),
+      },
+    };
+  }
+  for (const key of CALLED_DATA_ROUTES) paths[key.split(" ")[1]] = { get: {} };
+  return paths;
+}
+
+/** A 200 response with these fields. */
+const responds = (fields: string[]) => ({
+  responses: {
+    "200": {
+      content: {
+        "application/json": {
+          schema: { type: "object", properties: Object.fromEntries(fields.map(name => [name, { type: "string" }])) },
+        },
+      },
+    },
+  },
+});
+
+/**
+ * Serves the data API's clean spec with the paths of `be` in place of its own (`{}` removes a route), and a matching
+ * spec per called API unless `called[base]` replaces it; "fail" or an Error throws. A `be` without paths is served as is.
+ */
 function serve(be: unknown, called: Record<string, unknown> = {}) {
-  const specs: Record<string, unknown> = { [SODAX_API_BASE_URL]: be };
+  const changed = (be as { paths?: object }).paths;
+  const isChange = changed && Object.keys(changed).length > 0;
+  const specs: Record<string, unknown> = {
+    [SODAX_API_BASE_URL]: isChange ? { ...(be as object), paths: { ...cleanDataPaths(), ...changed } } : be,
+  };
   for (const [base, routes] of Object.entries(CALLED_ROUTES)) specs[base] = called[base] ?? specOf(routes);
   mockFetchJson.mockImplementation(async url => {
     const spec = specs[url.replace(/\/docs-json$/, "")];
@@ -305,7 +358,9 @@ describe("checkApiDrift", () => {
       leverage.paths["/leverage-yield/intents/deposit"].post = {
         requestBody: { content: { "application/json": { schema: { $ref: "#/components/schemas/Dto" } } } },
       };
-      const Dto = { type: "object", required: [...LEVERAGE["POST /leverage-yield/intents/deposit"], "x"] };
+      const inputs = LEVERAGE["POST /leverage-yield/intents/deposit"];
+      const properties = Object.fromEntries(optionalOf(inputs).map(name => [name, {}]));
+      const Dto = { type: "object", required: [...requiredOf(inputs), "x"], properties };
       serve(CLEAN_BE, { [SODAX_LEVERAGE_BASE_URL]: { ...leverage, components: { schemas: { Dto } } } });
 
       const report = await checkApiDrift();
@@ -316,12 +371,17 @@ describe("checkApiDrift", () => {
     });
 
     it("flags an input a called route no longer requires", async () => {
-      serve(CLEAN_BE, { [SODAX_LEVERAGE_BASE_URL]: specOf({ ...LEVERAGE, "GET /leverage-yield/total-assets": [] }) });
+      const leverage = specOf(LEVERAGE);
+      leverage.paths["/leverage-yield/total-assets"].get = {
+        parameters: [{ name: "vault", in: "query", required: false }],
+      };
+      serve(CLEAN_BE, { [SODAX_LEVERAGE_BASE_URL]: leverage });
 
       const report = await checkApiDrift();
 
       expect(report.hasDrift).toBe(true);
       expect(report.summary.requiredGaps).toBe(1);
+      expect(report.hasBreaking).toBe(false);
       expect(report.details).toContain('GET /leverage-yield/total-assets: spec no longer requires "vault"');
     });
 
@@ -343,7 +403,8 @@ describe("checkApiDrift", () => {
       expect(report.checked).toBe(false);
       expect(report.hasDrift).toBe(true);
       expect(report.summary).toMatchObject({ endpointGaps: 1, routeGaps: 1 });
-      expect(report.summary.totalEndpoints).toBe(1 + Object.keys(LEVERAGE).length);
+      const read = [cleanDataPaths(), LEVERAGE, CALLED_ROUTES[SODAX_SWAPS_BASE_URL]];
+      expect(report.summary.totalEndpoints).toBe(1 + read.flatMap(routes => Object.keys(routes)).length);
       expect(report.details).toContain(
         `${SODAX_BRIDGE_BASE_URL}/docs-json couldn't be read, so its called routes were not checked.`,
       );
@@ -367,7 +428,7 @@ describe("checkApiDrift", () => {
       );
     });
 
-    it("CALLED_ROUTES names every route the bridge and leverage clients call", () => {
+    it("CALLED_ROUTES names every route the swap, bridge and leverage clients call", () => {
       // The path literals in the clients, comments stripped first: a comment may quote a route.
       const calledIn = (...files: string[]) => {
         const paths = files.flatMap(file => {
@@ -380,6 +441,9 @@ describe("checkApiDrift", () => {
         [...new Set(Object.keys(CALLED_ROUTES[base]).map(key => key.split(" ")[1].replace(prefix, "")))].sort();
 
       expect(calledIn("./bridge/bridgeApi.ts")).toEqual(recorded(SODAX_BRIDGE_BASE_URL, "/bridge"));
+      expect(calledIn("./swap/swapsApi.ts", "./shared/intent/api.ts")).toEqual(
+        recorded(SODAX_SWAPS_BASE_URL, "/swaps"),
+      );
       expect(calledIn("./leverage/leverageApi.ts", "./shared/intent/api.ts")).toEqual(
         recorded(SODAX_LEVERAGE_BASE_URL, "/leverage-yield"),
       );
@@ -387,9 +451,165 @@ describe("checkApiDrift", () => {
   });
 });
 
+describe("what breaks a caller, and what is only news", () => {
+  const SWAPS = CALLED_ROUTES[SODAX_SWAPS_BASE_URL];
+  const BRIDGE = CALLED_ROUTES[SODAX_BRIDGE_BASE_URL];
+  const LIST = "/v2/config/swap/tokens";
+  const KEYED = [{ "api-key": [] }];
+  /** A wrapped route that takes no params, with one more param or other fields. */
+  const volumeStats = (parameters: object[], fields = ["filledCount"]) => ({
+    paths: { "/solver/volume/stats": { get: { parameters, ...responds(fields) } } },
+  });
+  /** The bridge's spec with these inputs as its build's body. */
+  const bridgeBuild = (required: string[], optional = ["partnerFee"]) => {
+    const spec = specOf(BRIDGE);
+    const properties = Object.fromEntries([...required, ...optional].map(name => [name, {}]));
+    spec.paths["/bridge/intents"].post = {
+      requestBody: { content: { "application/json": { schema: { type: "object", required, properties } } } },
+    };
+    return { [SODAX_BRIDGE_BASE_URL]: spec };
+  };
+  const without = (routes: Record<string, string[]>, key: string) =>
+    specOf(Object.fromEntries(Object.entries(routes).filter(([route]) => route !== key)));
+  const buildInputs = requiredOf(BRIDGE["POST /bridge/intents"]);
+  const NO_CHANGE = { paths: { "/partners": cleanDataPaths()["/partners"] } };
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    mockFetchJson.mockReset();
+  });
+
+  it("finds nothing in specs that match", async () => {
+    serve(NO_CHANGE);
+    expect(await checkApiDrift()).toMatchObject({ checked: true, hasDrift: false, hasBreaking: false, details: "" });
+  });
+
+  it.each<[string, unknown, Record<string, unknown>, string]>([
+    ["a wrapped route is gone", { paths: { "/partners": {} } }, {}, "GET /partners: "],
+    ["the swap token list is gone", { paths: { [LIST]: {} } }, {}, `GET ${LIST}: `],
+    [
+      "a called Swaps route is gone",
+      NO_CHANGE,
+      { [SODAX_SWAPS_BASE_URL]: without(SWAPS, "POST /swaps/quote") },
+      "POST /swaps/quote: ",
+    ],
+    [
+      "a wrapped route has a new required param",
+      volumeStats([{ name: "x", in: "query", required: true }]),
+      {},
+      'GET /solver/volume/stats: spec has param "x"',
+    ],
+    [
+      "a param we send is gone",
+      { paths: { "/config/hub/{chainId}/assets": { get: { parameters: [] } } } },
+      {},
+      'declares param "chainId" not in spec',
+    ],
+    ["a response field we list is gone", volumeStats([], []), {}, '"filledCount" not in spec response'],
+    [
+      "a wrapped route asks for a key",
+      { paths: { "/sodax/total_supply": { get: { security: KEYED } } } },
+      {},
+      "GET /sodax/total_supply: spec now asks for an API key",
+    ],
+    [
+      "the swap token list asks for a key",
+      { paths: { [LIST]: { get: { security: KEYED } } } },
+      {},
+      `GET ${LIST}: spec now asks for an API key`,
+    ],
+    ["the whole data API asks for a key", { ...NO_CHANGE, security: KEYED }, {}, "GET /partners: spec now asks for"],
+    [
+      "a build has a new required input",
+      NO_CHANGE,
+      bridgeBuild([...buildInputs, "x"]),
+      'POST /bridge/intents: spec now requires "x"',
+    ],
+    [
+      "a build no longer takes an input we send",
+      NO_CHANGE,
+      bridgeBuild(buildInputs.filter(name => name !== "dstAddress")),
+      'POST /bridge/intents: spec no longer takes "dstAddress"',
+    ],
+    [
+      "a build no longer takes an optional input we send",
+      NO_CHANGE,
+      bridgeBuild(buildInputs, []),
+      'POST /bridge/intents: spec no longer takes "partnerFee"',
+    ],
+    [
+      "a build now requires an input that was optional",
+      NO_CHANGE,
+      bridgeBuild([...buildInputs, "partnerFee"], []),
+      'POST /bridge/intents: spec now requires "partnerFee"',
+    ],
+  ])("breaking: %s", async (_change, be, called, line) => {
+    serve(be, called);
+
+    const report = await checkApiDrift();
+
+    expect(report).toMatchObject({ checked: true, hasDrift: true, hasBreaking: true });
+    expect(report.details).toMatch(/^Breaking/);
+    expect(report.details).toContain(line);
+  });
+
+  it.each<[string, unknown, Record<string, unknown>, string]>([
+    ["a new endpoint", { paths: { "/new": { get: {} } } }, {}, "GET /new"],
+    [
+      "a new optional param",
+      volumeStats([{ name: "x", in: "query", required: false }]),
+      {},
+      'GET /solver/volume/stats: spec has param "x"',
+    ],
+    ["a new response field", volumeStats([], ["filledCount", "x"]), {}, 'spec response has field "x"'],
+    [
+      "an input a build no longer requires but still takes",
+      NO_CHANGE,
+      bridgeBuild(
+        buildInputs.filter(name => name !== "dstAddress"),
+        ["dstAddress", "partnerFee"],
+      ),
+      'POST /bridge/intents: spec no longer requires "dstAddress"',
+    ],
+  ])("news: %s", async (_change, be, called, line) => {
+    serve(be, called);
+
+    const report = await checkApiDrift();
+
+    expect(report).toMatchObject({ checked: true, hasDrift: true, hasBreaking: false });
+    expect(report.details).toMatch(/^News/);
+    expect(report.details).toContain(line);
+  });
+
+  it("doesn't call a route keyed when its spec also allows no key", async () => {
+    serve({ paths: { "/sodax/total_supply": { get: { security: [{}, ...KEYED] } } } });
+    expect((await checkApiDrift()).hasDrift).toBe(false);
+  });
+
+  it("puts what breaks before the news", async () => {
+    serve({ paths: { "/new": { get: {} }, "/partners": {} } });
+
+    const { details } = await checkApiDrift();
+
+    expect(details.indexOf("GET /partners: ")).toBeLessThan(details.indexOf("GET /new"));
+  });
+
+  it("keeps quiet about the endpoints left without a tool on purpose", async () => {
+    const paths = Object.fromEntries(
+      NOT_WRAPPED.map(key => [key.split(" ")[1].replace(/:(\w+)/g, "{$1}"), { get: {} }]),
+    );
+    serve({ paths });
+    expect((await checkApiDrift()).hasDrift).toBe(false);
+  });
+});
+
 describe("checkApiDrift Discord notifier", () => {
-  // An unknown endpoint is the simplest way to force hasDrift: true.
-  const DRIFT_SPEC = { paths: { "/some/unknown/endpoint": { get: {} } } };
+  // A removed route is the simplest way to force breaking drift.
+  const DRIFT_SPEC = { paths: { "/partners": {} } };
   const originalWebhook = process.env.DISCORD_WEBHOOK_URL;
 
   beforeEach(() => {
@@ -437,6 +657,18 @@ describe("checkApiDrift Discord notifier", () => {
     const report = await checkApiDrift({ notify: true });
 
     expect(report.hasDrift).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not POST for news alone", async () => {
+    process.env.DISCORD_WEBHOOK_URL = "https://discord.test/webhook";
+    serve({ paths: { "/some/unknown/endpoint": { get: {} } } });
+    const fetchSpy = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const report = await checkApiDrift({ notify: true });
+
+    expect(report.hasDrift).toBe(true);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
