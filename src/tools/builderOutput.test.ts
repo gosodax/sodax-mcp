@@ -16,12 +16,14 @@ const BUILDER = { builder: true, swap: false, bridge: false, leverage: false, mo
 const DAY = 24 * 60 * 60 * 1000;
 
 const USER = "0x5b38da6a701c568545dcfcb03fcb875f56beddc4";
+const USER_CHECKSUMMED = "0x5B38Da6a701c568545dCfcB03FcB875f56beddC4";
 const TX = `0x${"1234abcd".repeat(8)}`;
 const INTENT = `0x${"5678ef90".repeat(8)}`;
 // An id the stand-in upstream doesn't know: a 404.
 const MISSING = `0x${"0".repeat(64)}`;
 const RESERVE = "0x29219dd400f2bf60e5a23d13be72b486d4038894";
-const POOL = "0x3d6e4b8c2f1a9e7d5c3b1a0f9e8d7c6b5a493827";
+const RESERVE_CHECKSUMMED = "0x29219dd400f2Bf60E5a23d13Be72B486D4038894";
+const POOL = `0x${"3d6e4b8c".repeat(8)}`;
 const BTC = "0xeb0393893b5bf98a50073d6740738b08e575058b";
 const ETH = "0xaeafa26e43f46cd83efe89b1e57c858eb5685a24";
 
@@ -78,23 +80,28 @@ const UPSTREAM: Record<string, unknown> = {
   "/v1/be/config/money-market/0xa4b1.arbitrum/tokens": [USDC],
   "/v1/be/config/money-market/reserve-assets": [RESERVE],
   [`/v1/be/intent/tx/${TX}`]: INTENT_ROW,
-  [`/v1/be/intent/user/${USER}`]: { items: [INTENT_ROW], total: 1, offset: 0, limit: 20 },
+  [`/v1/be/intent/user/${USER_CHECKSUMMED}`]: { items: [INTENT_ROW], total: 1, offset: 0, limit: 20 },
   [`/v1/be/intent/${INTENT}`]: { data: INTENT_ROW },
   "/v1/be/solver/volume": { items: [FILL], hasMore: true, nextCursor: "eyJibG9jayI6NTEyMzQ1Njh9" },
   "/v1/be/solver/volume/stats": { filledCount: 4096 },
   "/v1/be/solver/orderbook": { total: 1, data: [{ ...INTENT_ROW, srcChain: 146, dstChain: 23, deadline: 1764594000 }] },
   [`/v1/be/solver/intents/${INTENT}`]: { intentHash: INTENT, status: "filled", fills: [FILL] },
   "/v1/be/moneymarket/asset/all": [MM_ASSET],
-  [`/v1/be/moneymarket/position/${USER}`]: {
+  [`/v1/be/moneymarket/position/${USER_CHECKSUMMED}`]: {
     userAddress: USER,
     positions: [{ reserveAddress: RESERVE, symbol: "USDC", supplied: "1000000", borrowed: "0" }],
   },
-  [`/v1/be/moneymarket/asset/${RESERVE}`]: MM_ASSET,
-  [`/v1/be/moneymarket/asset/${RESERVE}/borrowers`]: { borrowers: [USER], total: 1, offset: 0, limit: 20 },
-  [`/v1/be/moneymarket/asset/${RESERVE}/suppliers`]: { suppliers: [USER], total: 21, offset: 20, limit: 20 },
+  [`/v1/be/moneymarket/asset/${RESERVE_CHECKSUMMED}`]: MM_ASSET,
+  [`/v1/be/moneymarket/asset/${RESERVE_CHECKSUMMED}/borrowers`]: { borrowers: [USER], total: 1, offset: 0, limit: 20 },
+  [`/v1/be/moneymarket/asset/${RESERVE_CHECKSUMMED}/suppliers`]: {
+    suppliers: [USER],
+    total: 21,
+    offset: 20,
+    limit: 20,
+  },
   "/v1/be/moneymarket/borrowers": { borrowers: [USER], total: 1, offset: 0, limit: 20 },
   "/v1/be/partners": { partners: [{ name: "Example Wallet", type: "wallet", chainIds: [146] }] },
-  [`/v1/be/partners/${USER}/summary`]: {
+  [`/v1/be/partners/${USER_CHECKSUMMED}/summary`]: {
     receiver: USER,
     chainId: "146",
     feeByInputToken: { [BTC]: "12" },
@@ -226,7 +233,7 @@ const CALLS: Call[] = [
   ],
   ["sodax_get_money_market_assets", {}],
   ["sodax_get_user_position", { userAddress: USER }],
-  ["sodax_get_user_position", { userAddress: MISSING }],
+  ["sodax_get_user_position", { userAddress: RESERVE }],
   ["sodax_get_partners", { chainId: 146 }],
   ["sodax_get_token_supply", {}],
   ["sodax_get_all_config", {}],
@@ -247,14 +254,14 @@ const CALLS: Call[] = [
   ["sodax_get_solver_intent", { intentHash: INTENT, includeAll: true }],
   ["sodax_get_solver_intent", { intentHash: MISSING }],
   ["sodax_get_money_market_asset", { reserveAddress: RESERVE }],
-  ["sodax_get_money_market_asset", { reserveAddress: MISSING }],
+  ["sodax_get_money_market_asset", { reserveAddress: USER }],
   ["sodax_get_asset_borrowers", { reserveAddress: RESERVE }],
   ["sodax_get_asset_borrowers", { reserveAddress: RESERVE, offset: 20, limit: 10 }],
   ["sodax_get_asset_suppliers", { reserveAddress: RESERVE, offset: 20 }],
   ["sodax_get_all_borrowers", {}],
   ["sodax_get_all_borrowers", { offset: 20, limit: 10 }],
   ["sodax_get_partner_summary", { receiver: USER, chainId: "146" }],
-  ["sodax_get_partner_summary", { receiver: MISSING }],
+  ["sodax_get_partner_summary", { receiver: RESERVE }],
   ["sodax_get_total_supply", {}],
   ["sodax_get_circulating_supply", {}],
   ["sodax_refresh_cache", {}],

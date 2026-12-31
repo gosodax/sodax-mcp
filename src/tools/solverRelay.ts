@@ -16,6 +16,7 @@ import { getSolverOracle, getSolverQuote } from "../services/solver.js";
 import { failedResult } from "../services/toolFailure.js";
 import { READ_ONLY, registerAppTool } from "../services/toolRegistry.js";
 import { FORMAT, dataTool, formatResponse } from "./formatters.js";
+import { relayTxHash } from "./inputs.js";
 
 // "Sonic" or a chain key here would only fail upstream, as a lookup that found nothing. A packet's numeric
 // src_chain_id passes as is, "0146" becomes "146", the form the API and the oracle filter compare, and "" is no
@@ -173,7 +174,7 @@ export function registerSolverRelayTools(server: McpServer): void {
       chainId: relayChainId.describe(
         "REQUIRED: Intent-relay chain ID of the source chain (decimal string, e.g. '146' for Sonic, '2' for Ethereum). Call sodax_get_relay_chain_id_map to translate from a chain key.",
       ),
-      txHash: z.string().describe("REQUIRED: The confirmed transaction hash on the source chain"),
+      txHash: relayTxHash().describe("REQUIRED: The confirmed transaction hash on the source chain"),
       data: z
         .object({
           address: z.string().describe("Contract address for split-tx chains"),
@@ -204,7 +205,7 @@ export function registerSolverRelayTools(server: McpServer): void {
       chainId: relayChainId.describe(
         "REQUIRED: Intent-relay chain ID of the source chain (decimal string, e.g. '146'). Call sodax_get_relay_chain_id_map to translate from a chain key.",
       ),
-      txHash: z.string().describe("REQUIRED: The source-chain transaction hash whose packets you want to inspect"),
+      txHash: relayTxHash().describe("REQUIRED: The source-chain transaction hash whose packets you want to inspect"),
       format: FORMAT,
     },
     READ_ONLY,
@@ -228,7 +229,7 @@ export function registerSolverRelayTools(server: McpServer): void {
     "Fetch a single relay packet by its connection serial number (conn_sn). Returns the packet data on success or a `{success:false, message}` shape if the packet isn't found.",
     {
       chainId: relayChainId.describe("REQUIRED: Intent-relay chain ID of the source chain (decimal string)"),
-      txHash: z.string().describe("REQUIRED: The source-chain transaction hash"),
+      txHash: relayTxHash().describe("REQUIRED: The source-chain transaction hash"),
       // Not z.coerce: it turns a missing value into the string "undefined". A number past 2^53 has already lost
       // digits, so only a safe integer is taken; the schema stays a plain string for clients without anyOf.
       connSn: z
