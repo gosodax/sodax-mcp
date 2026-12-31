@@ -57,7 +57,7 @@ describe("money market reserves on the hub", () => {
   it("counts toward a supply cap no less than the pool does", async () => {
     // JSON-RPC batches: a call per reserve one by one runs past the test's time, and the RPC refuses a batch too large.
     const sonic = createPublicClient({
-      transport: http(spokeChainConfig.sonic.rpcUrl, { batch: { batchSize: 50 } }),
+      transport: http(spokeChainConfig.sonic.rpcUrl, { batch: { batchSize: 20 } }),
     });
     const pool = moneyMarketConfig.lendingPool as `0x${string}`;
     const capped = reserves.filter(reserve => reserve.supplyCap !== null && !isBnUsd(reserve.vault));
