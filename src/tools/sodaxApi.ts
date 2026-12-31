@@ -325,12 +325,12 @@ export function registerSodaxApiTools(server: McpServer): void {
     server,
     "moneyMarket",
     "sodax_get_user_position",
-    "Get the lending and borrowing position of a SODAX hub wallet in the money market",
+    "Get the lending and borrowing position an address on Sonic holds in the money market",
     {
       userAddress: z
         .string()
         .describe(
-          "The user's SODAX hub wallet address. SODAX derives a separate hub wallet for each chain and address a user connects, so it is not the user's own address, even on Sonic. An empty result for their own address does not mean they have no position.",
+          "The address that holds the position on Sonic. Usually this is the user's SODAX hub wallet, which SODAX derives for each chain and address they connect; for some users it is their own Sonic address. An empty result for their own address does not mean they have no position.",
         ),
       format: FORMAT,
     },
