@@ -161,7 +161,7 @@ exports[`the builder tools > answer sodax_check_chain_support {"chain":"Arbitrum
     "requests": [
       "GET https://api.sodax.com/v1/be/config/spoke/all-chains-configs",
       "GET https://api.sodax.com/v1/be/config/spoke/chains",
-      "GET https://api.sodax.com/v1/swaps/tokens",
+      "GET https://api.sodax.com/v2/be/config/swap/tokens",
     ],
     "result": {
       "content": [
@@ -3968,7 +3968,7 @@ If you expected a match, try the exact chain key or call sodax_get_supported_cha
     "requests": [
       "GET https://api.sodax.com/v1/be/config/spoke/all-chains-configs",
       "GET https://api.sodax.com/v1/be/config/spoke/chains",
-      "GET https://api.sodax.com/v1/swaps/tokens",
+      "GET https://api.sodax.com/v2/be/config/swap/tokens",
     ],
     "result": {
       "content": [

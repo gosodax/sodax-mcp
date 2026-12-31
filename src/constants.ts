@@ -63,6 +63,9 @@ export const SODAX_RELAY_BASE_URL = `${SODAX_API_ORIGINS.production}/v1/relay`;
 // SODAX Swaps API Base URL
 export const SODAX_SWAPS_BASE_URL = `${SODAX_API_ORIGIN}/v1/swaps`;
 
+// The SODAX config, public: its reads take no key, so a list every caller shares comes from here.
+export const SODAX_CONFIG_BASE_URL = `${SODAX_API_ORIGIN}/v2/be/config`;
+
 // SODAX Bridge API Base URL
 export const SODAX_BRIDGE_BASE_URL = `${SODAX_API_ORIGIN}/v1/bridge`;
 

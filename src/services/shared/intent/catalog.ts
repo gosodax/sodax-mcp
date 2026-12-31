@@ -1,15 +1,21 @@
 /**
- * The swap tokens and chains as the Swaps API lists them now, cached: what an intent (a swap, or a vault deposit or
- * withdraw) can start from and end at.
+ * The swap tokens and chains as the SODAX config lists them now, less those this server's SDK doesn't, cached: what an
+ * intent (a swap, or a vault deposit or withdraw) can start from and end at.
  */
 
-import { CACHE_DURATION_MS, SODAX_SWAPS_BASE_URL } from "../../../constants.js";
+import { CACHE_DURATION_MS, SODAX_CONFIG_BASE_URL } from "../../../constants.js";
+import { addRouteTemplates } from "../../http.js";
 import { logger } from "../../logger.js";
 import { getRequestContext, runWithRequestContext, withoutCredentials } from "../../requestContext.js";
+import { packagedToken, sdkChainKeys } from "../../sodax.js";
 import { getAllChainsConfigs } from "../../sodaxApi.js";
 import { ActionError } from "../errors.js";
 import { type TokenCatalog, parseCatalog } from "../tokens.js";
 import { send } from "./api.js";
+
+const SWAP_TOKENS = "/swap/tokens";
+
+addRouteTemplates(SODAX_CONFIG_BASE_URL, [SWAP_TOKENS]);
 
 // Token lists change rarely, so a catalog this old is still served while a refresh runs.
 const STALE_LIMIT_MS = 30 * 60 * 1000;
@@ -90,14 +96,34 @@ export function clearSwapCatalogCache(): void {
   lastFailureAt = Number.NEGATIVE_INFINITY;
 }
 
+/**
+ * The live catalog less what this server's SDK doesn't list: it can't check such a token's decimals or hub asset, nor
+ * build on such a chain. A chain the SDK does list stays even with no token left, so a broken list still reads as
+ * unavailable, not as a chain this server doesn't have.
+ */
+function onlySdkTokens(live: TokenCatalog): TokenCatalog {
+  const tokens: TokenCatalog["tokens"] = {};
+  const chains: TokenCatalog["chains"] = {};
+  const leftOut: string[] = [];
+  for (const [chainKey, list] of Object.entries(live.tokens)) {
+    const kept = list.filter(token => packagedToken(chainKey, token.address));
+    leftOut.push(...list.filter(token => !kept.includes(token)).map(({ symbol }) => `${chainKey} ${symbol}`));
+    if (!sdkChainKeys.includes(chainKey)) continue;
+    tokens[chainKey] = kept;
+    if (live.chains[chainKey]) chains[chainKey] = live.chains[chainKey];
+  }
+  if (leftOut.length > 0) logger.warn({ tokens: leftOut }, "Left out swap tokens this server's SDK doesn't list");
+  return { ...live, tokens, chains };
+}
+
 async function loadCatalog(): Promise<TokenCatalog> {
   try {
     // The token list, unchecked: parseCatalog checks it.
     const [rawTokens, rawConfigs] = await Promise.all([
-      send(SODAX_SWAPS_BASE_URL, "/tokens", undefined),
+      send(SODAX_CONFIG_BASE_URL, SWAP_TOKENS, undefined),
       getAllChainsConfigs(),
     ]);
-    const catalog = parseCatalog(rawTokens, rawConfigs);
+    const catalog = onlySdkTokens(parseCatalog(rawTokens, rawConfigs));
     const chains = Object.values(catalog.tokens);
     if (!chains.some(tokens => tokens.length > 0)) logger.error("The swap token list has no usable tokens");
     // Every live chain has one; none at all means the chain config changed shape.

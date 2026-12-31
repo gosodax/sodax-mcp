@@ -207,7 +207,7 @@ describe("resolveToken", () => {
     expect(() => resolve(chain, "USDC")).toThrow(
       expect.objectContaining({
         code: "UNSUPPORTED_CHAIN",
-        message: "No SODAX swap chain matches that name, key or chain id.",
+        message: "This server has no swap chain by that name, key or chain id.",
         details: {
           field: "chain",
           supportedChains: expect.arrayContaining([{ key: "hyper", name: "HyperEVM" }]),

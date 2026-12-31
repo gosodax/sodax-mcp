@@ -66,7 +66,7 @@ export function resolveChain(
   const names = near.map(chain => chain.name).join(" or ");
   throw new ActionError(
     "UNSUPPORTED_CHAIN",
-    `No SODAX ${toolsetLabel(catalog.product)} chain matches that name, key or chain id.`,
+    `This server has no ${toolsetLabel(catalog.product)} chain by that name, key or chain id.`,
     {
       details: { field, supportedChains: supported, ...(near.length > 0 && { didYouMean: near }) },
       ...(near.length > 0 && { explain: `The nearest are ${names}; error.supportedChains lists them all.` }),

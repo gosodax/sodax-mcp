@@ -6,7 +6,7 @@ import { setFallbackRequestContext } from "../services/requestContext.js";
 import { catalogFetch, fixtureText } from "../services/shared/__fixtures__/catalog.js";
 import { clearAlerts } from "../services/shared/alerts.js";
 import { checkRecipient } from "../services/shared/destination.js";
-import { clearSwapCatalogCache } from "../services/shared/intent/catalog.js";
+import { clearSwapCatalogCache, getSwapCatalog } from "../services/shared/intent/catalog.js";
 import { MAX_RECORDS } from "../services/shared/recordStore.js";
 import { NEAR } from "../services/shared/sources/near.js";
 import type { EvmStep, Step } from "../services/shared/sources/types.js";
@@ -19,6 +19,7 @@ import {
   intentHash,
   rebuildSwapTx,
   recipientReady,
+  stellarRecipientCheckable,
   userHubWallet,
 } from "../services/sodax.js";
 import { clearCache } from "../services/sodaxApi.js";
@@ -37,6 +38,7 @@ vi.mock("../services/sodax.js", async importOriginal => {
     userHubWallet: vi.fn(async () => `0x${"c".repeat(40)}`),
     blockNumber: vi.fn(async () => 1n),
     recipientReady: vi.fn(actual.recipientReady),
+    stellarRecipientCheckable: vi.fn(actual.stellarRecipientCheckable),
     // A named NEAR recipient exists: its native balance reads (null would mean no account).
     walletBalance: vi.fn(async () => 0n),
     rebuildSwapTx: vi.fn(actual.rebuildSwapTx),
@@ -131,7 +133,7 @@ function stubSwaps(stub: SwapsStub = {}) {
   const serveCatalog = catalogFetch(stub.tokens, stub.configs);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
-    if (!url.startsWith(`${SODAX_SWAPS_BASE_URL}/`) || url.endsWith("/tokens")) return serveCatalog(input, init);
+    if (!url.startsWith(`${SODAX_SWAPS_BASE_URL}/`)) return serveCatalog(input, init);
     const path = url.slice(SODAX_SWAPS_BASE_URL.length);
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ path, body });
@@ -406,9 +408,10 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
   it("refuses, without inviting a retry, a Stellar token whose recipient it can't check", async () => {
     const tokens = JSON.parse(fixtureText("swap-tokens.json"));
     const configs = JSON.parse(fixtureText("chain-configs.json"));
-    tokens.stellar = [
-      { symbol: "AMC", name: "AMC", decimals: 7, address: "CUNLISTED", chainKey: "stellar", hubAsset: HUB_WALLET },
-    ];
+    // Every Stellar token the pinned SDK lists can be checked, so one that can't is scripted.
+    vi.mocked(stellarRecipientCheckable).mockReturnValue(false);
+    const address = "CAEBWGQGYLLN3KHAGEW6VNDS7FQL3MAIDPMAU6P3AHHI5YW5VGOE72LL";
+    tokens.stellar = [{ symbol: "AMC", name: "AMC", decimals: 7, address, chainKey: "stellar", hubAsset: HUB_WALLET }];
     configs.stellar = { chain: { id: "stellar", chainId: "stellar", name: "Stellar", type: "STELLAR" } };
     const calls = stubSwaps({ tokens: JSON.stringify(tokens), configs: JSON.stringify(configs) });
     const { out } = await quote({ ...USDC_TO_SONIC, toChain: "stellar", toToken: "AMC", amount: "5" });
@@ -1108,9 +1111,11 @@ describe("sodax_swap_price and sodax_swap_prepare", () => {
   it("refuses a source chain the SDK config doesn't know", async () => {
     const packaged = spokeChainConfig as Record<string, unknown>;
     const arbitrum = packaged["0xa4b1.arbitrum"];
+    const calls = stubSwaps();
+    // The list leaves such a chain out by itself: loaded first, it leaves the quote's own check to refuse it.
+    await getSwapCatalog();
     delete packaged["0xa4b1.arbitrum"];
     try {
-      const calls = stubSwaps();
       const { out } = await quote({ ...USDC_TO_SONIC, amount: "5", fromAddress: USER });
       expect(out.error.code).toBe("UNSUPPORTED_SOURCE");
       expect(calls).toEqual([]);

@@ -115,7 +115,7 @@ const UPSTREAM: Record<string, unknown> = {
     to: 1764594000,
     candles: [{ time: 1764590400, open: "1.00", high: "1.02", low: "0.99", close: "1.01", volume: "5000" }],
   },
-  "/v1/swaps/tokens": JSON.parse(fixtureText("swap-tokens.json")),
+  "/v2/be/config/swap/tokens": JSON.parse(fixtureText("swap-tokens.json")),
   "/v1/intent/oracle": [
     { address: BTC, chainId: "146", symbol: "BTC", priceUsd: 91000, decimals: 8, updatedAt: 1764590400 },
     { address: ETH, chainId: "146", symbol: "bnUSD", priceUsd: 1, decimals: 18, updatedAt: 1764590400 },
