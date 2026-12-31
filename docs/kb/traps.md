@@ -49,7 +49,7 @@ The docs moved platforms and the old MCP endpoint answered 405. The proxy caught
 ## The drift check passed when it compared nothing
 
 **Files:** `src/services/apiDriftCheck.ts`, `src/services/apiDriftContract.ts`, `src/scripts/checkDrift.ts`
-**Source:** PR#140
+**Source:** PR#140, PR#182
 
 A failed spec fetch, or a spec with no paths, produced an empty report, and `pnpm check:drift` exited 0. The report says whether it checked now, and the CLI exits 1 when it didn't.
 
